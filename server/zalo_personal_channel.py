@@ -1004,10 +1004,9 @@ async def doc_mot_lan(conn: dict) -> dict:
     tt["drained"] = drained
     tt.setdefault("first_read", bat_dau)
     tt["lan_cuoi"] = time.time()
-    try:        # đọc bù ảnh bill nhóm (zalo_group_catchup): nhịp sống + hẹn quét sau lần đọc ĐẦU của mỗi lần chạy
+    try:        # đọc bù ảnh bill nhóm (zalo_group_catchup): hẹn quét sau mỗi lần khởi động, máy ngủ dậy, javis-zalo dựng lại
         import zalo_group_catchup as zgc
-        zgc.heartbeat(conn["id"], tt["lan_cuoi"])
-        zgc.on_first_read(conn["id"], float(tt["first_read"]))
+        zgc.after_read(conn, tt["lan_cuoi"], _epoch(conn))
     except Exception as e:      # noqa: BLE001 - tính năng phụ không được làm hỏng vòng đọc
         print(f"[zalo-personal] đọc bù: {type(e).__name__}: {e}", file=sys.stderr)
     tt["loi"] = ""

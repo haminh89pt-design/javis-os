@@ -308,6 +308,71 @@ check("schedule: stop clears everything", not left)
 zc._BOTS.pop("zalo-1", None)
 check("schedule: no bot, no tasks", zgc.on_first_read("zalo-1", 300.0) is False)
 
+
+# ---- resume triggers (12/11/2026): scans follow every resume, not only a server restart
+async def resumes():
+    zc._BOTS["zalo-1"] = tb
+    got = {}
+    calls = []
+    real = zgc.on_first_read
+    zgc.on_first_read = lambda cid, at, delays=(3600, 7200), base=None: (calls.append((at, base)), real(cid, at, (3600, 7200), base))[1]
+    try:
+        zgc._SEEN.clear()
+        zgc._GAPSEEN.clear()
+        zgc._LAST_HB.clear()
+        conversations.ghi_trang_thai("zalo_alive:zalo-1", str(int(NOW - 5000)))
+        got["start"] = zgc.after_read(CONN, NOW, 1)
+        got["start_base"] = calls[-1][1] if calls else None
+        got["hb_after"] = float(conversations.doc_trang_thai("zalo_alive:zalo-1", "0"))
+        n = len(calls)
+        got["quiet"] = zgc.after_read(CONN, NOW + 5, 1) or zgc.after_read(CONN, NOW + 10, 1)
+        got["quiet_calls"] = len(calls) - n
+        got["sleep"] = zgc.after_read(CONN, NOW + 10 + 1800, 1)       # laptop slept 30 minutes
+        got["sleep_base"] = calls[-1][1]
+        got["merged_base"] = zgc._JOBS["zalo-1"]["base"]
+        got["mcp"] = zgc.after_read(CONN, NOW + 1815, 2)                # javis-zalo rebuilt right after waking
+        got["mcp_base_kept"] = zgc._JOBS["zalo-1"]["base"]
+        with open(STATE, "w", encoding="utf-8") as f:                   # javis-zalo: websocket down 10 min, reads went on
+            json.dump({"gaps": [{"from": int((NOW + 1200) * 1000), "to": int((NOW + 1818) * 1000), "recovered": True},
+                                {"from": int((NOW + 1816) * 1000), "to": int((NOW + 1819) * 1000), "recovered": True}]}, f)
+        os.utime(STATE, (NOW + 2500, NOW + 2500))
+        zgc.cancel()
+        got["gap"] = zgc.after_read(CONN, NOW + 1820, 2)
+        got["gap_base"] = calls[-1][1]
+        got["gap_again"] = zgc.after_read(CONN, NOW + 1825, 2)
+        await asyncio.sleep(0)
+    finally:
+        zgc.on_first_read = real
+        zgc.cancel()
+        zc._BOTS.pop("zalo-1", None)
+    return got
+
+
+r = asyncio.run(resumes())
+check("resume: first read schedules with the heartbeat stored BEFORE it is overwritten",
+      r["start"] and abs((r["start_base"] or 0) - (NOW - 5000)) < 2 and abs(r["hb_after"] - NOW) < 2, r)
+check("resume: ordinary reads schedule nothing", not r["quiet"] and r["quiet_calls"] == 0, r)
+check("resume: laptop asleep then awake schedules, baseline = last good read",
+      r["sleep"] and abs(r["sleep_base"] - (NOW + 10)) < 1, r)
+check("resume: a resume while earlier scans wait keeps the OLDER baseline",
+      abs((r["merged_base"] or 0) - (NOW - 5000)) < 2, r)
+check("resume: new MCP epoch schedules, window not shrunk",
+      r["mcp"] and abs((r["mcp_base_kept"] or 0) - (NOW - 5000)) < 2, r)
+check("resume: a long javis-zalo gap while reads went on schedules from the gap start, once",
+      r["gap"] and abs(r["gap_base"] - (NOW + 1200)) < 1 and not r["gap_again"], r)
+check("window: an explicit baseline ignores older gaps",
+      abs(zgc.compute_window(CONN, NOW + 2425, 24, base=NOW + 2000)[0] - (NOW + 2000 - zgc.ALIVE_MARGIN)) < 1)
+
+sent_summaries = []
+import chatbot_runtime  # noqa: E402
+chatbot_runtime._deps["notify"] = lambda t: sent_summaries.append(t)
+zc._BOTS["zalo-1"] = tb
+zgc._JOBS.clear()
+asyncio.run(zgc.run_once("zalo-1", reason="dup0", now=NOW, den=NOW, tu=NOW - 3600, pause=0, history_fn=lambda *a: [], notify=False))
+asyncio.run(zgc.run_once("zalo-1", reason="dup", now=NOW, den=NOW, tu=NOW - 3600, pause=0, history_fn=lambda *a: []))
+check("summary: a scan that only finds photos the bot already had stays quiet", not sent_summaries, sent_summaries)
+zc._BOTS.pop("zalo-1", None)
+
 check("no em dash", chr(0x2014) not in open(__file__, encoding="utf-8").read())
 
 print()

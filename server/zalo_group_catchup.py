@@ -49,6 +49,7 @@ DONE_DAYS = 7
 DELIVERED_CAP = 5000
 FLUSH_EVERY = 10
 QUICK_RESTART_S = 30        # a gap shorter than this skips the history file (route B)
+RESUME_GAP = 120            # silence between two good reads (or a javis-zalo gap) this long means photos may have aged out
 HISTORY_FILE = (".zalo-agent-cli", "history.jsonl")
 STATE_FILE = (".zalo-agent-cli", "sync-state.json")
 _PHOTO_URL = re.compile(r"^https://photo[^\s]*\.zdn\.vn/\S+$")
@@ -59,8 +60,12 @@ _DELIVERED: Dict[tuple, float] = {}     # (conn, msg_id) -> time the bot was han
 _PENDING_FLUSH: Dict[str, Dict[str, float]] = {}
 _LAST_FLUSH: Dict[str, float] = {}
 _LAST_HB: Dict[str, float] = {}
-_JOBS: Dict[str, dict] = {}             # conn -> {"epoch": float, "tasks": [Task]}
+_JOBS: Dict[str, dict] = {}             # conn -> {"epoch": float, "base": float|None, "tasks": [Task]}
 _RUNNING: set = set()
+_LIVE: set = set()                      # scan tasks past their sleep (a new trigger must not cut a bot turn)
+_SEEN: Dict[str, dict] = {}             # conn -> {"read": last good read, "ep": MCP epoch} (this process)
+_GAPSEEN: Dict[str, dict] = {}          # conn -> {"mtime": sync-state mtime, "to": end of the newest gap seen}
+_REPORTED: set = set()                  # (conn, msg_id) of captioned photos already shown in a summary
 
 
 # ============================================================
@@ -197,9 +202,8 @@ def _home(conn: dict) -> str:
     return str(((conn or {}).get("env") or {}).get("HOME") or "") or os.path.expanduser("~")
 
 
-def _read_gap_starts(conn: dict, since: float) -> List[float]:
-    """Start (seconds) of every gap javis-zalo noted that ended after `since`. `recovered` is NOT a filter: it means javis-zalo
-    put the gap's messages in ITS history file, which is exactly where this module reads them from."""
+def _read_gaps(conn: dict) -> List[tuple]:
+    """`(start, end)` in seconds of every gap javis-zalo noted in its sync state."""
     try:
         with open(os.path.join(_home(conn), *STATE_FILE), encoding="utf-8") as f:
             st = json.load(f)
@@ -208,26 +212,36 @@ def _read_gap_starts(conn: dict, since: float) -> List[float]:
     out = []
     for g in (st.get("gaps") or []) if isinstance(st, dict) else []:
         try:
-            a, b = float(g["from"]) / 1000.0, float(g["to"]) / 1000.0
+            out.append((float(g["from"]) / 1000.0, float(g["to"]) / 1000.0))
         except (KeyError, TypeError, ValueError):
             continue
-        if b >= since:
-            out.append(a)
     return out
 
 
-def compute_window(conn: dict, den: float, max_hours: int) -> Optional[tuple]:
-    """`(tu, den)` in seconds, or None when there is no baseline (G3). `tu` is the earliest of the last heartbeat minus a margin
-    and the start of any gap javis-zalo noted inside the allowed range, never older than `max_hours`."""
+def _read_gap_starts(conn: dict, since: float) -> List[float]:
+    """Start (seconds) of every gap javis-zalo noted that ended after `since`. `recovered` is NOT a filter: it means javis-zalo
+    put the gap's messages in ITS history file, which is exactly where this module reads them from."""
+    return [a for a, b in _read_gaps(conn) if b >= since]
+
+
+def _stored_alive(conn_id: str) -> float:
+    try:
+        return float(conversations.doc_trang_thai("zalo_alive:" + str(conn_id), "0") or 0)
+    except ValueError:
+        return 0.0
+
+
+def compute_window(conn: dict, den: float, max_hours: int, base: Optional[float] = None) -> Optional[tuple]:
+    """`(tu, den)` in seconds, or None when there is no baseline (G3). `tu` is the earliest of the baseline minus a margin and
+    the start of any gap javis-zalo noted that overlaps it, never older than `max_hours`. `base` is the last moment the bot
+    was known to read, captured when the scan was scheduled; without it the stored heartbeat is used (but by scan time the
+    read loop has already overwritten that heartbeat, which is why scheduled scans always pass `base`)."""
     floor = den - max_hours * 3600
     cands: List[float] = []
-    try:
-        alive = float(conversations.doc_trang_thai("zalo_alive:" + str(conn["id"]), "0") or 0)
-    except ValueError:
-        alive = 0.0
+    alive = float(base) if base else _stored_alive(conn["id"])
     if alive > 0:
         cands.append(alive - ALIVE_MARGIN)
-    cands.extend(_read_gap_starts(conn, floor))
+    cands.extend(_read_gap_starts(conn, max(floor, alive - ALIVE_MARGIN) if base else floor))
     cands = [c for c in cands if c < den]
     if not cands:
         return None
@@ -313,8 +327,8 @@ def _still_on(conn_id: str) -> bool:
 
 
 async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float] = None, den: Optional[float] = None,
-                   tu: Optional[float] = None, pause: float = PAUSE_BETWEEN, history_fn: Optional[Callable] = None,
-                   notify: bool = True) -> dict:
+                   tu: Optional[float] = None, base: Optional[float] = None, pause: float = PAUSE_BETWEEN,
+                   history_fn: Optional[Callable] = None, notify: bool = True) -> dict:
     """Scan once and hand the missed bill photos to the bot. `tu`/`den` override the computed window (used for the one-off
     replay the owner asks for, still bounded by the same rails except the baseline). Returns the run's statistics."""
     import zalo_personal_channel as zc
@@ -338,7 +352,7 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
     try:
         den = float((zc._TT.get(cid) or {}).get("first_read") or now) if den is None else float(den)
         if tu is None:
-            w = compute_window(conn, den, st["max_hours"])
+            w = compute_window(conn, den, st["max_hours"], base=base)
             if w is None:
                 stats["skipped_run"] = "no_baseline"
                 _save_last(cid, stats)
@@ -348,7 +362,9 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
         stats.update(window=[tu, den], groups=len(st["chats"]), skipped_groups=st["skipped_groups"])
         tb = _tb(cid)
         got = gather(conn, st["chats"], tu, den, quick=(den - tu) < QUICK_RESTART_S, history_fn=history_fn)
-        stats["no_image"] = got["no_image"]
+        # A captioned photo with no link is shown once, not again by every later scan over the same hours.
+        stats["no_image"] = [x for x in got["no_image"] if (cid, x["msg_id"]) not in _REPORTED]
+        _REPORTED.update((cid, x["msg_id"]) for x in stats["no_image"])
         done = _load_done(cid)
         todo = [e for e in got["events"] if not already_done(cid, e["external_message_id"], done)]
         stats["found"] = len(got["events"])
@@ -395,7 +411,9 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
                 await asyncio.sleep(pause)
         flush(cid, now)
         _save_last(cid, stats)
-        if notify and (stats["given"] or stats["skipped"] or stats["no_image"] or stats["errors"] or stats["blocked_text"]):
+        # Scans now follow every resume, not only a restart: photos the bot already had ("duplicate") are not news.
+        news = any(k != "duplicate" for k in stats["skipped"])
+        if notify and (stats["given"] or news or stats["no_image"] or stats["errors"] or stats["blocked_text"]):
             send_summary(st, stats)
         return stats
     finally:
@@ -468,36 +486,103 @@ def send_summary(st: dict, stats: dict) -> bool:
 # ============================================================
 # Scheduling (T5)
 # ============================================================
-async def _after(conn_id: str, delay: float, label: str) -> None:
+async def _after(conn_id: str, delay: float, label: str, den: Optional[float] = None,
+                 base: Optional[float] = None) -> None:
     await asyncio.sleep(delay)
+    me = asyncio.current_task()
+    _LIVE.add(me)
     try:
-        await run_once(conn_id, reason=label)
+        await run_once(conn_id, reason=label, den=den, base=base)
     except Exception as e:      # noqa: BLE001
         print(f"[zalo-catchup] {label}: {type(e).__name__}: {e}", file=sys.stderr)
+    finally:
+        _LIVE.discard(me)
 
 
-def on_first_read(conn_id: str, first_read_at: float, delays: tuple = (FIRST_SCAN_DELAY, SECOND_SCAN_DELAY)) -> bool:
-    """Called by the read loop once per epoch after the first successful read. Creates the two timed scans, only when this
-    connection has a bot with the catch-up on. A second call in the same epoch does nothing; a new epoch cancels the old tasks."""
+def on_first_read(conn_id: str, first_read_at: float, delays: tuple = (FIRST_SCAN_DELAY, SECOND_SCAN_DELAY),
+                  base: Optional[float] = None) -> bool:
+    """Creates the two timed scans for one resume (`first_read_at` = the read that came back), only when this connection has
+    a bot with the catch-up on. The same resume twice does nothing. A new resume replaces scans that have not started yet
+    and keeps the OLDER baseline, so a javis-zalo restart right after waking up does not shrink the window."""
     cid = str(conn_id)
     cur = _JOBS.get(cid)
     if cur and cur["epoch"] == first_read_at:
         return False
-    cancel(cid)
+    if cur and any(not t.done() for t in cur["tasks"]):
+        olds = [b for b in (cur.get("base"), base) if b]
+        base = min(olds) if olds else None
+    cancel(cid, keep_running=True)
     if settings(cid) is None:
         return False
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
-    tasks = [loop.create_task(_after(cid, d, f"scan{i + 1}"), name=f"zalo-catchup-{cid}-{i + 1}")
+    tasks = [loop.create_task(_after(cid, d, f"scan{i + 1}", den=first_read_at, base=base),
+                              name=f"zalo-catchup-{cid}-{i + 1}")
              for i, d in enumerate(delays)]
-    _JOBS[cid] = {"epoch": first_read_at, "tasks": tasks}
+    _JOBS[cid] = {"epoch": first_read_at, "base": base, "tasks": tasks}
     return True
 
 
-def cancel(conn_id: Optional[str] = None) -> None:
+def _new_long_gap(conn: dict) -> Optional[float]:
+    """Start of a gap javis-zalo noted since the last look that lasted `RESUME_GAP` or more (its websocket was down while
+    the reads kept working off the buffer), or None. The first look only records where things stand."""
+    cid = str(conn["id"])
+    seen = _GAPSEEN.get(cid)
+    try:
+        mt = os.stat(os.path.join(_home(conn), *STATE_FILE)).st_mtime
+    except OSError:
+        _GAPSEEN.setdefault(cid, {"mtime": None, "to": 0.0})     # a file that appears later is news
+        return None
+    if seen and seen["mtime"] == mt:
+        return None
+    gaps = _read_gaps(conn)
+    last_to = seen["to"] if seen else 0.0
+    _GAPSEEN[cid] = {"mtime": mt, "to": max([b for _, b in gaps] + [last_to])}
+    if seen is None:
+        return None
+    new = [a for a, b in gaps if b > last_to and b - a >= RESUME_GAP]
+    return min(new) if new else None
+
+
+def after_read(conn: dict, read_at: float, mcp_epoch: int = 0) -> bool:
+    """Called after EVERY successful read, then writes the heartbeat. Schedules the scans when photos may have outlived the
+    live age gate (`TUOI_TOI_DA`) while the bot could not see them:
+      - first read of this process (baseline = the heartbeat stored before the restart),
+      - the laptop slept or reads kept failing: two good reads `RESUME_GAP` apart (baseline = the earlier read),
+      - javis-zalo was rebuilt (new MCP epoch) or noted a long gap of its own while reads went on.
+    Before 12/11/2026 only the first case existed, so a laptop that slept and woke never read its bills back."""
+    cid = str(conn["id"])
+    read_at = float(read_at)
+    ep = int(mcp_epoch or 0)
+    prev = _SEEN.get(cid)
+    _SEEN[cid] = {"read": read_at, "ep": ep}
+    gap_from = _new_long_gap(conn)
+    why, base = "", None
+    if prev is None:
+        why, base = "start", (_stored_alive(cid) or None)
+    elif read_at - prev["read"] >= RESUME_GAP:
+        why, base = "resume", prev["read"]
+    elif ep and prev["ep"] and ep != prev["ep"]:
+        why, base = "mcp_restart", prev["read"]
+    if gap_from is not None:
+        why = why or "zalo_gap"
+        base = min(b for b in (base, gap_from) if b)
+    started = False
+    if why:
+        started = on_first_read(cid, read_at, base=base)
+        if started:
+            print(f"[zalo-catchup] {conn.get('label') or cid}: scans scheduled ({why})", file=sys.stderr)
+    heartbeat(cid, read_at)
+    return started
+
+
+def cancel(conn_id: Optional[str] = None, keep_running: bool = False) -> None:
+    """Cancels the timed scans. `keep_running` leaves a scan that is already handing photos to the bot alone."""
     for cid in ([str(conn_id)] if conn_id is not None else list(_JOBS)):
         job = _JOBS.pop(cid, None)
         for t in (job or {}).get("tasks") or []:
+            if keep_running and t in _LIVE:
+                continue
             t.cancel()
