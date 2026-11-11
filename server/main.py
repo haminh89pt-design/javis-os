@@ -25564,6 +25564,11 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                     )
                     _CONTEXT_RUNTIME.record_usage(
                         runtime_trace, ev.get("tokens_in", 0), ev.get("tokens_out", 0))
+                    try:    # số đo cho quyết định xoay mạch của chatbot (compaction.nen_mach_bot)
+                        ccli._bot_last_in = int(ev.get("tokens_in") or 0)
+                        ccli._bot_turns = int(getattr(ccli, "_bot_turns", 0) or 0) + 1
+                    except (TypeError, ValueError):
+                        pass
                 elif et == "error":
                     if ev.get("resume_failed"):
                         resume_hong = True
@@ -25589,11 +25594,24 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                 _raw = []
         _hien_tai = _codex_do_sau(ccli, reasoning, text)
         _codex_fast(ccli)
+        # Chatbot: mạch trong RAM không qua kho phiên nên tự xoay ở đây khi đã phình (xem
+        # compaction.BOT_CODEX_THREAD_MAX_TOKENS), mồi lại bằng vài lượt gần nhất.
+        _moi_max = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.CODEX_BOOTSTRAP_MAX_CHARS
+        if bot and getattr(ccli, "session_id", None) and compaction.nen_mach_bot(
+                getattr(ccli, "_bot_last_in", 0), getattr(ccli, "_bot_turns", 0)):
+            _CONTEXT_RUNTIME.record_runtime_event(
+                runtime_trace, "thread.rotated",
+                {"engine": "codex", "bot": str((bot or {}).get("id") or ""),
+                 "last_input_tokens": int(getattr(ccli, "_bot_last_in", 0) or 0),
+                 "threshold": compaction.BOT_CODEX_THREAD_MAX_TOKENS})
+            ccli.session_id = None
+            ccli._bot_turns = 0
+            ccli._bot_last_in = 0
         thread_cu = (getattr(ccli, "session_id", None) or "")
         # Chưa có thread (phiên mới, hoặc vừa bị xoá liên kết vì provider khác chen vào) thì
         # seed transcript đúng một lượt; có thread rồi thì resume native, khỏi gửi lại lịch sử.
         _resume_hong = await _nuot_codex(
-            _hien_tai if thread_cu else compaction.codex_bootstrap_prompt(_raw, _hien_tai),
+            _hien_tai if thread_cu else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max),
             bo_qua_loi_resume=bool(thread_cu))
         if thread_cu and _resume_hong and not out:
             # Rollout local có thể bị dọn/mất sau nâng cấp máy. Trước đây Telegram bỏ luôn lượt
@@ -25602,7 +25620,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             await _p("Phiên Codex cũ không còn trên máy - đang khôi phục ngữ cảnh từ lịch sử đã lưu.")
             ccli.session_id = None
             loi.clear()
-            await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai))
+            await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
         if not out:
             return "⚠ " + (loi[0] if loi else "Codex không trả về nội dung nào.")
         files = channel_context.collect_turn_files(

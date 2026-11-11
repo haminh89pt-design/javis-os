@@ -152,6 +152,30 @@ def nen_mach_thue_bao(last_input_tokens, nguong: int = SUBSCRIPTION_THREAD_MAX_T
     return hien_tai - moc >= max(1, int(min_msgs or 1))
 
 
+# Mạch Codex của chatbot (Zalo/Telegram khách) sống trong RAM tới lần khởi động lại, không
+# qua kho phiên của dashboard nên trước đây KHÔNG bao giờ được xoay. 11/11/2026 bot học phí
+# Sunny chạy một mạch suốt từ 06:57: số token vào Codex báo lên tới 7,45 triệu và mỗi lượt
+# chậm dần từ 22-55 giây (chiều) lên 80-183 giây (tối), trong khi công cụ chỉ mất khoảng
+# 1 giây. Bot làm việc theo công cụ và kho của nó, ngữ cảnh mạch dài gần như không giúp gì.
+BOT_CODEX_THREAD_MAX_TOKENS = 2_000_000
+# Lượt tối thiểu trên một mạch trước khi được xoay tiếp: lượt mồi đầu tiên vốn nặng.
+BOT_ROTATE_MIN_TURNS = 2
+# Mồi mạch mới của bot ngắn hơn hẳn dashboard (300k ký tự): đủ vài lượt gần nhất để nối mạch.
+BOT_BOOTSTRAP_MAX_CHARS = 40_000
+
+
+def nen_mach_bot(last_input_tokens, turns_on_thread,
+                 nguong: int = BOT_CODEX_THREAD_MAX_TOKENS,
+                 min_turns: int = BOT_ROTATE_MIN_TURNS) -> bool:
+    """Mạch Codex của một chatbot đã đáng xoay chưa: lượt vừa rồi vượt ngưỡng token VÀ mạch
+    đã chạy đủ số lượt. Giá trị rác coi như chưa đáng xoay."""
+    try:
+        tokens, turns = int(last_input_tokens or 0), int(turns_on_thread or 0)
+    except (TypeError, ValueError):
+        return False
+    return nguong > 0 and tokens > nguong and turns >= max(1, int(min_turns or 1))
+
+
 SUMMARY_HEADER = ("[Tóm tắt phần đầu hội thoại - đã nén để tiết kiệm context. "
                   "Coi đây là ký ức về những gì hai bên đã trao đổi trước đó:]\n")
 
