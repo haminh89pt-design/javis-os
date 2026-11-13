@@ -197,6 +197,7 @@ class TelegramBot(HangLuot):
         self.commands = BOT_COMMANDS if commands is None else list(commands)
         self.answer_fn = answer_fn          # async (text, meta, progress) -> str | {"text":..., "files":[...]}; progress(txt) = báo trạng thái trung gian
         self.command_fn = command_fn        # async (cmd, arg, chat, meta) -> dict|None
+        self.prewarm_fn = None              # (chat) -> None, set by main.py: reopen the owner's warm engine
         self.callback_fn = callback_fn      # async (data, chat) -> dict|None (bấm nút inline; chat = ai bấm)
         # Chốt chặn TRƯỚC khi tốn một lượt: sync (text, meta) -> None|dict. CHỈ `None` là chạy
         # tiếp; MỌI dict đều bỏ lượt, kể cả `{}` (chặn mà không nói gì). Đừng đổi thành kiểm
@@ -738,8 +739,21 @@ class TelegramBot(HangLuot):
             return _with_cap(f"[Người dùng gửi {kind} qua Telegram nhưng tải về lỗi: "
                              f"{type(e).__name__}: {e}]")
 
+    def _ghi_luc_nhan(self, msg):
+        """Note when a message reached the bot, for the [tg timing] line of its turn."""
+        mid = msg.get("message_id")
+        if mid is None:
+            return
+        d = self.__dict__.setdefault("_luc_nhan", {})
+        if len(d) > 200:
+            d.clear()
+        d[mid] = (msg.get("date"), time.time(), time.monotonic())
+
     async def _handle_turn(self, client, chat, text, meta=None):
-        await self._typing(client, chat)
+        # Owner, 12/11/2026: "slow" can be Telegram delivering late, the turn waiting in line, the engine, or the
+        # reply going out. One stderr line per turn splits the wait into those parts.
+        nhan = self.__dict__.get("_luc_nhan", {}).pop((meta or {}).get("message_id"), None)
+        do = {"t0": time.monotonic()}
         files = []
         # Chờ dài mà đầu kia im hẳn thì người ta tưởng hỏng. Hai cách nói điều đó:
         #   - bot của CHỦ: một tin trạng thái gửi IM LẶNG, cập nhật theo tiến trình (đang gọi
@@ -752,17 +766,43 @@ class TelegramBot(HangLuot):
         # Telegram KHÔNG có bề mặt nào hiện chữ tuỳ ý ngoài tin nhắn (`sendChatAction` chỉ nhận
         # một bộ hành động cố định, không nhận chữ), nên "hiện trạng thái mà không gửi tin" là
         # bất khả; thứ sửa được là đừng để tin nào biến mất và đừng nổ thông báo thừa.
-        status_mid = None
+        # 12/11/2026: these Telegram calls no longer sit on the critical path. The engine starts at once; the typing
+        # dot and the status message go out beside it, each capped at 5 s so one stuck call blocks nothing.
         giu = None
+        status_task = None
         if self.giau_trang_thai:
             giu = asyncio.create_task(self._giu_typing(client, chat))
         else:
-            status_mid = await self._send_status(client, chat, "🤔 Javis đang xử lý…")
+            async def _mo_dau():
+                await self._typing(client, chat)
+                mid = await asyncio.wait_for(
+                    self._send_status(client, chat, "🤔 Javis đang xử lý…"), timeout=5)
+                do["status_sent"] = time.monotonic()
+                return mid
+            status_task = asyncio.create_task(_mo_dau())
+
+        def _mid_ngay():
+            """The status message id if it is already out, else None (that progress edit is skipped)."""
+            if status_task is not None and status_task.done() and not status_task.cancelled()                     and status_task.exception() is None:
+                return status_task.result()
+            return None
+
+        async def _mid_cho():
+            """The status message id, waiting for the send to finish (final edit only)."""
+            if status_task is None:
+                return None
+            try:
+                return await asyncio.wait_for(asyncio.shield(status_task), timeout=5)
+            except Exception:  # noqa: BLE001 - a lost status message must not break the reply
+                return None
+
         _last = [0.0]
         t0 = time.monotonic()
+        do["engine0"] = t0
         tools = []          # tên công cụ đã gọi trong lượt, giữ thứ tự, không trùng
 
         async def progress(txt):
+            do.setdefault("first", time.monotonic())
             if self.giau_trang_thai:
                 return              # đã có chấm "đang nhập…" chạy đều, không cần tin nào
             # Gom tên công cụ TRƯỚC cửa throttle. Throttle sinh ra để đỡ spam Telegram, không
@@ -774,20 +814,24 @@ class TelegramBot(HangLuot):
             now = time.monotonic()
             if now - _last[0] < 2.5:      # throttle ~2.5s → không spam / dính rate-limit Telegram
                 return
+            mid_now = _mid_ngay()
+            if not mid_now:
+                return              # status message not out yet: skip this edit, the next one lands
             _last[0] = now
             await self._typing(client, chat)
             # Chuỗi nói về công cụ thì hiện NHÃN đã rút gọn, không hiện nguyên chuỗi engine gửi
             # (Codex từng gửi cả câu lệnh shell dài vài dòng làm "tên").
-            await self._edit_status(client, chat, status_mid,
+            await self._edit_status(client, chat, mid_now,
                                     "⏳ " + (f"⚙ {ten}…" if ten else (txt or "Đang xử lý…")))
 
         try:
             try:
                 reply = await self.answer_fn(text, meta, progress)
+                do["engine1"] = time.monotonic()
             except asyncio.CancelledError:
                 # /stop: tin trạng thái ở lại nói rõ lượt này đã bị cắt, thay vì biến mất không
                 # dấu vết rồi để người ta tự đoán câu hỏi của mình đã đi đâu.
-                await self._edit_status(client, chat, status_mid, "⏹ Đã dừng.")
+                await self._edit_status(client, chat, await _mid_cho(), "⏹ Đã dừng.")
                 return   # /stop sẽ tự báo, không gửi trùng
             except Exception as e:
                 print(f"[telegram lượt hỏng] {type(e).__name__}: {e}", file=sys.stderr)
@@ -805,14 +849,18 @@ class TelegramBot(HangLuot):
                 reply = reply.get("text") or ""
             # Chốt tin trạng thái thành dòng vết rồi ĐỂ NGUYÊN ĐÓ. Câu trả lời đi sau, là một
             # tin MỚI có chuông - nên thông báo trên điện thoại hiện đúng nội dung trả lời.
-            await self._edit_status(client, chat, status_mid,
-                                    self._dong_vet(tools, time.monotonic() - t0))
+            # The reply goes out beside the trace edit (one round trip instead of two in a row).
+            _vet = self._edit_status(client, chat, await _mid_cho(),
+                                     self._dong_vet(tools, time.monotonic() - t0))
             if im_lang and not str(reply or "").strip() and not files:
+                await _vet
                 return
             # Nếu câu trả lời chỉ là ![](local-path) và file đã được tách để gửi riêng, không gửi
             # thêm tin "(không có nội dung)" trước ảnh.
             if str(reply or "").strip() or not files:
-                await self._send(client, chat, reply)
+                await asyncio.gather(self._send(client, chat, reply), _vet)
+            else:
+                await _vet
             # Gửi file SAU câu trả lời để thứ tự đọc tự nhiên (text trước, đính kèm sau)
             for f in files:
                 fpath, fcap = (f.get("path"), f.get("caption", "")) if isinstance(f, dict) else (f, "")
@@ -822,9 +870,31 @@ class TelegramBot(HangLuot):
                     if not self.giau_trang_thai:
                         await self._send(client, chat,
                                          f"⚠ Không gửi được file {Path(str(fpath)).name}: {err}")
+            do["sent"] = time.monotonic()
         finally:
             if giu:
                 giu.cancel()
+            if status_task is not None and not status_task.done():
+                status_task.cancel()
+            self._in_do_luot(chat, nhan, do, tools)
+
+    def _in_do_luot(self, chat, nhan, do, tools):
+        """Print the [tg timing] line. Missing parts show as '-' (cancelled turn, failed engine)."""
+        def ms(a, b):
+            return str(int((do[b] - do[a]) * 1000)) if a in do and b in do else "-"
+        try:
+            tre = cho = "-"
+            if nhan:
+                date, wall, mono = nhan
+                if date:
+                    tre = str(max(0, int(wall - date)))
+                cho = str(int((do["t0"] - mono) * 1000))
+            print(f"[tg timing] chat={chat} tg_delivery_s={tre} queue_ms={cho} before_engine_ms={ms('t0', 'engine0')} "
+                  f"first_event_ms={ms('engine0', 'first')} engine_ms={ms('engine0', 'engine1')} "
+                  f"send_ms={ms('engine1', 'sent')} total_ms={ms('t0', 'sent')} tools={len(tools)}",
+                  file=sys.stderr)
+        except Exception:  # noqa: BLE001 - a timing note must never break a turn
+            pass
 
     async def _loop(self):
         async with httpx.AsyncClient(timeout=httpx.Timeout(40.0)) as client:
@@ -901,10 +971,27 @@ class TelegramBot(HangLuot):
                                     text = text + "\n" + phu
                         if not text:
                             continue
+                        self._ghi_luc_nhan(msg)
+                        # Start the owner's engine beside the status message and prompt build (never awaited).
+                        if self.prewarm_fn and not text.startswith("/"):
+                            try:
+                                self.prewarm_fn(chat)
+                            except Exception:  # noqa: BLE001 - a warm-up must never cost the message
+                                pass
                         await self._dispatch(client, chat, text, self._build_meta(msg))
                 except Exception as e:
-                    print(f"[telegram loop] {type(e).__name__}: {e}", file=sys.stderr)
-                    await asyncio.sleep(5)
+                    # A live polling task is not proof of a healthy connection.
+                    # Exception URLs may contain the bot token; log only the type.
+                    self.status = "error"
+                    self.last_error = localefmt.chu(
+                        "Vòng nhận tin Telegram gặp lỗi: ",
+                        "Telegram polling failed: ") + type(e).__name__
+                    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    print(f"[telegram loop] {timestamp} {type(e).__name__}", file=sys.stderr)
+                    # A dropped long-poll read is routine: retry at once instead of leaving the owner's next
+                    # message waiting 5 s; other failures keep the longer back-off.
+                    await asyncio.sleep(1 if isinstance(e, (httpx.ReadTimeout, httpx.ReadError,
+                                                            httpx.ConnectTimeout)) else 5)
             print("[telegram] bot stopped", file=sys.stderr)
 
     async def _handle_callback(self, client, cq):

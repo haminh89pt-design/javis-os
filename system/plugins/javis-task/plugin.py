@@ -284,6 +284,9 @@ def _them(args, ctx) -> str:
 
 
 def _liet_ke(args, ctx) -> str:
+    scope = str((args or {}).get("scope") or "current").strip().lower()
+    if scope in ("all", "*", "tat-ca", "mọi"):
+        return _list_all_brains(args, ctx)
     if not ctx.vault_root:
         return "ERROR: chưa biết đang làm việc trên brain nào nên không xem được danh sách việc."
     f, loi = _feature()
@@ -325,6 +328,50 @@ def _liet_ke(args, ctx) -> str:
     if not _dieu_phoi_chay(view.get("orchestration")):
         dong.append(_CANH_BAO_DIEU_PHOI.format(muc=str(view.get("orchestration") or "off")))
     return "\n".join(dong)
+
+
+def _list_all_brains(args, ctx) -> str:
+    """List open Kanban work from every brain, with the brain folder as a label."""
+    f, loi = _feature()
+    if loi:
+        return loi
+    try:
+        boards = f.all_board_views()
+    except Exception as e:
+        return f"ERROR: không đọc được bảng việc của các brain ({type(e).__name__}: {e})."
+
+    lines = []
+    for item in boards:
+        view = item.get("view") or {}
+        columns = view.get("columns") or {}
+        rows = []
+        # Done work is history, not something to watch; across many brains it buries what is open.
+        for status, label in _COT:
+            if status == "done":
+                continue
+            rows.extend((label, task) for task in columns.get(status) or [])
+        brain_name = Path(str(item.get("brain_root") or "")).name or str(item.get("brain_root") or "?")
+        if item.get("error"):
+            lines.append(f"[{brain_name}] ERROR: {item['error']}")
+            continue
+        if not rows:
+            continue
+        lines.append(f"[{brain_name}]")
+        for label, task in rows[:_LIST_MAX]:
+            question = _cau_hoi(task)
+            pick = _acceptance_reason(task)
+            lines.append(f"[{label}] {task.get('id', '')} · {task.get('title', '')}"
+                         + (f" · CHỜ TRẢ LỜI: {question[:200]}" if question else "")
+                         + (f" · MÁY TỰ KIỂM CHƯA QUA, CHỜ CHỌN (op=accept hoặc op=fix): {pick[:200]}"
+                            if pick is not None else ""))
+        if len(rows) > _LIST_MAX:
+            lines.append(f"…(+{len(rows) - _LIST_MAX} việc nữa, xem đủ ở trang Nhiệm vụ)")
+        mode = str(view.get("orchestration") or "off")
+        if not _dieu_phoi_chay(mode):
+            lines.append(_CANH_BAO_DIEU_PHOI.format(muc=mode))
+    if not lines:
+        return "Không có việc nào đang chạy hay chờ trong các brain."
+    return "\n".join(lines)
 
 
 def _cau_hoi(t: dict) -> str:
@@ -440,7 +487,9 @@ def register(ctx):
         "route: 'auto' (mặc định, một worker chung làm) hoặc 'wf:<slug>' để chạy ĐÚNG một quy trình "
         "có thật, từng bước do agent của quy trình làm; muốn chạy quy trình thì PHẢI đặt route, "
         "chép tên quy trình vào intent không làm nó chạy. "
-        "op=list: liệt kê việc theo cột, việc đang dừng hỏi có ghi CHỜ TRẢ LỜI. "
+        "op=list: liệt kê việc theo cột trong brain hiện tại, việc đang dừng hỏi có ghi CHỜ TRẢ LỜI. "
+        "op=list scope=all: chỉ đọc, liệt kê việc CÒN MỞ (bỏ việc đã xong) của TẤT CẢ brain kèm tên "
+        "brain; dùng khi người dùng hỏi việc đang chạy ở mọi brain (vd từ Telegram). "
         "op=answer: người dùng trả lời câu hỏi của một việc nền đang chờ -> truyền id và answer "
         "(chép nguyên văn); việc chạy tiếp với câu trả lời đó. "
         "op=accept / op=fix: việc MÁY TỰ KIỂM CHƯA QUA đang chờ người dùng chọn -> họ bảo dùng kết quả "
@@ -460,6 +509,8 @@ def register(ctx):
                 "deps": {"type": "string", "description": "Mã các việc phải xong trước, cách nhau dấu phẩy"},
                 "route": {"type": "string",
                           "description": "auto, hoặc wf:<slug> để chạy một quy trình có thật"},
+                "scope": {"type": "string", "enum": ["current", "all"],
+                          "description": "op=list: current (mặc định) hoặc all để xem mọi brain"},
             },
             "required": ["op"],
         },

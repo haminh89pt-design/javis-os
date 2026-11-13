@@ -1,0 +1,1 @@
+- Antigravity CLI: Javis now finishes the turn as soon as `agy` reports a successful result, instead of waiting 2-5 s for the process to exit. Telegram replies on Gemini come back that much sooner.

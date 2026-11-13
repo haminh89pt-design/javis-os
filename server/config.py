@@ -299,7 +299,7 @@ _DEFAULT = {
             # không cần API key; nay có rồi, và nếu token hỏng thì lượt đó tự lui về đường
             # thường chứ không ném lỗi ra cho người dùng.
             "provider_kinds": ["api", "oauth", "cli"],
-            "registry_max_age_seconds": 900,
+            "registry_max_age_seconds": 3600,
             "estimator_safety_factor": 1.35,
             "max_objective_chars": 12000,
             # Điểm khớp tối thiểu để coi là "câu này có thể cần tool" và nhường đường thường.

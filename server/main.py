@@ -269,6 +269,11 @@ _WRITE_PATH = None
 _WRITE_PENDING_ARGS: dict[str, dict] = {}
 _WRITE_PENDING_ARGS_MAX = 64
 _REGISTRY_SHADOW_TASKS = set()
+# Ngôn ngữ CÂU HỎI dò được gần nhất của từng cuộc chat Telegram, để tin quá ngắn ("ok", "alo")
+# không bị cổng đường tắt coi là "chưa biết ngôn ngữ". Chỉ đưa cho cổng chọn bộ từ vựng, không
+# đụng ngôn ngữ trả lời. Giới hạn kích thước để bot nhiều khách không phình bộ nhớ.
+_TG_LANG_QUESTION: dict = {}
+_TG_LANG_QUESTION_MAX = 512
 # Nén gzip câu trả lời trọn một cục của API (0.225.0, xem nen_phan_hoi.py). Gắn ĐẦU TIÊN để nằm trong cùng: các
 # middleware gắn sau bọc response thành stream, đứng ngoài chúng thì không còn thấy câu trả lời nào là một cục.
 import nen_phan_hoi
@@ -2961,6 +2966,9 @@ async def _resonance_tick():
 _MODEL_DA_GO = frozenset({"chatgpt-web"})
 
 
+# Tên model kiểu Codex dùng được khi chưa có catalog: gpt-<số>[.<số>]-<tên> (không phải bản API mini/nano/4o).
+_CODEX_NAME_RE = re.compile(r"^gpt-\d+(\.\d+)?-(?!mini\b|nano\b)[a-z]+(-codex)?$")
+
 def _codex_safe_model(model: str) -> str:
     """Model hợp lệ cho Codex/ChatGPT-account. Model API thường (gpt-5-mini, gpt-4o, o3...)
     KHÔNG chạy được qua Codex → coerce về model Codex mặc định vừa lấy live.
@@ -2972,6 +2980,10 @@ def _codex_safe_model(model: str) -> str:
     cat = [c for c in ((cfgmod.read_settings().get("model", {}).get("catalog", {})
                         .get("openai-oauth")) or []) if c not in _MODEL_DA_GO]
     if m and m not in _MODEL_DA_GO and (m in cat or m.endswith("-codex")):
+        return m
+    # Catalog rỗng nhưng model ghim rõ là kiểu Codex (gpt-6.1-terra, gpt-6-astra): giữ nguyên. Trước 12/11/2026 nhánh
+    # này trả "" nên bot Sunny ghim terra mà Codex chạy default của config.toml (sol) suốt nhiều ngày.
+    if m and m not in _MODEL_DA_GO and not cat and _CODEX_NAME_RE.match(m):
         return m
     # Catalog rỗng (cài mới/offline): không truyền -m để Codex tự chọn default
     # hiện hành của chính nó, thay vì Javis đoán một model id rồi sớm lỗi thời.
@@ -3529,6 +3541,19 @@ def _model_cua_agent(brain: str, slug: str) -> dict:
         return {}
     return {"provider": _agent_model_provider(mdl, (meta.get("model_provider") or "").strip()),
             "model": mdl}
+
+
+def _reasoning_cua_agent(brain: str, slug: str) -> str:
+    """The `reasoning` an Agent file sets (one of engine.REASONING_LEVELS), or "" when it sets none."""
+    slug = (slug or "").strip()
+    if not slug:
+        return ""
+    try:
+        meta, _ = _read_md(_agents_dir(brain or "brain") / f"{slug}.md")
+    except Exception:      # noqa: BLE001 - agent removed or renamed: no effort of its own
+        return ""
+    r = str(meta.get("reasoning") or "").strip().lower()
+    return r if r in engine.REASONING_LEVELS else ""
 
 
 def _ear_brain_provider(cfg, row=None, agent=None) -> str:
@@ -5114,8 +5139,10 @@ def _codex_do_sau(cli, reasoning, message):
     if not muc:
         return _nhac_suy_nghi(reasoning, message)
     override = f"model_reasoning_effort={muc}"
-    if override not in cli.extra_config:
-        cli.extra_config.append(override)
+    # Drop an older effort first: the CodexCLI object is reused across turns, and two `-c` entries would
+    # leave the winner to argument order.
+    cli.extra_config[:] = [x for x in cli.extra_config if not str(x).startswith("model_reasoning_effort=")]
+    cli.extra_config.append(override)
     return message
 
 
@@ -21333,6 +21360,14 @@ async def _gate_luu_luot(sid, brain, tin, tra_loi):
 
 chat_bridge.gan(lambda ws: _chat_socket(ws), lambda: _CHAT_RUNTIME, _gate_luu_luot)
 
+import chat_transfer  # noqa: E402
+chat_transfer.gan(lambda: BRAINS_DIR, _brain_keys, lambda *a, **kw: _notify_owner(*a, **kw))
+
+
+@app.on_event("startup")
+async def _resume_chat_transfers():
+    await chat_transfer.resume()
+
 
 # ============================================================
 # Tab Code - Terminal
@@ -23997,6 +24032,12 @@ def _tg_nho_sid(sess, sid: str) -> None:
 def _tg_quen_sid(sess) -> None:
     """Bỏ liên kết bền (đổi brain, /reset). Không xoá bản ghi hội thoại, chỉ thôi nối vào nó."""
     key = str(sess.get("key") or "")
+    # 12/11/2026: the owner's chat opened 6 sessions in a day with no restart. Name who forgot the link.
+    try:
+        _who = sys._getframe(1).f_code.co_name
+    except Exception:  # noqa: BLE001
+        _who = "?"
+    print(f"[tg session] forget key={key} sid={str(sess.get('sid') or '')[:12]} by={_who}", file=sys.stderr)
     if key and _TG_SID_MAP.pop(key, None) is not None:
         _tg_save_sid_map()
 
@@ -25158,6 +25199,38 @@ async def _bot_tra_loi_co_tool(text, *, sess, sysprompt, prov, api_key, api_mode
     return ket
 
 
+_TG_HANH_DONG = re.compile(
+    r"\b(tạo|ghi|sửa|xoá|xóa|gửi|giao|lên lịch|chạy|kiểm tra|phân tích|so sánh|báo cáo|số liệu|doanh thu|"
+    r"nhắc|tra cứu|tìm|viết|lưu|cài|đặt|mở|đóng|create|write|edit|delete|send|schedule|run|check|analy[sz]e|"
+    r"compare|report|remind|search|find|install|open|fix)\b", re.I)
+
+
+# The line telegram_bot.py writes for a photo that downloaded fine. Only this exact shape: a file, a video or a failed
+# download keeps the card's effort.
+_TG_ANH_TAI_VE = re.compile(r"^\[Người dùng gửi ảnh qua Telegram, gateway đã tải về: [^\]\n]+\]\s*")
+
+
+def _tg_effort_adaptive(text, reasoning):
+    """Lower the owner's Telegram turn to `low` for a short plain question. None = keep the effort.
+
+    Off with env JAVIS_TG_ADAPTIVE_EFFORT=0. Never raises an effort and never touches a question with an
+    action keyword, a link or a path (those may need tools and careful thinking). A downloaded photo is judged by
+    its caption alone (13/11/2026: a bill photo with no caption ran at the card's effort, 9 to 33 s to first word)."""
+    if os.environ.get("JAVIS_TG_ADAPTIVE_EFFORT", "1").strip() in ("0", "false", "off"):
+        return None
+    t = (text or "").strip()
+    anh = _TG_ANH_TAI_VE.match(t)
+    if anh:
+        t = t[anh.end():].strip()
+        if not t:
+            return "low" if reasoning in ("medium", "high", "xhigh", "ultra") else None
+    if not t or len(t) > 60 or reasoning not in ("medium", "high", "xhigh", "ultra"):
+        return None
+    if "\n" in t or "/" in t or "\\" in t or "http" in t.lower() or _TG_HANH_DONG.search(t):
+        return None
+    return "low"
+
+
 async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                             prov, kind, api_key, api_model, store=None, conv_sid="",
                             channel="telegram", bot=None, agent=None):
@@ -25166,9 +25239,28 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     sess["last"] = text
     sess["sent"] = set()    # lượt mới → reset dedupe (endpoint /telegram/send-file add vào đây)
     reasoning = _chat_reasoning(mcfg, prov)   # 0.350.0: effort of the card this turn runs on
+    if bot:
+        # A dedicated bot runs its Agent's model (`_chat_provider_bot`), so it takes that Agent's effort too when the
+        # file sets one. Before 12/11/2026 the Sunny bot ran the owner's ChatGPT card effort (high) whatever its
+        # Agent said, and changing that card for the bot would have changed the owner's own chats.
+        _ag = (bot or {}).get("agent") or {}
+        _r_ag = _reasoning_cua_agent(_ag.get("brain") or "brain", _ag.get("slug") or "")
+        if _r_ag:
+            reasoning = _r_ag
     # The bolt is the owner's: customer chatbots answering strangers never inherit it.
     fast_mode.use(mcfg.get("fast") is True and not bot)
     runtime_trace = context_runtime.current_trace()
+    if not bot and not agent:
+        # Owner turns on Telegram: an own effort setting (`model.telegram.reasoning`), then a lower effort
+        # for short plain questions. Measured 12/11/2026: "Alo" burned ~800 hidden reasoning tokens at medium.
+        _r_tg = str((cfgmod.read_settings().get("model", {}).get("telegram") or {}).get("reasoning") or "").strip()
+        if _r_tg:
+            reasoning = _r_tg
+        _r_ad = _tg_effort_adaptive(text, reasoning)
+        if _r_ad and _r_ad != reasoning:
+            _CONTEXT_RUNTIME.record_runtime_event(
+                runtime_trace, "effort.adaptive", {"from": reasoning, "to": _r_ad, "reason": "short_plain_question"})
+            reasoning = _r_ad
 
     # NGÔN NGỮ cho lượt này. Dính theo TỪNG CUỘC CHAT (chat_id), không theo tiến trình: một
     # bot Telegram phục vụ nhiều người, và ngôn ngữ của người này không được tràn sang người
@@ -25190,6 +25282,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _CONTEXT_RUNTIME.record_runtime_event(runtime_trace, "lang.resolved", _lang_qd.as_trace())
     except Exception:
         pass
+    _lang_gate = _lang_qd.lang_cau_hoi
+    if not bot:
+        _k_lang = str(chat_id)
+        if _lang_gate:
+            if len(_TG_LANG_QUESTION) >= _TG_LANG_QUESTION_MAX and _k_lang not in _TG_LANG_QUESTION:
+                _TG_LANG_QUESTION.pop(next(iter(_TG_LANG_QUESTION)), None)
+            _TG_LANG_QUESTION[_k_lang] = _lang_gate
+        else:
+            _lang_gate = _TG_LANG_QUESTION.get(_k_lang, "")
 
     async def _p(s):
         # Báo trạng thái trung gian về kênh (Telegram) cho user đỡ lo khi chờ. Bỏ qua nếu lỗi.
@@ -25206,6 +25307,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     # vault, giao việc - toàn thứ bot trả lời người ngoài không được làm. Nó dùng prompt của
     # chính Agent nó trỏ tới. Xem chatbot_runtime.build_bot_prompt.
     _bot_full = False   # bot mức Toàn quyền: chạy ĐÚNG đường engine của kênh admin (0.85.3)
+    _codex_anh = []     # ảnh khách đính THẲNG vào lượt Codex (--image), xem nhánh openai-oauth bên dưới
     if bot:
         import chatbot_runtime
         # Prompt của bot KHÔNG kèm block kênh: block đó dạy cách tự gửi file qua Telegram và
@@ -25232,11 +25334,17 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         if _muc == "full":
             _bot_full = True
             _sys_bot_full = _sys_bot
+            if _anh and prov == "openai-oauth":
+                # Codex nhận ảnh ngay trong lượt đầu (12/11/2026): trước đó model mất nguyên một vòng chỉ để
+                # mở ảnh bill bằng view_image (~18 s mỗi bill ở lần thử 16:44).
+                _codex_anh = [a for a in _anh if str(a).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+                              and os.path.isfile(str(a))]
             if _anh:
                 # Ảnh khách gửi: engine của chủ đọc ảnh bằng công cụ mở file (như ảnh chủ gửi qua
                 # Telegram), nên đưa đường dẫn vào câu hỏi thay cho cổng ảnh riêng của bot.
                 text = (str(text or "") + "\n" + "\n".join(
-                    f"[Người nhắn gửi kèm ảnh, đã lưu tại: {a}]" for a in _anh)).strip()
+                    (f"[Người nhắn gửi kèm ảnh, ĐÃ ĐÍNH KÈM sẵn trong lượt này (không cần mở lại), lưu tại: {a}]"
+                     if a in _codex_anh else f"[Người nhắn gửi kèm ảnh, đã lưu tại: {a}]") for a in _anh)).strip()
                 if prov not in _MO_ANH_BANG_CONG_CU:
                     # Engine API chỉ nhận chữ từ công cụ đọc file, Antigravity và Grok Build không chắc mở được ảnh:
                     # đưa luôn mô tả ảnh do bộ não khác xem hộ vào câu hỏi (0.94.0).
@@ -25356,20 +25464,26 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             _fp = await asyncio.to_thread(
                 _FAST_PATH.prepare, runtime_trace, text, _brain_root(brain), channel, prov,
                 api_model or mcfg.get("claude_model") or "mặc định", kind, False,
-                _lang_qd.lang_cau_hoi, _lang_qd.lang)
+                _lang_gate, _lang_qd.lang)
         except Exception as _e:
             _fp = None
             _CONTEXT_RUNTIME.record_runtime_event(
                 runtime_trace, "fast_path.prepare_error",
                 {"error_type": type(_e).__name__, "channel": channel})
+        if _fp is not None:
+            _CONTEXT_RUNTIME.record_runtime_event(
+                runtime_trace, "fast_path.decision",
+                {"action": _fp.action, "reason": getattr(_fp, "reason", ""), "channel": channel})
         # CHỈ nhận "execute". "reject" của đường tắt dựa trên trần TỰ KHAI, không phải hạn mức
         # nhà cung cấp nói ra - lấy nó chặn lượt chat là vượt quyền (cùng lý do với dashboard).
         if _fp is not None and _fp.action == "execute":
             steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)   # 0.213.0: one model call, no step to read at
             await _p("⚡ Đường tắt…")
+            # One no-tool model call: a greeting needs no deep thinking, so run it at the lowest effort.
             _txt, _mdl, _ = await _fast_path_core(
                 _fp, prov, api_key, api_model or mcfg.get("claude_model") or "mặc định",
-                reasoning, runtime_trace, text, im_lang_khi_loi=True, channel=channel)
+                "low" if prov == "openai-oauth" else reasoning,
+                runtime_trace, text, im_lang_khi_loi=True, channel=channel)
             # Rỗng = đường tắt hụt (token gói thuê bao hết hạn, model không trả gì). Rơi
             # xuống engine đầy đủ bên dưới, người dùng vẫn có câu trả lời.
             if _txt.strip():
@@ -25522,25 +25636,81 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _apply_codex_hub(ccli, _brain_root(brain))
         _plan_account_apply(ccli, "openai-oauth")   # 0.353.0: the ChatGPT account that should run now
         ccli.steer = True   # 0.213.0: a channel turn takes messages mid-way when its gateway opened an inbox (codex_steer.py)
+        # The owner's own Telegram turns keep the app-server warm like a dashboard chat (cold start was 20 to 130 s);
+        # customer bots stay one process per run (warm_pool.py).
+        ccli.warm_key = conv_sid if (conv_sid and not bot) else ""
+        if ccli.warm_key:
+            warm_pool.OWNER_KEYS.add(ccli.warm_key)   # the owner's Telegram slot stays warm longer
+        ccli.images = list(_codex_anh)   # set every turn: a reused session must not carry the last turn's photo
         if not ccli.is_available():
             return "⚠ Chưa cài Codex CLI trong container nên ChatGPT chưa dùng được tool."
         t0 = time.time()
         out = ""
         loi = []
         written = []   # đường dẫn moi từ payload tool call (xem candidate_paths_from_tool)
+        # Số đo của lượt (log "[tg timing]"): trước đây lượt Telegram không để lại số nào nên "bot chậm" không truy được.
+        _do = {"warm": None, "first_ms": None, "tools": 0, "stalls": 0}
+        # Codex đã mở lượt mà im hẳn quá lâu (không chữ, không tool, không báo kết nối lại) là treo phía server/mạng:
+        # 12/11/2026 có lượt "Alo" chờ 255 s và lượt bị bỏ sau 900 s. Không có sự kiện nào nghĩa là chưa tool nào
+        # chạy, nên chạy lại cùng model là an toàn. 0 = tắt. 13/11: lượt "E yêu" im 73 s rồi mới trả lời (lượt thường 7-20 s),
+        # trần 120 s không kịp cứu nên hạ xuống 45 s.
+        try:
+            _treo_s = float(os.getenv("JAVIS_TG_CODEX_FIRST_OUTPUT_S", "45"))
+        except ValueError:
+            _treo_s = 45.0
 
         async def _nuot_codex(prompt, bo_qua_loi_resume=False):
-            """Tiêu thụ một lượt Codex. Trả về: lượt này có chết vì resume hỏng không."""
+            """Tiêu thụ một lượt Codex. Trả về: lượt này có chết vì resume hỏng không.
+            Treo trước sự kiện đầu tiên thì đánh dấu `_do["treo"]` và trả về sớm."""
             nonlocal out
             resume_hong = False
+            _do["treo"] = False
             _CONTEXT_RUNTIME.observe_payload(
                 runtime_trace,
                 [{"role": "system", "content": sysprompt},
                  {"role": "user", "content": prompt}],
                 provider="codex", model=actual_model,
             )
-            async for ev in ccli.query(prompt):
+            _gen = ccli.query(prompt).__aiter__()
+            _mo_luot = None     # lúc Codex báo đã mở lượt (sự kiện "session")
+            _co_tieng = False
+            while True:
+                try:
+                    if _co_tieng or _mo_luot is None or _treo_s <= 0:
+                        ev = await _gen.__anext__()
+                    else:
+                        ev = await asyncio.wait_for(
+                            _gen.__anext__(), timeout=max(1.0, _treo_s - (time.monotonic() - _mo_luot)))
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    _do["treo"] = True
+                    _do["stalls"] += 1
+                    print(f"[tg timing] {str(conv_sid)[:12]} codex im {int(_treo_s)}s sau khi mở lượt, "
+                          f"huỷ tiến trình (lần {_do['stalls']})", file=sys.stderr)
+                    try:
+                        await _gen.aclose()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return resume_hong
                 et = ev.get("type")
+                if et == "session":
+                    _mo_luot = time.monotonic()
+                    if _do["warm"] is None:
+                        _do["warm"] = bool(ev.get("warm"))
+                    continue
+                if not _co_tieng:
+                    _co_tieng = True
+                    if _do["first_ms"] is None:
+                        _do["first_ms"] = int((time.time() - t0) * 1000)
+                        try:
+                            _CONTEXT_RUNTIME.record_runtime_event(
+                                runtime_trace, "engine.first_output",
+                                {"engine": "codex", "ms": _do["first_ms"], "warm": bool(_do["warm"])})
+                        except Exception:  # noqa: BLE001
+                            pass
+                if et == "tool_call":
+                    _do["tools"] += 1
                 if et in ("tool_call", "item"):
                     if et == "tool_call":
                         await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
@@ -25621,7 +25791,20 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             ccli.session_id = None
             loi.clear()
             await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
+        if _do.get("treo") and not out and _do["stalls"] == 1:
+            # Treo trước sự kiện đầu tiên: chạy lại ĐÚNG MỘT lần, cùng model, tiến trình mới (không đổi engine).
+            await _p(localefmt.chu("↻ Codex không phản hồi, đang thử lại…", "↻ Codex stopped responding, retrying…"))
+            loi.clear()
+            await _nuot_codex(_hien_tai if getattr(ccli, "session_id", None)
+                              else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
+        print(f"[tg timing] {str(conv_sid)[:12]} engine=codex model={actual_model} warm={_do['warm']} "
+              f"first_output_ms={_do['first_ms']} total_ms={int((time.time() - t0) * 1000)} "
+              f"tools={_do['tools']} stalls={_do['stalls']}", file=sys.stderr)
         if not out:
+            if _do.get("treo"):
+                return "⚠ " + localefmt.chu(
+                    f"Codex không phản hồi sau 2 lần chờ {int(_treo_s)} giây. Thử nhắn lại sau ít phút.",
+                    f"Codex did not respond after waiting {int(_treo_s)} s twice. Try again in a few minutes.")
             return "⚠ " + (loi[0] if loi else "Codex không trả về nội dung nào.")
         files = channel_context.collect_turn_files(
             out, written, t0, cwd=_brain_root(brain), exclude=sess["sent"],
@@ -27841,6 +28024,12 @@ def restart_telegram():
         # `_tg_owner_*`: the shared turn and commands, plus talking to an agent (`@<agent>`, /agent).
         _TG_BOT = TelegramBot(t["token"], t.get("chat_id", ""), _tg_owner_answer, _tg_owner_command, _tg_callback,
                               download_dir=_tg_inbox_dir, stt_fn=_stt_nghe, precheck_fn=_tg_owner_precheck)
+        def _tg_prewarm(chat):
+            sid = (_TG_SESS.get(str(chat)) or {}).get("sid") or _TG_SID_MAP.get(str(chat))
+            if sid and sid in warm_pool.OWNER_KEYS:
+                warm_pool.POOL.prewarm(sid)
+
+        _TG_BOT.prewarm_fn = _tg_prewarm
         _TG_BOT.start()
         try:
             chatbot_runtime.release_admin_token("telegram")   # same as the Zalo admin bot (`restart_zalo_bot`)

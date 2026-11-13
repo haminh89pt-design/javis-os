@@ -74,7 +74,7 @@ def doan_chat_id(vault, now: float = 0.0) -> str:
     return ung.pop() if len(ung) == 1 else ""
 
 
-def doan_luot(vault, now: float = 0.0):
+def doan_luot(vault, now: float = 0.0, chat_id: str = ""):
     """Lượt DUY NHẤT đang chạy trên brain này: {chat_id, msg_id, user_text}. Không chắc thì None.
 
     Chặt hơn `doan_chat_id`: phải đúng một lượt (không chỉ một khung chat), vì tool lập mục tiêu cần biết
@@ -83,7 +83,9 @@ def doan_luot(vault, now: float = 0.0):
     for k in [k for k, x in _DANG.items() if now - x["at"] > TUOI_TOI_DA]:
         _DANG.pop(k, None)
     v = _chuan(vault)
-    ung = [x for x in _DANG.values() if not v or not x["vault"] or x["vault"] == v]
+    ung = [x for x in _DANG.values()
+           if (not v or not x["vault"] or x["vault"] == v)
+           and (not chat_id or x["chat_id"] == chat_id)]
     if len(ung) != 1:
         return None
     x = ung[0]

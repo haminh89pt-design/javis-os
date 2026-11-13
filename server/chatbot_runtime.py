@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, Optional
 import channel_accounts
 import channels
 import chatbot_doc_tools
+import bot_consumed
 import bot_images
 import bot_reaction
 import bot_split
@@ -1852,6 +1853,16 @@ def _make_answer_fn(bot_id: str):
         # What opens scoped documents: the chat id, or the internal API's scope list (never its chat id, 0.459.0).
         doc_scope = chatbot_grounding.scope_of(meta)
         user_id = str((meta or {}).get("user_id") or "")
+        # A bot tool already used this exact message in an earlier turn (Sunny's bill tool paired the parent's name text
+        # into the bill and answered): its own turn has nothing left to do. No judge, no model call, no "đang soạn tin";
+        # the inbox still gets the text.
+        if bot_consumed.taken(chat_id, (meta or {}).get("message_id")):
+            ghi_tin_khach(cfg, meta or {}, text)
+            chatbot_log.ghi(bot_id, {
+                "chat_id": chat_id, "chat_type": (meta or {}).get("chat_type"),
+                "user_name": (meta or {}).get("user_name"), "hoi": text,
+                "dap": "(bot bỏ qua: tin này đã được ghép vào bill ở lượt trước)", "loi": ""})
+            return {"text": "", "files": [], "im_lang": True}
         # Chế độ Tự đánh giá: tin nhóm KHÔNG ai gọi bot. Đánh giá TRƯỚC mọi thứ tốn kém hoặc có
         # tác dụng phụ (hạn mức tần suất, ghi Hộp thư, lượt model): tin bị loại không được đụng
         # vào bộ đếm nào, và tin trò chuyện của người ta không được thành một dòng nhật ký.

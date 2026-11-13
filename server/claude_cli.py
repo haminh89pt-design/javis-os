@@ -1265,8 +1265,7 @@ def _claude_md_repo() -> list:
 # 0.345.0: Claude Code compacts a thread natively once it nears this many tokens. Its "auto" default
 # follows the model's context window, which measured 980,000 on a 1M-context model: a long chat then
 # re-reads close to a million tokens on every turn. 200k is the classic Claude window, so a 200k
-# model behaves exactly as before and a 1M model compacts at ~180k (Claude Code keeps a 20k buffer)
-# with its own summary, keeping the thread. `JAVIS_CLAUDE_COMPACT_WINDOW=auto` restores the default.
+# model behaves exactly as before and a 1M model compacts at ~180k (Claude Code keeps a 20k buffer)# with its own summary, keeping the thread. `JAVIS_CLAUDE_COMPACT_WINDOW=auto` restores the default.
 CLAUDE_COMPACT_WINDOW = 200_000
 
 
@@ -1947,9 +1946,15 @@ class CodexCLI:
         self.steer = False
         # Folder of an extra ChatGPT account (plan_accounts.use, 0.353.0). None = account 1 (~/.codex).
         self.codex_home = None
+        # Image files attached to the NEXT prompt (`--image`, app-server `localImage`). Set by the caller per turn: a
+        # chatbot bill photo then reaches the model in its first round instead of a view_image round (12/11/2026).
+        self.images = []
 
     def is_available(self) -> bool:
         return self.cli_path is not None
+
+    def _image_paths(self) -> list[str]:
+        return [str(p) for p in (self.images or []) if p and os.path.isfile(str(p))]
 
     def _build_args(self) -> list[str]:
         """Dựng argv cho lượt mới/resume.
@@ -1989,6 +1994,9 @@ class CodexCLI:
         args += ["exec", "--json", "--skip-git-repo-check"]
         if self.session_id:
             args += ["resume", self.session_id]
+        # `--image=<path>` form: the flag takes several values, a bare `--image <path>` would swallow the "-" below.
+        for img in self._image_paths():
+            args.append(f"--image={img}")
         args.append("-")
         return args
 

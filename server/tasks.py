@@ -1887,6 +1887,16 @@ Trả DUY NHẤT một dòng JSON, không markdown:
             "running": bool(workers),
         }
 
+    def all_board_views(self, history_limit: int = 20) -> list[dict]:
+        """Return the Kanban board for every registered brain."""
+        out = []
+        for root in self._brain_roots():
+            try:
+                out.append({"brain_root": root, "view": self.board_view(root, history_limit=history_limit)})
+            except Exception as exc:
+                out.append({"brain_root": root, "view": {}, "error": f"{type(exc).__name__}: {exc}"})
+        return out
+
     async def followup(self, task_id: str, text: str, brain: str = "", by: str = "owner") -> dict:
         """The owner's extra instruction for a job that is stopped, waiting or finished: it goes back to the queue
         and the next run reads the note on top of its last report (store.followup)."""

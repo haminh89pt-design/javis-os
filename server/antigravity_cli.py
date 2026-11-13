@@ -266,6 +266,18 @@ def _la_het_gio_luot(loi: str) -> bool:
         "timeout" in l and "turn in progress" in l)
 
 
+def _la_ket_thanh_cong(ev) -> bool:
+    """This stream line is agy's final `result` with a success status, i.e. the turn is over.
+
+    Shape measured on 1.5.8: {"event":"result","result":{"status":"SUCCESS","response":...}}. Anything
+    else (other shapes, error status, no status) returns False and the turn waits for EOF as before.
+    """
+    if not isinstance(ev, dict) or str(ev.get("event") or ev.get("type") or "").lower() != "result":
+        return False
+    body = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+    return str(body.get("status") or "").upper() == "SUCCESS"
+
+
 # What Javis hands `agy --print-timeout` when there is no cap. Left unset, agy cuts itself off at minute 5, so
 # "no cap" still has to pass a number: 30 days is far past any real turn. Go duration syntax, like "900s".
 NO_CAP_PRINT_TIMEOUT = "720h"
@@ -1664,6 +1676,11 @@ class AntigravityCLI:
         loop = asyncio.get_running_loop()
         hang: asyncio.Queue = asyncio.Queue()
         HET = object()
+        # `agy` lingers 2-5 s after its final `result` event before it exits (measured on 1.5.8: the answer is
+        # complete at ~7 s, EOF at ~12 s). Waiting for EOF added those seconds to every Telegram turn. The reader
+        # publishes this marker right after a successful `result`, the consumer finishes the turn at once, and the
+        # reader thread keeps draining and cleans up on its own (no kill, so shells agy left running survive).
+        KET_SOM = object()
         stop_requested = threading.Event()
         reader_finished = threading.Event()
         deadline_expired = threading.Event()
@@ -1746,9 +1763,13 @@ class AntigravityCLI:
                     if not line:
                         continue
                     try:
-                        publish(json.loads(line))
+                        _ev = json.loads(line)
                     except json.JSONDecodeError:
                         publish({"_raw": line})
+                        continue
+                    publish(_ev)
+                    if _la_ket_thanh_cong(_ev):
+                        publish(KET_SOM)
                 ma = proc.wait(timeout=cap or None)
                 luong_loi.join(timeout=5)
                 err = "".join(phan_loi).strip()
@@ -1826,10 +1847,14 @@ class AntigravityCLI:
         co_json = False
         qua_tran_argv = False
         co_tool = False
+        ket_som = False
         try:
             while True:
                 ev = await hang.get()
                 if ev is HET:
+                    break
+                if ev is KET_SOM:
+                    ket_som = True
                     break
                 if ev.get("_qua_tran"):
                     qua_tran_argv = True      # query() sẽ chạy lại bằng stdin/file
@@ -1858,9 +1883,12 @@ class AntigravityCLI:
                         if _m:
                             yield {"type": "delta", "content": _m}
         finally:
-            stop_requested.set()
-            # A second Stop may interrupt this wait; the worker still owns cleanup.
-            await asyncio.to_thread(reader_finished.wait, 5)
+            # Finished early on `result`: do not set stop_requested (watch_stop would kill the tree) and do
+            # not wait for EOF; the reader thread exits and cleans up by itself.
+            if not ket_som:
+                stop_requested.set()
+                # A second Stop may interrupt this wait; the worker still owns cleanup.
+                await asyncio.to_thread(reader_finished.wait, 5)
         ket.update(text=_chot_van("".join(cac_manh).strip(), chan.get("toan_van", "")),
                    loi=da_loi, cac_loi=cac_loi,
                    ten_ngu_canh=ten_ngu_canh, qua_tran_argv=qua_tran_argv,

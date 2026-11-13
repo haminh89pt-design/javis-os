@@ -172,7 +172,7 @@ def allow_patterns():
 # `javis_watch` (0.239.0) makes the server fetch an address on a schedule and message the owner: not a customer's call.
 # `javis_login` (0.251.0) opens pages signed in as the owner (login vault): a customer must never browse as them.
 OWNER_ONLY_TOOLS = frozenset({"javis_reply_policy", "javis_reply_policy_tune", "javis_team", "javis_memory",
-                              "javis_watch", "javis_login",
+                              "javis_watch", "javis_login", "javis_chat_transfer",
                               # 0.403.0: changes which notices reach the owner. A customer must never mute the owner.
                               "javis_notify",
                               # 2026-11-04: renames Javis Core in the owner's brain. Not a customer's call.
@@ -774,6 +774,15 @@ def _builtin_tools(mode, vault_root, include_ambient=False, hidden=None, lang=""
 
     if not vault_root:
         return tools, route
+
+    if not for_bot and mode == "full":
+        import chat_transfer
+
+        async def _transfer(args):
+            return await chat_transfer.call(args, vault_root, mode, for_bot=for_bot)
+
+        add("javis_chat_transfer", chat_transfer.DESCRIPTION, chat_transfer.PROPS,
+            ["op"], _transfer, effect="full")
 
     async def _read(args):
         rel = (args or {}).get("path")

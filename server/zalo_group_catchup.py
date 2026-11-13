@@ -50,6 +50,8 @@ DELIVERED_CAP = 5000
 FLUSH_EVERY = 10
 QUICK_RESTART_S = 30        # a gap shorter than this skips the history file (route B)
 RESUME_GAP = 120            # silence between two good reads (or a javis-zalo gap) this long means photos may have aged out
+HOLE_MIN = 15 * 60          # a javis-zalo outage this long whose replay brought back nothing is reported to the owner
+HOLES_KEEP = 50
 HISTORY_FILE = (".zalo-agent-cli", "history.jsonl")
 STATE_FILE = (".zalo-agent-cli", "sync-state.json")
 _PHOTO_URL = re.compile(r"^https://photo[^\s]*\.zdn\.vn/\S+$")
@@ -216,6 +218,73 @@ def _read_gaps(conn: dict) -> List[tuple]:
         except (KeyError, TypeError, ValueError):
             continue
     return out
+
+
+def _read_gap_rows(conn: dict) -> List[dict]:
+    """Every gap of javis-zalo's sync state as `{"from", "to"}` in seconds plus its `recovered` flag."""
+    try:
+        with open(os.path.join(_home(conn), *STATE_FILE), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for g in (st.get("gaps") or []) if isinstance(st, dict) else []:
+        try:
+            out.append({"from": float(g["from"]) / 1000.0, "to": float(g["to"]) / 1000.0, "recovered": bool(g.get("recovered"))})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+_TS_RE = re.compile(rb'"timestamp":\s*(\d+)')
+
+
+def _history_stamps(conn: dict) -> List[float]:
+    """Timestamp (seconds) of every message in javis-zalo's history file, any chat, any sender (read only)."""
+    out = []
+    try:
+        with open(os.path.join(_home(conn), *HISTORY_FILE), "rb") as f:
+            for line in f:
+                m = _TS_RE.search(line)
+                if m:
+                    out.append(int(m.group(1)) / 1000.0)
+    except OSError:
+        return []
+    return out
+
+
+def replay_holes(conn: dict, tu: float, den: float, stamps_fn: Optional[Callable] = None) -> List[dict]:
+    """Outages of `HOLE_MIN` or more overlapping `[tu, den]` that Zalo did not replay: javis-zalo left the gap open, or it
+    marked it recovered while its history holds not one message from inside it. 13/11/2026: the machine was off 00:38 to
+    06:42, a bill sent to the test group at 06:35 never reached javis-zalo, the gap still said `recovered: true` and the scan
+    found 0 photos without a word. A photo from such a period cannot be read back, so the owner has to be told."""
+    gaps = [g for g in _read_gap_rows(conn) if g["to"] - g["from"] >= HOLE_MIN and g["to"] >= tu and g["from"] <= den]
+    if not gaps:
+        return []
+    stamps = None
+    out = []
+    for g in gaps:
+        if g["recovered"]:
+            if stamps is None:
+                stamps = (stamps_fn or _history_stamps)(conn)
+            if any(g["from"] < t < g["to"] for t in stamps):
+                continue
+        out.append({"from": g["from"], "to": g["to"], "flag": "recovered_but_empty" if g["recovered"] else "open"})
+    return out
+
+
+def _fresh_holes(conn_id: str, holes: List[dict]) -> List[dict]:
+    """Holes not told before (kept across restarts, so scan 2 and the next boot do not ring the bell again)."""
+    key = "zalo_holes_told:" + str(conn_id)
+    try:
+        told = [int(x) for x in json.loads(conversations.doc_trang_thai(key, "[]") or "[]")]
+    except (ValueError, TypeError):
+        told = []
+    fresh = [h for h in holes if int(h["from"]) not in told]
+    if fresh:
+        told = (told + [int(h["from"]) for h in fresh])[-HOLES_KEEP:]
+        conversations.ghi_trang_thai(key, json.dumps(told))
+    return fresh
 
 
 def _read_gap_starts(conn: dict, since: float) -> List[float]:
@@ -409,11 +478,16 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
                 consume(cid, mid)
             if i + 1 < len(todo) and pause:
                 await asyncio.sleep(pause)
+        try:
+            stats["holes"] = _fresh_holes(cid, replay_holes(conn, tu, den))
+        except Exception as e:      # noqa: BLE001 - the warning is extra, never a reason to lose the run
+            print(f"[zalo-catchup] holes: {type(e).__name__}: {e}", file=sys.stderr)
         flush(cid, now)
         _save_last(cid, stats)
         # Scans now follow every resume, not only a restart: photos the bot already had ("duplicate") are not news.
         news = any(k != "duplicate" for k in stats["skipped"])
-        if notify and (stats["given"] or news or stats["no_image"] or stats["errors"] or stats["blocked_text"]):
+        if notify and (stats["given"] or news or stats["no_image"] or stats["errors"] or stats["blocked_text"]
+                       or stats.get("holes")):
             send_summary(st, stats)
         return stats
     finally:
@@ -465,6 +539,13 @@ def summary_text(st: dict, stats: dict) -> str:
             lines.append(f"- {x['text']}")
     if stats.get("errors"):
         lines.append(localefmt.chu("Lỗi: ", "Errors: ") + "; ".join(stats["errors"][:5]))
+    for h in (stats.get("holes") or [])[:5]:
+        lines.append(localefmt.chu(
+            f"Cảnh báo: Zalo mất kết nối từ {_hm(h['from'])} đến {_hm(h['to'])} và khi nối lại Zalo không phát lại tin nào "
+            f"trong khung này. Bill gửi vào nhóm trong khung giờ đó có thể đã bị sót, bot không đọc bù được; "
+            f"nên nhắc phụ huynh gửi lại.",
+            f"Warning: Zalo was disconnected from {_hm(h['from'])} to {_hm(h['to'])} and did not replay any message from that "
+            f"period on reconnect. Bills sent to the groups then may be missing and cannot be read back; ask parents to resend."))
     return "\n".join(lines)
 
 

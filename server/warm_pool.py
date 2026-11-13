@@ -50,6 +50,18 @@ def idle_s() -> float:
     return max(10.0, _env_float("JAVIS_WARM_IDLE_S", DEFAULT_IDLE_S))
 
 
+# Conversation keys of the owner's own Telegram chat. They keep a warm slot longer (the owner texts in bursts with
+# gaps over 5 minutes, and every gap used to cost a 16-31 s cold start). Filled by main.py.
+OWNER_KEYS: set = set()
+DEFAULT_OWNER_IDLE_S = 1800.0
+
+
+def idle_s_for(key: str) -> float:
+    if key in OWNER_KEYS:
+        return max(idle_s(), _env_float("JAVIS_WARM_IDLE_OWNER_S", DEFAULT_OWNER_IDLE_S))
+    return idle_s()
+
+
 def _cgroup_free_mb() -> Optional[float]:
     """Room left under the container's memory limit (cgroup v2, then v1). None without a limit."""
     for limit_p, used_p in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
@@ -351,12 +363,12 @@ class Pool:
     def reap(self, now: Optional[float] = None) -> int:
         """Close idle slots past their idle time and dead ones. Returns how many."""
         now = time.monotonic() if now is None else now
-        limit = idle_s()
         out = []
         with self._lock:
             for key, s in list(self._slots.items()):
                 if s.busy:
                     continue
+                limit = idle_s_for(key)
                 if now - s.last_used > limit or not s.handle.alive():
                     out.append(self._slots.pop(key))
                     self.stats["expired"] += 1

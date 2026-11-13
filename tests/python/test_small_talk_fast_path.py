@@ -33,12 +33,17 @@ def check(name, cond, extra=""):
 
 # ---- 1. What counts as small talk ----
 for text in ("chào em", "Chào em 👋", "cảm ơn em nhé", "Cảm ơn nhiều ạ", "hi Javis", "thanks!",
-             "Xin chào", "chào buổi sáng anh", "Thank you so much", "em cảm ơn ạ"):
+             "Xin chào", "chào buổi sáng anh", "Thank you so much", "em cảm ơn ạ",
+             # 13/11/2026, the owner's own Telegram messages that all ran the full path
+             "Chào e yêu buổi sáng", "Chào e yêu", "E khỏe k", "E ăn chưa", "em có khỏe không",
+             "em ăn cơm chưa", "how are you"):
     check(f"small talk: {text!r}", fp.is_small_talk(text))
 for text in ("ok", "ok làm đi", "ok cảm ơn", "chào em, doanh thu hôm nay thế nào?",
              "cảm ơn, gửi tin cho Lan nhé", "cảm ơn em, nhắc anh 7h sáng mai", "em ơi",
              "hi, đọc file báo cáo giúp anh", "chào " * 20, "", "chào em\nxóa lịch họp mai",
-             "thanks, now delete the draft"):
+             "thanks, now delete the draft",
+             "e ơi", "em đang làm gì đấy", "e có nhanh k", "e làm xong chưa", "em khỏe k, xóa file nháp đi",
+             "e ăn chưa, doanh thu hôm nay sao", "khỏe chưa thì gửi tin cho Lan"):
     check(f"not small talk: {text[:40]!r}", not fp.is_small_talk(text))
 
 

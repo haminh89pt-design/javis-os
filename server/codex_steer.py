@@ -371,6 +371,75 @@ def _codex_account(home: str) -> str:
         return "-"
 
 
+def _descendants(pid: int) -> Optional[set]:
+    """PIDs under `pid` (any depth), or None when this platform cannot list them (callers then stay careful)."""
+    parent: Dict[int, int] = {}
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _Entry(ctypes.Structure):
+                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                            ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            snap = k32.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
+            if not snap or snap == wintypes.HANDLE(-1).value:
+                return None
+            try:
+                e = _Entry()
+                e.dwSize = ctypes.sizeof(_Entry)
+                ok = k32.Process32FirstW(snap, ctypes.byref(e))
+                while ok:
+                    parent[int(e.th32ProcessID)] = int(e.th32ParentProcessID)
+                    ok = k32.Process32NextW(snap, ctypes.byref(e))
+            finally:
+                k32.CloseHandle(snap)
+        elif Path("/proc").is_dir():
+            for d in Path("/proc").iterdir():
+                if not d.name.isdigit():
+                    continue
+                try:
+                    stat = (d / "stat").read_text()
+                    fields = stat[stat.rindex(")") + 2:].split()
+                    if fields[0] != "Z":
+                        parent[int(d.name)] = int(fields[1])
+                except Exception:
+                    continue
+        else:
+            return None
+    except Exception:
+        return None
+    out: set = set()
+    frontier = [pid]
+    while frontier:
+        p = frontier.pop()
+        for child, par in parent.items():
+            if par == p and child not in out and child != pid:
+                out.add(child)
+                frontier.append(child)
+    return out
+
+
+async def _commands_left(pid: int, before: Optional[set]) -> bool:
+    """True when a shell command of this turn may still run under the app-server (or we cannot tell)."""
+    if before is None:
+        return True
+    for _ in range(4):   # a finished command can take a moment to exit
+        now = await asyncio.to_thread(_descendants, pid)
+        if now is None:
+            return True
+        if not (now - before):
+            return False
+        await asyncio.sleep(0.15)
+    return True
+
+
 def _fingerprint(cli, args: List[str]) -> str:
     """What the warm process was opened with. The thread id is part of it: a rotated or reset thread runs cold."""
     import hashlib
@@ -431,6 +500,17 @@ def _spawn(args: List[str], cwd: str, acct_home, tag: str = ""):
         start_new_session=(os.name != "nt"), env=env)
 
 
+
+def _turn_input(cli, prompt: str) -> list:
+    """turn/start input: the prompt, then each image the caller attached to this turn (CodexCLI.images)."""
+    items = [{"type": "text", "text": prompt}]
+    try:
+        paths = cli._image_paths()
+    except Exception:       # noqa: BLE001 - an odd caller object: text only
+        paths = []
+    items += [{"type": "localImage", "path": p} for p in paths]
+    return items
+
 async def run(cli, prompt: str) -> AsyncIterator[dict]:
     """One chat turn on `codex app-server`, yielding CodexCLI's event dicts. Raises Fallback before anything is yielded
     when the turn cannot start there."""
@@ -480,7 +560,7 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
         if lane is not None:
             lane.attach()
         try:
-            res = await _call(rpc, "turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": prompt}]},
+            res = await _call(rpc, "turn/start", {"threadId": thread_id, "input": _turn_input(cli, prompt)},
                               time.monotonic() + 30.0, seen)
             turn_id = str(((res.get("turn") or {}).get("id")) or "")
         except (Fallback, asyncio.TimeoutError, OSError, ValueError) as e:
@@ -543,7 +623,7 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
                 if not cli.session_id and "developerInstructions" in tparams:
                     await asyncio.to_thread(mark_instructions, thread_id)
                 res = await _call(rpc, "turn/start", {"threadId": thread_id,
-                                                      "input": [{"type": "text", "text": prompt}]}, deadline, seen)
+                                                      "input": _turn_input(cli, prompt)}, deadline, seen)
                 turn_id = str(((res.get("turn") or {}).get("id")) or "")
                 if not turn_id:
                     raise Fallback("no turn id")
@@ -553,6 +633,9 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
                 raise Fallback(f"{type(e).__name__}: {e}")
         started = True
         cli.session_id = thread_id
+        # The process tree before any command of this turn: a command that ran and exited leaves it unchanged, so the
+        # process can stay warm (13/11/2026: every owner Telegram turn with a shell command made the next one cold).
+        tree_before = asyncio.ensure_future(asyncio.to_thread(_descendants, proc.pid)) if warm_key else None
         yield {"type": "session", "session_id": thread_id, "warm": slot is not None}
 
         IDLE = tran_watchdog("JAVIS_CLAUDE_IDLE_TIMEOUT", "0")
@@ -718,11 +801,17 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
                     yield {"type": "error", "content": "Codex: " + msg,
                            "resume_failed": resume_requested and cc._looks_like_codex_resume_error(msg)}
                 # "interrupted": the owner pressed Stop; nothing to add.
-        # Keep the process for the next turn only after a clean, finished turn that ran no shell command. A command may
-        # have left something running: on POSIX only the old hand-back lets tien_trinh_nen adopt it, and on Windows a
-        # later Stop (taskkill /T on the warm process) would take it down with the process.
+        # Keep the process for the next turn only after a clean, finished turn whose shell commands all exited. A command
+        # left running needs the old hand-back: on POSIX only that lets tien_trinh_nen adopt it, and on Windows a later
+        # Stop (taskkill /T on the warm process) would take it down with the process.
         keep = (bool(warm_key) and done and status == "completed" and not steering
-                and proc.poll() is None and not ran_command)
+                and proc.poll() is None)
+        if keep and ran_command:
+            try:
+                before = await tree_before if tree_before is not None else None
+            except Exception:  # noqa: BLE001 - unknown tree: stay careful
+                before = None
+            keep = not await _commands_left(proc.pid, before)
     finally:
         if not started:
             print(f"[codex steer] fallback to exec ({' | '.join(rpc.stderr[-2:])[:200]})", file=sys.stderr)

@@ -345,7 +345,9 @@ h.lane.close()
 # ---- wiring ----
 src = (SERVER / "main.py").read_text(encoding="utf-8")
 check("main: the dashboard Claude turn runs through claude_warm", src.count("claude_warm.query(cli, prompt, conv_sid)") == 1)
-check("main: only the web chat Codex engine gets a warm key", src.count("ccli.warm_key = conv_sid") == 1)
+check("main: only the web chat and the owner's Telegram Codex engines get a warm key",
+      src.count("ccli.warm_key = conv_sid") == 2
+      and "ccli.warm_key = conv_sid if (conv_sid and not bot) else \"\"" in src)
 check("main: the first output of a turn is timed", '"engine.first_output"' in src and "[turn timing]" in src)
 check("main: typing asks the pool to prewarm", 'action == "typing"' in src and "warm_pool.POOL.prewarm(" in src)
 check("main: warm processes close at shutdown", "await warm_pool.POOL.close_all()" in src)

@@ -110,6 +110,11 @@ def turn(tid, ref, tu):
     if not os.environ.get("FAKE_NO_CMD"):
         cmd = {"type": "commandExecution", "id": "c1", "command": "sleep 1", "aggregatedOutput": "", "status": "inProgress"}
         note("item/started", threadId=tid, turnId=tu, item=cmd)
+        if os.environ.get("FAKE_CMD_LEFT"):
+            # a command that leaves something running under the app-server (a dev server, a watcher)
+            import subprocess
+            kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            open(os.environ["FAKE_CMD_LEFT"], "w").write(str(kid.pid))
         time.sleep(float(os.environ.get("FAKE_TOOL_S", "1")))
         note("item/completed", threadId=tid, turnId=tu, item={**cmd, "aggregatedOutput": "A\n", "exitCode": 0, "status": "completed"})
     note("item/completed", threadId="sub-thread", turnId="x", item={"type": "agentMessage", "id": "s", "text": "SUB AGENT"})
@@ -334,8 +339,18 @@ check("warm: another model is another fingerprint, so the turn opens a new proce
 del os.environ["FAKE_NO_CMD"]
 (r1,), st = asyncio.run(turns({"warm_key": "conv-c"}))
 argv_log()
-check("a turn that ran a shell command hands its process back (adoption on POSIX, Stop on Windows)",
+check("a turn whose shell command exited keeps its process warm (13/11/2026)",
+      len(st["slots"]) == 1 and any(e["type"] == "final" for e in r1))
+
+os.environ["FAKE_CMD_LEFT"] = str(TMP / "left.pid")
+(r1,), st = asyncio.run(turns({"warm_key": "conv-l"}))
+argv_log()
+check("a turn that left a command running hands its process back (adoption on POSIX, Stop on Windows)",
       st["slots"] == [] and any(e["type"] == "final" for e in r1))
+try:
+    os.kill(int(open(os.environ.pop("FAKE_CMD_LEFT")).read()), 9)
+except Exception:
+    pass
 
 os.environ["JAVIS_WARM_BUDGET_MB"] = "0"
 os.environ["FAKE_NO_CMD"] = "1"

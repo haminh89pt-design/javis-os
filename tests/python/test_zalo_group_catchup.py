@@ -373,6 +373,25 @@ asyncio.run(zgc.run_once("zalo-1", reason="dup", now=NOW, den=NOW, tu=NOW - 3600
 check("summary: a scan that only finds photos the bot already had stays quiet", not sent_summaries, sent_summaries)
 zc._BOTS.pop("zalo-1", None)
 
+# ---- 13/11/2026: a long outage Zalo did not replay is told to the owner, even when javis-zalo says recovered
+H0 = NOW + 50000
+with open(STATE, "w", encoding="utf-8") as f:
+    json.dump({"gaps": [
+        {"from": int(H0 * 1000), "to": int((H0 + 6 * 3600) * 1000), "recovered": True},           # night off, replay empty
+        {"from": int((H0 + 7 * 3600) * 1000), "to": int((H0 + 7 * 3600 + 1800) * 1000), "recovered": True},   # replayed
+        {"from": int((H0 + 8 * 3600) * 1000), "to": int((H0 + 8 * 3600 + 1800) * 1000), "recovered": False},  # left open
+        {"from": int((H0 + 9 * 3600) * 1000), "to": int((H0 + 9 * 3600 + 300) * 1000), "recovered": True}]}, f)  # short
+stamps = [H0 - 100, H0 + 7 * 3600 + 600, H0 + 6 * 3600 + 30]
+holes = zgc.replay_holes(CONN, H0 - 60, H0 + 10 * 3600, stamps_fn=lambda c: stamps)
+check("holes: an empty recovered night and an open gap are reported, a replayed or short one is not",
+      [(round(h["from"] - H0), h["flag"]) for h in holes] == [(0, "recovered_but_empty"), (8 * 3600, "open")], holes)
+check("holes: outside the window nothing is reported",
+      zgc.replay_holes(CONN, H0 + 20 * 3600, H0 + 21 * 3600, stamps_fn=lambda c: stamps) == [])
+check("holes: told once, not again by scan 2 or the next boot",
+      len(zgc._fresh_holes("zalo-1", holes)) == 2 and zgc._fresh_holes("zalo-1", holes) == [])
+txt = zgc.summary_text(zgc.settings("zalo-1") or {}, {"window": [H0, H0 + 6 * 3600], "groups": 2, "holes": holes[:1]})
+check("holes: the summary names the period and asks for a resend", "Zalo" in txt and ("gửi lại" in txt or "resend" in txt), txt)
+
 check("no em dash", chr(0x2014) not in open(__file__, encoding="utf-8").read())
 
 print()

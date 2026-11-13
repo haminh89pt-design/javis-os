@@ -452,25 +452,57 @@ async def keep_typing(conn_id: str, chat_id: str, chat_type: str = "private", de
         await asyncio.sleep(TYPING_EVERY)
 
 
+# The indicator running right now per (account, chat). A tool that already delivered the answer itself (Sunny's bill
+# plugin sends the group confirmation through `zalo_send_message`) calls `stop_typing` so the group stops seeing
+# "đang soạn tin" while the model is still wrapping up its turn (test 16:44, 12/11/2026).
+_TYPING_LIVE: dict = {}
+
+
 class TypingHandle:
-    """The indicator of one turn: `start` at most once (a second call is a no-op), `stop` always safe."""
+    """The indicator of one turn: `start` at most once (a second call is a no-op), `stop` always safe, from any thread."""
 
     def __init__(self, conn_id: str, chat_id: str, chat_type: str):
         self.conn_id, self.chat_id, self.chat_type = conn_id, chat_id, chat_type
         self.task = None
+        self.loop = None
 
     def start(self, delay: float = None) -> None:
         if self.task is not None:
             return
         try:
-            self.task = asyncio.get_running_loop().create_task(
+            self.loop = asyncio.get_running_loop()
+            self.task = self.loop.create_task(
                 keep_typing(self.conn_id, self.chat_id, self.chat_type, delay))
         except RuntimeError:        # no running loop (a sync test caller): nothing to show
             self.task = None
+            return
+        _TYPING_LIVE[(str(self.conn_id), str(self.chat_id))] = self
 
     def stop(self) -> None:
-        if self.task is not None:
-            self.task.cancel()
+        key = (str(self.conn_id), str(self.chat_id))
+        if _TYPING_LIVE.get(key) is self:
+            _TYPING_LIVE.pop(key, None)
+        task = self.task
+        if task is None or task.done():
+            return
+        try:
+            if self.loop is not None and self.loop is not asyncio.get_running_loop():
+                self.loop.call_soon_threadsafe(task.cancel)
+                return
+        except RuntimeError:        # called from a worker thread with no loop of its own
+            if self.loop is not None:
+                self.loop.call_soon_threadsafe(task.cancel)
+                return
+        task.cancel()
+
+
+def stop_typing(conn_id: str, chat_id: str) -> bool:
+    """Stop the "đang soạn tin" of the turn running in this chat, if any. Safe from any thread. True when one stopped."""
+    h = _TYPING_LIVE.get((str(conn_id or ""), str(chat_id or "")))
+    if h is None:
+        return False
+    h.stop()
+    return True
 
 
 async def send_reaction(tk: dict, chat_id: str, msg_id: str, name: str, chat_type: str = "private",
