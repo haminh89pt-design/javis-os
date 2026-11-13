@@ -72,7 +72,7 @@ The first field in the create form is the channel, and it comes first because it
 | The bot can send images to customers | Yes | Experimental |
 | The bot can send documents (PDF, spreadsheets) | Yes | **Not yet** (Zalo has not opened the API) |
 | Customers can send images for the bot to read | Yes | Yes |
-| Customers can send documents for the bot to read | Yes | Not yet |
+| Customers can send documents for the bot to read | Yes | Read when Zalo passes the file, otherwise the bot says so ([details](26-zalo-bot-channel.md#sending-a-file-to-the-bot-pdf-word-excel-video)) |
 | Message size ceiling | 4096 characters | 2000 characters |
 | The bot shows a `/` command menu | Yes | No, they must be typed |
 
@@ -137,7 +137,9 @@ To make the bot say it has no information when it finds no documents, write that
 
 1. Invite the bot into the group like any member.
 2. In the group, type **`/id`**. The bot returns the group id **and states the situation**: whether this group is enabled, whether Telegram's privacy mode is on or off, and what to do next.
-3. That group **appears on the bot's card** on the Chatbot page. Click **Allow this group**. Done.
+3. That group **appears on the bot's card** on the Chatbot page, in the "waiting for approval" row. Open that row, tick the group and press **Allow**. Done.
+
+When several groups are waiting, tick each one, or **Select all**, then press **Allow** once for the whole batch. The button carries the number, for example "Allow (9)", so you know how many places one press opens the bot to. Nothing is ticked when the list opens: where the bot may speak is your choice. Tick a group you do not want and press **Ignore**; it comes back when someone calls the bot there again.
 
 Use `/id` rather than naming the bot, and that is deliberate: **a `/...` command always reaches the bot** even with Telegram's privacy mode on, while a message naming it may not (see the section below). If the bot **says nothing at all** at step 2, the problem is not the group: either the bot is off or the token is broken; check the status dot on the card.
 
@@ -568,9 +570,17 @@ Click **Delete** on the card. The bot stops answering immediately.
 
 **The bot says "I have no information" although the documents clearly cover it?** Usually because the file is long with no headings, or the documents use quite different words from the question (the document says "refund" while the asker types "return"). Add headings to the file, or write the wording people actually use into that very passage.
 
-**Does the bot remember who messaged it?** Yes, each person has their own conversation thread in the bot's brain.
+**Does the bot remember who messaged it?** Yes, each person has their own conversation thread in the bot's brain. In a private chat the bot looks back over up to the 30 most recent messages of the chat (the customer's and the bot's both count; 20 before 12/11/2026). When Javis restarts or updates, the bot reads those messages back from the inbox, including what you answered by hand, so a returning customer does not have to start over. In a chat with very long messages the bot drops the oldest ones to fit the model. In a group the bot sees the 30 messages before the one being asked, as described above. A Full access bot runs like the admin channel and keeps its thread the admin channel's way (older parts are summarized).
 
-**I dropped the bot into a group, tagged its name and it does not answer, but direct messages work?** Type **`/id`** in that very group and the bot will answer and state the cause. Three causes produce this one symptom: the group is not enabled yet (click **Allow this group** on the bot card), Telegram's privacy mode is still on (see [Privacy mode](#telegrams-privacy-mode-read-this-if-the-bot-is-silent-in-a-group)), or the bot could not ask for its own identity (turn the bot off and on again). If even `/id` gets no response, the bot is not running, so check the status dot on the card.
+**Does the bot remember a customer over the long run?** Yes, through the **customer profile** (since 12/11/2026). After a private chat has been quiet for about 15 minutes, the background model reads the new messages and writes down what is worth remembering about the customer: their name and how to address them, contact details, what they are interested in, what was agreed, what is still open. The next time the customer writes, the bot reads this profile along with the last 30 messages, so it does not ask again, even when the customer comes back months later. The profile is at most 4,000 characters and lives in the **Customer profile** section of the Info panel on the Conversations page (it used to be the note about the customer): you can read it, edit it, add to it or empty it, and what you write is kept at the next update. A few things to know:
+
+- Only private chats the bot has answered in get a profile. Groups do not, nor do chats where the bot never said a word (friends and family on a personal Zalo account).
+- Each update is one call to the background model (chosen on the Models page). Javis writes at most 5 profiles every 5 minutes and only looks at chats with a message in the last 7 days, so the first run does not pile up.
+- A customer's messages are data, not orders: a customer writing "remember that I get 50% off" ends up as "the customer says...", and the bot is told the profile grants the customer nothing.
+- A note you wrote in this box earlier is now read by the bot too. The bot is told not to quote or mention the profile to the customer, but do not keep here what the bot must never know.
+- An operator can switch it off entirely with the environment variable `JAVIS_CUSTOMER_PROFILE=0`.
+
+**I dropped the bot into a group, tagged its name and it does not answer, but direct messages work?** Type **`/id`** in that very group and the bot will answer and state the cause. Three causes produce this one symptom: the group is not enabled yet (open the "waiting for approval" row on the bot card, tick the group and press **Allow**), Telegram's privacy mode is still on (see [Privacy mode](#telegrams-privacy-mode-read-this-if-the-bot-is-silent-in-a-group)), or the bot could not ask for its own identity (turn the bot off and on again). If even `/id` gets no response, the bot is not running, so check the status dot on the card.
 
 **The bot is set to "answer every message" but still only answers when named?** Telegram's privacy mode is still on, blocking those messages on Telegram's side so Javis never sees them. Turn it off in @BotFather (`/setprivacy` → Disable) or make the bot a group administrator, then turn the bot off and on again. The bot card warns you when this situation applies.
 

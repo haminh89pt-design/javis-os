@@ -309,7 +309,123 @@ def tim_binary(ten: str) -> Optional[str]:
     return _binary_da_nho(ten)
 
 
+def _sdk_bundled_claude() -> Optional[str]:
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("claude_agent_sdk")
+        exe = Path(spec.origin).parent / "_bundled" / "claude.exe"
+        return str(exe) if exe.is_file() else None
+    except Exception:
+        return None
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def is_batch_script(path: str) -> bool:
+    """A .cmd/.bat file, which Windows runs through cmd.exe (PATHEXT may hand it back as `.CMD`)."""
+    return str(path or "").rstrip(". ").lower().endswith((".cmd", ".bat"))
+
+
+# A real Claude Code executable is tens of MB. The npm package also ships a tiny placeholder
+# `bin/claude.exe` that its postinstall replaces, so anything this small is not the CLI.
+_NATIVE_EXE_MIN_BYTES = 1 << 20
+_RX_SHIM_EXE = re.compile(r'%~?dp0%?[\\/]([^"\r\n%]*?claude[^"\\/\r\n%]*\.exe)', re.I)
+
+
+def native_claude_exe(cli: Optional[str]) -> Optional[str]:
+    """The native `claude.exe` to run instead of npm's `claude.cmd` shim on Windows, else `cli` unchanged.
+
+    claude-agent-sdk refuses to spawn a .cmd/.bat as the CLI (cmd.exe re-parses the command line,
+    so arguments can inject commands: the "BatBadBut" class). Javis handed the SDK whatever PATH
+    resolved, and `npm install -g` puts `claude.cmd` there, so once the SDK updated itself every
+    Claude turn on such a machine died with "Refusing to execute batch script" (owner, 2026-11-10).
+    The executable is nearly always on the machine already: recent npm packages ship it next to
+    the shim, and the native installer puts one in ~/.local/bin. Returns the shim itself when no
+    executable is found, so callers that spawn it directly keep working as before."""
+    if not cli or not _is_windows() or not is_batch_script(cli):
+        return cli
+    shim = Path(cli)
+    cands = []
+    try:
+        text = shim.read_text(encoding="utf-8", errors="ignore")[:8192]
+        for m in _RX_SHIM_EXE.finditer(text):
+            cands.append(shim.parent / m.group(1).replace("\\", "/"))
+    except Exception:
+        pass
+    pkg = shim.parent / "node_modules" / "@anthropic-ai"
+    cands += [pkg / "claude-code" / "bin" / "claude.exe",
+              pkg / "claude-code-win32-x64" / "claude.exe",
+              pkg / "claude-code-win32-arm64" / "claude.exe",
+              shim.parent / "claude.exe",
+              _home_dir() / ".local" / "bin" / "claude.exe"]
+    for path in (None, _duong_dan_tim_binary()):
+        try:
+            hit = shutil.which("claude.exe", path=path)
+        except Exception:
+            hit = None
+        if hit and hit.lower().endswith(".exe"):      # PATHEXT can answer "claude.exe.cmd"
+            cands.append(Path(hit))
+    for c in cands:
+        try:
+            if c.is_file() and c.stat().st_size >= _NATIVE_EXE_MIN_BYTES:
+                return str(c)
+        except Exception:
+            pass
+    return cli
+
+
+def claude_cli_for_sdk() -> str:
+    """The `cli_path` to hand claude-agent-sdk, or "" to let the SDK pick its own bundled binary.
+
+    Never a .cmd/.bat on Windows: the SDK refuses those, while its Windows wheel bundles a
+    claude.exe that works. Never the SDK's own `_bundled` binary either (see claude_sdk_engine)."""
+    cli = (os.environ.get("JAVIS_CLAUDE_CLI") or "").strip() or (tim_binary("claude") or "")
+    if not cli or "_bundled" in cli.replace("\\", "/"):
+        return ""
+    cli = native_claude_exe(cli) or ""
+    if _is_windows() and is_batch_script(cli):
+        return ""
+    return cli
+
+
+_SDK_CLI_ENV = {"set": ""}      # the value Javis itself put in JAVIS_CLAUDE_CLI, never the user's
+
+
+def use_native_claude_for_sdk() -> None:
+    """Windows: point JAVIS_CLAUDE_CLI at a native claude.exe when PATH resolves npm's shim.
+
+    Why an environment variable: claude_sdk_engine.py and `tim_binary` are both pinned (the
+    native qualification evidence hashes the first, improvement_trial_selection the second), and
+    the one thing both read before PATH is JAVIS_CLAUDE_CLI. Setting it keeps the chat engine and
+    the trial resolver on the same executable. With only the shim on the machine it is set to the
+    SDK's bundled claude.exe: the engine drops a "_bundled" path and the SDK picks that file.
+    A value the user set is respected, unless it names a batch script the SDK would refuse."""
+    if not _is_windows():
+        return
+    cur = (os.environ.get("JAVIS_CLAUDE_CLI") or "").strip()
+    ours = _SDK_CLI_ENV["set"]
+    base = cur if (cur and cur != ours) else (tim_binary("claude") or "")
+    if not is_batch_script(base):
+        if cur and cur == ours:           # PATH now resolves a real executable: step out of the way
+            os.environ.pop("JAVIS_CLAUDE_CLI", None)
+            _SDK_CLI_ENV["set"] = ""
+        return
+    exe = native_claude_exe(base) or ""
+    want = exe if (exe and not is_batch_script(exe)) else (_sdk_bundled_claude() or "")
+    if want and want != cur:
+        os.environ["JAVIS_CLAUDE_CLI"] = want
+        _SDK_CLI_ENV["set"] = want
+        print(f"[claude] the SDK refuses batch scripts, using {want} instead of {base}", file=sys.stderr)
+
+
 def find_claude_cli() -> Optional[str]:
+    """Find the claude CLI. On Windows a native claude.exe wins over npm's claude.cmd shim."""
+    return native_claude_exe(_find_claude_cli_raw())
+
+
+def _find_claude_cli_raw() -> Optional[str]:
     """Tìm claude CLI trên máy. Cửa thoát JAVIS_CLAUDE_BIN cho máy cài chỗ lạ.
 
     Có env override để ĐỒNG BỘ với `grok` (JAVIS_GROK_BIN), `agy` (JAVIS_AGY_BIN) và `codex`
@@ -503,6 +619,40 @@ def _file_co_danh_muc() -> Optional[Path]:
     return p if p.is_file() else None
 
 
+def _claude_config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+
+
+def _catalog_cache_files() -> list:
+    """Claude Code's own model-catalog cache (`<config dir>/cache/model-catalog/*.json`).
+
+    Claude Code downloads the model list from Anthropic and keeps it here, so a model released
+    after the installed binary was built appears here first. The file holds model names only,
+    no credential, so reading it stays within the rule set in the module header.
+    """
+    folder = _claude_config_dir() / "cache" / "model-catalog"
+    try:
+        return sorted(f for f in folder.glob("*.json") if f.is_file())
+    except OSError:
+        return []
+
+
+def _catalog_cache_ids(files) -> list:
+    """Model ids listed in the catalog cache files. A file that fails to parse is skipped."""
+    out = []
+    for f in files or []:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            models = (((data.get("catalog") or {}).get("config") or {}).get("models")) or []
+        except Exception:  # noqa: BLE001 - a broken cache file must not hide the binary's list
+            continue
+        for m in models:
+            mid = str((m or {}).get("id") or "") if isinstance(m, dict) else ""
+            if mid and tach_phien_ban(mid) and mid not in out:
+                out.append(mid)
+    return out
+
+
 _FAMILY_TIERS = ("fable", "mythos", "opus", "sonnet", "haiku")
 
 
@@ -555,21 +705,38 @@ def list_models() -> Optional[list]:
     Claude Code là lần hỏi sau tự quét lại, còn bình thường thì không đụng đĩa.
     """
     p = _file_co_danh_muc()
-    if not p:
+    catalog_files = _catalog_cache_files()
+    if not p and not catalog_files:
         return None
     try:
-        st = p.stat()
-        if st.st_size > _MAX_QUET_MB * (1 << 20):
-            return None
-        sig = (str(p), st.st_size, st.st_mtime_ns)
+        sig = []
+        if p:
+            st = p.stat()
+            if st.st_size > _MAX_QUET_MB * (1 << 20):
+                p = None
+            else:
+                sig.append((str(p), st.st_size, st.st_mtime_ns))
+        for f in catalog_files:
+            st = f.stat()
+            sig.append((str(f), st.st_size, st.st_mtime_ns))
+        sig = tuple(sig)
     except OSError:
+        return None
+    if not sig:
         return None
     if _MODELS_CACHE["sig"] == sig:
         return list(_MODELS_CACHE["ids"]) if _MODELS_CACHE["ids"] else None
-    try:
-        tho = _doc_id_model(p)
-    except Exception:
-        return None
+    tho = []
+    if p:
+        try:
+            tho = _doc_id_model(p)
+        except Exception:
+            tho = []
+    # Models Anthropic ships after the installed CLI was built (Fable 5.2, 2026-11) are not in
+    # the binary: Claude Code fetches them into its model-catalog cache. Merge that list in.
+    for mid in _catalog_cache_ids(catalog_files):
+        if mid not in tho:
+            tho.append(mid)
     ket_qua = sort_models(tho)[:40]
     if not ket_qua:
         _MODELS_CACHE.update(sig=sig, ids=None)
@@ -1248,6 +1415,18 @@ def claude_engine(system_prompt=None, cwd=None, tag="chat", allowed_tools=None, 
         claude_secret_hook.install()
     except Exception as e:  # noqa: BLE001 - the guard must never stop a turn
         print(f"[secret guard] Claude hook not installed: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        # 2026-11-12 (customer report): a `claude` that exits before answering names the reason it printed, in place
+        # of the SDK's "Check stderr output for details".
+        import claude_exit_reason
+        claude_exit_reason.install()
+    except Exception as e:  # noqa: BLE001 - reported, never a broken turn
+        print(f"[claude] exit reason wrapper not installed: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        # 2026-11-10 (owner incident): the SDK refuses npm's claude.cmd on Windows; hand it a native claude.exe.
+        use_native_claude_for_sdk()
+    except Exception as e:  # noqa: BLE001 - reported, never a broken turn
+        print(f"[claude] native CLI lookup failed: {type(e).__name__}: {e}", file=sys.stderr)
     eng = ClaudeSDK(system_prompt=system_prompt, cwd=cwd, tag=tag,
                     allowed_tools=allowed_tools, model=model)
     # Every run (chat, loops, reminders, bots) skips the repo CLAUDE.md and compacts at ~180k;

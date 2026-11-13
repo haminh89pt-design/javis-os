@@ -4,6 +4,7 @@ Gồm: workspace, tài khoản admin (mật khẩu hash), model engine, telegram
 Auth CHỈ bật khi đã đặt mật khẩu → bản local chưa đặt vẫn chạy như cũ.
 """
 import json
+import kept
 import os
 import threading
 import time
@@ -236,6 +237,10 @@ _DEFAULT = {
     # Zalo OA (0.412.0): customer bots only, credentials live in the channel-account store. This
     # holds the domain verification codes Zalo gives (served as /zalo_verifier<code>.html).
     "zalo_oa": {"site_codes": []},
+    # WeChat Official Account (customer bots only, credentials live in the channel-account store). This holds the
+    # `Token` of WeChat's server configuration: generated once, pasted into WeChat by the owner, and the key every
+    # webhook signature is checked with, so it is stored as a secret.
+    "wechat": {"webhook_token": ""},
     "discord": {"enabled": False, "bot_token": "", "allow": ""},
     "lark": {"enabled": False, "app_id": "", "app_secret": "", "domain": "lark", "allow": ""},
     # Backup brain lên GitHub (repo RIÊNG TƯ). token = GitHub PAT (fine-grained, quyền Contents).
@@ -539,7 +544,7 @@ _SECRET_PATHS = (
     # Code Assist của tài khoản Google, nên nó ngang hàng mọi secret khác trong danh sách.
     "telegram.token", "zalo_bot.token", "backup.token", "voice.elevenlabs_key",
     "slack.bot_token", "slack.app_token", "whatsapp.access_token", "whatsapp.app_secret",
-    "discord.bot_token", "lark.app_secret",
+    "discord.bot_token", "lark.app_secret", "wechat.webhook_token",
     # Secret TOTP là thứ SINH RA mã đăng nhập, nên nó ngang hàng mật khẩu chứ không phải một
     # tuỳ chọn. Ai đọc được nó thì tự sinh mã 2FA mãi mãi, và chủ máy không hề hay biết.
     "auth.totp.secret",
@@ -582,6 +587,20 @@ def _transform_secret_fields(cfg, fn):
 # (x2 middleware = 10-16ms/request chỉ để check đăng nhập). File đổi (kể cả write_settings
 # ghi đè) thì mtime/size đổi -> tự đọc lại. Trả deep copy để caller sửa thoải mái không bẩn cache.
 _SETTINGS_CACHE = {"sig": None, "cfg": None}
+
+
+def _settings_sig_now():
+    try:
+        st = SETTINGS_PATH.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+# 2026-11-13: that one stat ran four times per request on the event loop (both guards, twice each). On a disk that
+# stalls it froze every request, so the loop now reads the signature from memory (kept.py). A save through Javis drops
+# it and shows at once; a hand edit of the file shows on the event loop about a second later.
+_SETTINGS_SIG = kept.Value(lambda: _settings_sig_now(), key=lambda: str(SETTINGS_PATH), name="settings.json")
 
 # Một khoá cho mọi lần đọc-sửa-ghi settings.json (update_settings, write_settings). RLock vì
 # update_settings gọi write_settings bên trong. Chặn hai luồng (endpoint chạy trong threadpool,
@@ -712,6 +731,7 @@ def _ghi_nguyen_tu(text: str) -> None:
                 if lan == 4:
                     raise
                 time.sleep(0.05 * (lan + 1))
+        _SETTINGS_SIG.drop()      # the next read looks at the new file, whichever thread makes it
     finally:
         try:
             if tmp.exists():
@@ -946,11 +966,7 @@ def _ui_lang_ban_cu(cfg: dict, data: dict) -> None:
 
 
 def read_settings():
-    try:
-        st = SETTINGS_PATH.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        sig = None
+    sig = _SETTINGS_SIG.get()
     if sig is not None and sig == _SETTINGS_CACHE["sig"] and _SETTINGS_CACHE["cfg"] is not None:
         return json.loads(_SETTINGS_CACHE["cfg"])
     cfg = json.loads(json.dumps(_DEFAULT))   # deep copy
@@ -1154,10 +1170,10 @@ def auth_guard_check(grace: float = None):
     never taken for an attack. No stamp yet (first run of this version) = adopt the current block silently."""
     grace = AUTH_GUARD_GRACE if grace is None else grace
     with _SETTINGS_LOCK:
-        try:
-            st = SETTINGS_PATH.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
+        # The same kept signature as read_settings (2026-11-13): `valid_session` calls this for every signed-in
+        # request, and the stat it made here ran on the event loop each time.
+        sig = _SETTINGS_SIG.get()
+        if sig is None:
             return None
         if sig == _AUTH_CHECK["sig"]:
             return None
@@ -1571,6 +1587,26 @@ def valid_session(token):
     return True
 
 
+# Sliding expiry (2026-11-10). A session used to die exactly 30 days after login however often it was used, and the
+# browser dropped the cookie at the same moment (max_age 30 days). An open tab kept chatting over its WebSocket while
+# every HTTP call, chat images included, got 401 with no visible sign. Now a session in use stays alive: at most once
+# a day _auth_guard moves its timestamp forward and re-issues the cookie. One left unused for 30 days still expires.
+# .sessions.json stays {token: ts}, so older versions read it unchanged; the login time moves to SESSION_META.
+_SESSION_RENEW_AFTER = 86400
+
+
+def renew_session(token) -> bool:
+    """Extend a live session whose timestamp is over a day old. True = renewed, the caller re-issues the cookie."""
+    ts = SESSIONS.get(token) if token else None
+    if ts is None or _time.time() - ts < _SESSION_RENEW_AFTER or _time.time() - ts > _SESSION_TTL:
+        return False
+    SESSION_META.setdefault(token, {}).setdefault("created", ts)
+    SESSIONS[token] = _time.time()
+    _save_sessions()
+    _save_session_meta()
+    return True
+
+
 def drop_session(token):
     SESSIONS.pop(token, None)
     SESSION_META.pop(token, None)
@@ -1656,7 +1692,7 @@ def list_sessions(current: str = "") -> list:
         if _time.time() - float(created or 0) > _SESSION_TTL:
             continue
         m = SESSION_META.get(tok) or {}
-        out.append({"id": session_id(tok), "created": float(created or 0), "last": float(m.get("last") or created or 0),
+        out.append({"id": session_id(tok), "created": float(m.get("created") or created or 0), "last": float(m.get("last") or created or 0),
                     "ip": m.get("ip", ""), "last_ip": m.get("last_ip") or m.get("ip", ""), "ua": m.get("ua", ""),
                     "current": bool(current) and tok == current})
     out.sort(key=lambda x: (not x["current"], -x["last"]))

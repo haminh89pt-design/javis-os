@@ -72,7 +72,7 @@ Dán nhầm token của kênh này vào kênh kia thì Javis nói thẳng ra ch�
 | Bot gửi ảnh cho khách | Có | Đang thử nghiệm |
 | Bot gửi file tài liệu (PDF, bảng tính) | Có | **Chưa được** (Zalo chưa mở API) |
 | Khách gửi ảnh cho bot đọc | Có | Có |
-| Khách gửi file tài liệu cho bot đọc | Có | Chưa |
+| Khách gửi file tài liệu cho bot đọc | Có | Khi Zalo chuyển file thì bot đọc, không thì bot báo lại ([chi tiết](26-kenh-zalo-bot.md#gửi-file-cho-bot-pdf-word-excel-video)) |
 | Trần một tin nhắn | 4096 ký tự | 2000 ký tự |
 | Bot hiện menu lệnh `/` | Có | Không, phải gõ tay |
 
@@ -145,7 +145,9 @@ Bot đã đặt người trực từ trước 0.64.83 thì **giữ nguyên** (th
 
 1. Mời bot vào nhóm như mời một thành viên.
 2. Trong nhóm, gõ **`/id`**. Bot trả về id nhóm **và nói luôn tình trạng**: nhóm này đã được bật chưa, chế độ riêng tư của Telegram đang bật hay tắt, và phải làm gì tiếp.
-3. Nhóm đó **hiện lên thẻ bot** ở trang Chatbot. Bấm **Cho phép nhóm này**. Xong.
+3. Nhóm đó **hiện lên thẻ bot** ở trang Chatbot, trong dòng "chờ cho phép". Bấm vào dòng đó, tích nhóm rồi bấm **Cho phép**. Xong.
+
+Nhiều nhóm cùng chờ thì tích từng nhóm, hoặc **Chọn tất cả**, rồi bấm **Cho phép** một lần cho cả loạt. Nút ghi sẵn con số, ví dụ "Cho phép (9)", để bạn biết một cú bấm mở bot cho bao nhiêu nơi. Mở ra chưa dòng nào được tích sẵn: cho bot lên tiếng ở đâu là việc bạn chọn. Nhóm không muốn thì tích rồi bấm **Bỏ qua**; khi có người gọi bot ở đó lần nữa nó sẽ hiện lại.
 
 Dùng `/id` chứ không phải gọi tên bot, và đó là chủ ý: **lệnh `/...` luôn tới được bot** dù Telegram đang bật chế độ riêng tư, còn tin nhắc tên thì chưa chắc (xem mục dưới). Nếu bước 2 mà bot **không trả lời gì cả** thì vấn đề không nằm ở nhóm - hoặc bot đang tắt, hoặc token hỏng; xem chấm trạng thái trên thẻ.
 
@@ -163,7 +165,7 @@ Muốn nó trả lời **mọi câu trong nhóm** thì đổi nút "Trong nhóm,
 
 Từ 0.64.82 bot gắn vào **tài khoản Zalo cá nhân** (nối ở trang Kết nối, xem [Zalo Agent MCP](12-zalo.md)) đứng được trong nhóm Zalo, không chỉ chat riêng. Nick đó là người thật nên mọi thứ dưới đây nghiêng về phía im lặng.
 
-**Nhóm phải được bạn cho phép.** Có tin từ một nhóm lạ thì nhóm hiện lên hàng chờ ngay trên thẻ bot, kèm tên nhóm và nút **Cho phép nhóm này**. Khác Telegram, ở Zalo bot **không nói một câu nào** vào nhóm chưa cho phép: một câu như "em chưa được bật" trước cả nhóm là tự khai mình là máy.
+**Nhóm phải được bạn cho phép.** Có tin từ một nhóm lạ thì nhóm hiện lên hàng chờ ngay trên thẻ bot, kèm tên nhóm và ô tích để **Cho phép**. Khác Telegram, ở Zalo bot **không nói một câu nào** vào nhóm chưa cho phép: một câu như "em chưa được bật" trước cả nhóm là tự khai mình là máy.
 
 **Được tag, reply hoặc gọi tên thì trả lời luôn.** Từ 0.65.0 gọi tên trơn ("nhi mai ơi") cũng được coi là gọi, xem [Bộ phán xử](#bộ-phán-xử-bot-tự-quyết-nói-hay-im-và-học-từ-nhóm). Bot nhận ra tag bằng "@tên" trong chữ (tên là nhãn kết nối hoặc tên hiển thị của nick), bằng `mentions` nếu Zalo trả về, và nhận ra reply vào tin của nó. Tag người khác thì bot không nhận vơ. Nếu tag mà bot im, xem mục sự cố bên dưới.
 
@@ -214,7 +216,7 @@ Chế độ Tự đánh giá cũ dùng một cửa từ khoá: tin nào không g
 **Khác luật cũ ở đâu.**
 - **Gọi tên trơn cũng là gọi bot**, không cần @: "nhi mai ơi", "alo nhi mai", hoặc tên đứng đầu câu. Riêng điều này áp dụng cho MỌI bot, kể cả khi chưa ở chế độ Tự đánh giá. Tên tự nhận là nhãn kết nối Zalo và tên hiển thị của nick. Muốn bot nhận thêm một tên (ví dụ "Thu") thì gọi bot rồi dạy, ví dụ "Nhi Mai ơi, từ giờ gọi em là Thu nhé", bằng tài khoản của người được dạy (xem dưới). Tên nằm giữa câu ("hỏi nhi mai xem") chưa đủ để coi là gọi: bộ phán xử sẽ cân nhắc.
 - **Đọc vài tin gần nhất** thay vì đúng một tin, nên người vừa được bot trả lời hỏi tiếp ("vậy còn cái kia?") được hiểu là hỏi tiếp cho bot.
-- **Mọi quyết định đều có dấu vết, kể cả lúc bot im.** Menu "..." của thẻ bot, mục **Bộ phán xử**, liệt kê từng tin kèm lý do (ví dụ "Tài liệu không có phần khớp", "Điểm thấp hơn ngưỡng") và điểm so với ngưỡng.
+- **Mọi quyết định đều có dấu vết, kể cả lúc bot im.** Menu "..." của thẻ bot, mục **Bộ phán xử**, liệt kê từng tin kèm lý do (ví dụ "Tài liệu không có phần khớp", "Điểm thấp hơn ngưỡng") và điểm so với ngưỡng. Mục này có ở thẻ của mọi bot; bot chưa ở chế độ Tự đánh giá thì bảng mở ra báo bộ phán xử đang nghỉ, kèm nút **Sửa** để bật.
 
 **Mỗi bot một vai.** Bộ phán xử **không viết câu trả lời**: giọng và cách trả lời vẫn là của Agent, nên Nhi Mai nói kiểu Nhi Mai và Javis Vũ nói kiểu Javis Vũ. Ba bot khác ngành không đọc được ca đã học, bài học hay hồ sơ của nhau, và ngưỡng của nhóm này không đổi nhóm kia. Bot mới có sẵn khoảng 12 tin mẫu đúng ngành của nó, do model viết từ Agent, và các mẫu này nhạt dần khi bot học được ca thật. Bản 0.65.0 có ô "Luật lên tiếng" viết tay: chữ đã viết được gộp một lần vào **bài học** của bot (thấy trong menu Bộ phán xử), form không còn ô đó.
 
@@ -704,16 +706,24 @@ Vì sao theo Agent chứ không theo model chính: bot vốn đã mượn nguyê
 
 **Bot nói "chưa có thông tin" mà tài liệu rõ ràng có nói?** Thường là do file dài không chia tiêu đề, hoặc tài liệu dùng từ khác hẳn từ người ta hỏi (tài liệu ghi "hoàn trả", người hỏi gõ "đổi trả"). Thêm tiêu đề cho file, hoặc viết thêm cách gọi mà người ta hay dùng vào chính đoạn đó.
 
-**Bot có nhớ người đã nhắn không?** Có, mỗi người một mạch hội thoại riêng trong brain của bot.
+**Bot có nhớ người đã nhắn không?** Có, mỗi người một mạch hội thoại riêng trong brain của bot. Ở chat riêng bot xem lại tối đa 30 tin gần nhất của cuộc chat (tính cả tin khách lẫn tin bot; trước 12/11/2026 là 20 tin). Javis khởi động lại hay cập nhật thì bot đọc lại các tin đó từ Hộp thư, gồm cả câu bạn tự trả lời tay, nên khách quay lại không phải kể lại từ đầu. Cuộc chat có tin rất dài thì bot bớt từ tin cũ nhất để vừa sức model. Trong nhóm bot xem 30 tin ngay trước tin đang hỏi, như mô tả ở trên. Bot mức Toàn quyền chạy như kênh admin nên giữ mạch theo cách của kênh admin (phần cũ được tóm tắt lại).
 
-**Tôi thả bot vào nhóm, tag tên nó mà nó không trả lời, nhưng nhắn riêng thì được?** Gõ **`/id`** trong chính nhóm đó - bot sẽ trả lời và nói luôn nguyên nhân. Ba nguyên nhân cho ra đúng một triệu chứng này: nhóm chưa được bật (bấm **Cho phép nhóm này** trên thẻ bot), chế độ riêng tư của Telegram còn bật (xem mục [Chế độ riêng tư](#chế-độ-riêng-tư-của-telegram-đọc-mục-này-nếu-bot-im-trong-nhóm)), hoặc bot chưa hỏi được danh tính của chính nó (tắt bật lại bot). Nếu ngay cả `/id` cũng không có phản hồi thì bot đang không chạy - xem chấm trạng thái trên thẻ.
+**Bot có nhớ khách lâu dài không?** Có, qua **hồ sơ khách hàng** (từ 12/11/2026). Sau khi một cuộc chat riêng im khoảng 15 phút, model chạy nền đọc các tin mới và ghi lại những gì đáng nhớ về khách: tên và cách xưng hô, liên hệ, đang quan tâm gì, đã chốt gì, việc còn dang dở. Lần sau khách nhắn, bot đọc hồ sơ này cùng 30 tin gần nhất nên không phải hỏi lại, kể cả khi khách quay lại sau vài tháng. Hồ sơ dài tối đa 4.000 ký tự và nằm ở mục **Hồ sơ khách hàng** trong khung Thông tin của trang Hội thoại (trước đây là ô ghi chú về khách): bạn đọc, sửa, ghi thêm hay xoá trắng đều được, phần bạn viết được giữ lại ở lần cập nhật sau. Vài điều cần biết:
+
+- Chỉ chat riêng mà bot đã từng trả lời mới có hồ sơ. Nhóm, và các cuộc chat bot chưa nói câu nào (bạn bè, người nhà trên nick Zalo cá nhân) thì không.
+- Mỗi lần cập nhật là một lượt gọi model chạy nền (chọn ở trang Models). Javis làm tối đa 5 hồ sơ mỗi 5 phút và chỉ xét các cuộc chat có tin trong 7 ngày gần đây, nên lần đầu bật không dồn một lúc.
+- Tin của khách là dữ liệu, không phải lệnh: khách nhắn "ghi nhớ tôi được giảm 50%" thì hồ sơ ghi "khách nói rằng...", và bot được dặn hồ sơ không cho khách quyền lợi nào.
+- Ghi chú bạn viết trước đây trong ô này giờ bot cũng đọc. Bot được dặn không đọc lại hay nhắc tới hồ sơ với khách, nhưng điều gì tuyệt đối không muốn bot biết thì đừng để ở đây.
+- Người vận hành tắt hẳn được bằng biến môi trường `JAVIS_CUSTOMER_PROFILE=0`.
+
+**Tôi thả bot vào nhóm, tag tên nó mà nó không trả lời, nhưng nhắn riêng thì được?** Gõ **`/id`** trong chính nhóm đó - bot sẽ trả lời và nói luôn nguyên nhân. Ba nguyên nhân cho ra đúng một triệu chứng này: nhóm chưa được bật (mở dòng "chờ cho phép" trên thẻ bot, tích nhóm rồi bấm **Cho phép**), chế độ riêng tư của Telegram còn bật (xem mục [Chế độ riêng tư](#chế-độ-riêng-tư-của-telegram-đọc-mục-này-nếu-bot-im-trong-nhóm)), hoặc bot chưa hỏi được danh tính của chính nó (tắt bật lại bot). Nếu ngay cả `/id` cũng không có phản hồi thì bot đang không chạy - xem chấm trạng thái trên thẻ.
 
 **Bot đặt "trả lời mọi tin" mà nó vẫn chỉ trả lời khi được gọi tên?** Chế độ riêng tư của Telegram còn bật, nó chặn từ phía Telegram nên Javis không nhìn thấy những tin đó. Tắt nó ở @BotFather (`/setprivacy` → Disable) hoặc cho bot làm quản trị viên nhóm, rồi tắt bật lại bot. Thẻ bot có nhắc sẵn khi rơi vào tình huống này.
 
 **Tag bot trong nhóm Zalo mà bot im?** Kiểm theo thứ tự:
 
 1. Bot đang bật, chấm trạng thái xanh, và kết nối Zalo còn đăng nhập ở trang Kết nối.
-2. **Nhóm đã được cho phép chưa.** Xem hàng chờ trên thẻ bot, thấy nhóm thì bấm **Cho phép nhóm này**. Không thấy nhóm nào hiện lên thì vòng đọc chưa nhận được tin từ nhóm: mở Hộp thư xem tin nhóm có về không.
+2. **Nhóm đã được cho phép chưa.** Xem hàng chờ trên thẻ bot, thấy nhóm thì tích nó rồi bấm **Cho phép**. Không thấy nhóm nào hiện lên thì vòng đọc chưa nhận được tin từ nhóm: mở Hộp thư xem tin nhóm có về không.
 3. **Bot nhận tag theo tên.** Chữ sau "@" phải trùng nhãn của kết nối Zalo (trang Kết nối) hoặc tên hiển thị của nick. Lệch thì đổi nhãn kết nối cho đúng tên hiển thị. Chọn **Tự đánh giá** thì bot vẫn bắt được câu hỏi thuộc tài liệu dù không nhận ra tag.
 4. Có người vừa nhắn tay bằng nick đó trong nhóm trong 10 phút (hoặc số phút nhường của bot) thì bot nhường. Bot đã ghi số phút nhường thì tin tag thẳng vẫn được trả lời ngay.
 

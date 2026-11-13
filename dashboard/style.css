@@ -885,6 +885,9 @@ body.in-console .graph-stats { display: none; }
 .auth-pw-eye:hover { color: var(--text); }
 .auth-pw-eye[aria-pressed="true"] { color: var(--accent); }
 .auth-pw-eye svg { width: 18px; height: 18px; }
+/* The welcome wizard's two password boxes sit in a .set-sec, whose input rule comes later and would take the room
+   the eye needs back. */
+.set-sec .auth-pw input { padding-right: 44px; }
 .auth-err { color: var(--red); font-size: 14px; min-height: 16px; }
 .auth-help { font-size: 14px; }
 .auth-help span { color: var(--accent); cursor: pointer; text-decoration: underline; }
@@ -1643,14 +1646,30 @@ li.task-done > .dv-ttext { text-decoration: line-through; text-decoration-color:
 .cp-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .cp-chips { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .cp-gap { flex: 1 1 auto; }
-/* Suggested next message (chat-suggest.js, 2026-11-07): the grey placeholder of the empty box IS the suggestion, and
-   this chip fills it in (the way on a phone, which has no Tab key). Main chat and Teams share it. */
-.sug-tab { flex: none; align-self: center; font: 600 12px/1 var(--font); padding: 6px 9px; border-radius: 7px;
-  border: 1px solid var(--border); background: var(--bg3); color: var(--text2); cursor: pointer; white-space: nowrap; }
-.sug-tab:hover { border-color: var(--accent); color: var(--accent); }
-.sug-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sug-tab[hidden] { display: none; }
-@media (pointer: coarse) { .sug-tab { font-size: 14px; padding: 8px 11px; } }
+/* The suggestion is drawn on a mirror layer over the box (2026-11-13), same font, padding and width (chat-suggest.js
+   copies them): the typed part unseen, only there to take up its room, then the rest in grey exactly where the typed
+   text ends. An empty box is drawn the same way and hides its own placeholder text (.sug-ghosted), so a long
+   suggestion wraps and the box grows to show all of it. Main chat and Teams share it. The suggestion adds nothing to
+   the button row under the box: the "Tab" chip that stood there went on 2026-11-13 (owner: "không cần hiện chữ tab
+   đâu em, và nhớ phải giữ lại các nút khác"); the Tab key and the ">" below take it. */
+.sug-ghost { position: absolute; margin: 0; border: 0; box-sizing: border-box; overflow: hidden; pointer-events: none;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; background: none; }
+.sug-ghost[hidden] { display: none; }
+.sug-ghost-typed { visibility: hidden; }
+.sug-ghost-rest { color: var(--text3); }
+textarea.sug-ghosted::placeholder { color: transparent; }
+/* The ">" after the suggestion: no border, no background, a little darker and heavier than the grey text so it reads as
+   something to tap (owner, 2026-11-13: "1 mũi tên nhỏ theo kiểu > thôi", "ngay sau chữ luôn nhé", "bôi đậm lên một
+   chút"). It is tied to the last word (nowrap) so it never wraps alone, no taller than a line of text so the lines keep
+   their height, and its ::after is the room around it: a little for a mouse, more for a finger. It first showed on a
+   touch screen only; the owner asked for it on a computer too the same day ("không có mũi tên >"). */
+.sug-ghost-tail { white-space: nowrap; }
+.sug-go { display: inline-flex; align-items: center; justify-content: center; position: relative; pointer-events: auto;
+  width: 1em; height: 1em; margin: 0 0 0 .3em; padding: 0; border: 0; background: none; color: var(--text2);
+  font: inherit; line-height: 1; vertical-align: -0.12em; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.sug-go::after { content: ""; position: absolute; inset: -4px -6px; }
+.sug-go:hover, .sug-go:active { color: var(--accent); }
+@media (pointer: coarse) { .sug-go::after { inset: -8px -10px; } }
 .cp-plus, .cp-limit {
   flex: none; width: 32px; height: 32px; border-radius: 50%; padding: 0;
   border: 1px solid var(--border); background: transparent; color: var(--text2);
@@ -1802,6 +1821,89 @@ li.task-done > .dv-ttext { text-decoration: line-through; text-decoration-color:
   }
   .hud-voice .voice-input { min-height: 36px; max-height: 40vh; padding: 6px 6px; font-size: 16px; }
   .hud-voice .mb-pop { width: min(340px, calc(100vw - 32px)); }
+
+  /* ONE PILL (owner, 11/11/2026: model, Effort and plan usage "gọn hơn" on a phone). The ring, the model chip and the
+     Effort chip keep their place in #cpChips but are drawn joined, in the style of Claude's "Fable 5.2 High" chip:
+     ring first (order), model name in the main ink, level in the quiet ink, one caret at the end. Any of the three
+     opens the same sheet (model-picker.js). The -6px margins take back the row's gap between the joined parts. */
+  #cpChips > .cp-limit, #cpChips > .mb-chip, #cpChips > .cp-eff {
+    height: 34px; font-size: 14px; background: var(--bg3); border-color: var(--border);
+  }
+  #cpChips > .cp-limit { order: -1; width: 32px; margin-right: -6px; padding: 0 0 0 6px;
+    border-right: 0; border-radius: 999px 0 0 999px; }
+  #cpChips > .cp-limit svg { width: 18px; height: 18px; }
+  #cpChips > .mb-chip { margin-right: -6px; padding: 0 3px 0 12px; border-right: 0; border-radius: 999px 0 0 999px;
+    color: var(--text); font-weight: 600; }
+  #cpChips.has-ring > .mb-chip { padding-left: 6px; border-left: 0; border-radius: 0; }
+  #cpChips > .mb-chip .mb-caret { display: none; }
+  /* With the ring leading the pill the plain green dot says nothing more; the amber one (fallback, broken pin) stays. */
+  #cpChips.has-ring > .mb-chip:not(.is-fallback):not(.is-pin-broken) .mb-dot { display: none; }
+  #cpChips > .cp-eff { padding: 0 11px 0 4px; border-left: 0; border-radius: 0 999px 999px 0;
+    color: var(--text2); font-weight: 500; }
+  #cpChips > .cp-limit:focus-visible, #cpChips > .mb-chip:focus-visible, #cpChips > .cp-eff:focus-visible { outline-offset: -2px; }
+
+  /* ONE SHEET from the bottom. While open #cpSheet sits in <body> (model-picker.js moves it) and dims the screen;
+     its card stacks plan usage, Effort and the model list, and only the model list scrolls. */
+  .cp-sheet.is-open { display: flex; flex-direction: column; justify-content: flex-end; position: fixed; inset: 0;
+    z-index: 3400; background: var(--scrim, rgba(0, 0, 0, .45)); animation: cps-fade .16s ease-out; }
+  .cp-sheet.is-open .cp-sheet-card { display: flex; flex-direction: column; gap: 10px; min-height: 0; max-height: 88%;
+    padding: 0 12px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--bg2);
+    border: 1px solid var(--border); border-bottom: 0; border-radius: 20px 20px 0 0; box-shadow: var(--shadow-3);
+    animation: cps-up .2s ease-out; transition: transform .18s ease-out; }
+  .cp-sheet.is-open .cp-sheet-card.is-dragging { transition: none; }
+  .cp-sheet.is-open .cp-sheet-head { display: flex; align-items: center; position: relative; flex: none; order: 0;
+    padding: 16px 0 0; touch-action: none; }
+  .cp-sheet-head::before { content: ""; position: absolute; top: 7px; left: 50%; width: 40px; height: 4px;
+    margin-left: -20px; border-radius: 2px; background: var(--border); }
+  .cp-sheet-x { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; border: 1px solid var(--border);
+    background: var(--bg3); color: var(--text); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; }
+  .cp-sheet-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .cp-sheet-title { flex: 1 1 auto; min-width: 0; margin-right: 40px; text-align: center; font-size: 17px;
+    font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cp-sheet.is-open .mb-pop, .cp-sheet.is-open .eff-pop { position: static; width: auto; max-height: none;
+    box-shadow: none; border-radius: 16px; }
+  .cp-sheet.is-open .lim-pop { order: 1; flex: none; padding: 12px 14px; }
+  .cp-sheet.is-open #effPop { order: 2; flex: none; padding: 10px 14px 12px; }
+  .cp-sheet.is-open .mb-pop { order: 3; flex: 1 1 auto; min-height: 96px; overflow: auto; overscroll-behavior: contain;
+    padding: 8px; }
+  /* Rows for a thumb, text no smaller than 14px; 16px in the search box so iOS does not zoom in on focus. */
+  .cp-sheet.is-open .mb-search { position: sticky; top: 0; z-index: 1; font-size: 16px; padding: 11px 13px;
+    margin-bottom: 4px; border-radius: 12px; }
+  .cp-sheet.is-open .mb-item { font-size: 16px; min-height: 46px; padding: 10px 12px; border-radius: 10px; }
+  .cp-sheet.is-open .mb-prov { font-size: 14px; min-height: 40px; padding: 10px 8px 4px; }
+  .cp-sheet.is-open .mb-empty, .cp-sheet.is-open .mb-link, .cp-sheet.is-open .mb-follow { font-size: 15px; }
+  .cp-sheet.is-open .mb-follow { min-height: 44px; }
+  .cp-sheet.is-open .eff-head { font-size: 16px; min-height: 34px; }
+  .cp-sheet.is-open .eff-ends { margin: 6px 0; font-size: 14px; }
+  .cp-sheet.is-open .eff-track { height: 32px; }
+  .cp-sheet.is-open .eff-thumb { top: 5px; }
+  .cp-sheet.is-open .eff-rec { font-size: 13px; margin-top: 4px; }
+  .cp-sheet.is-open .eff-locked { font-size: 14px; }
+  /* Plan usage, compact: one line per meter (name, when it resets, percent) over a thin bar. The reset time takes
+     the room left on that line and goes onto a second one when a narrow phone or a long wording needs it. */
+  .cp-sheet.is-open .lim-head { margin: 0; }
+  .cp-sheet.is-open .lim-h { font-size: 16px; }
+  .cp-sheet.is-open .lim-who { font-size: 14px; }
+  .cp-sheet.is-open .lim-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px;
+    align-items: baseline; margin-top: 8px; }
+  .cp-sheet.is-open .lim-row-h { display: contents; }
+  .cp-sheet.is-open .lim-name { font-size: 15px; white-space: nowrap; }
+  .cp-sheet.is-open .lim-reset { grid-row: 1; grid-column: 2; text-align: right; line-height: 1.3; }
+  .cp-sheet.is-open .lim-pct { grid-row: 1; grid-column: 3; min-width: 38px; text-align: right; font-size: 15px; }
+  .cp-sheet.is-open .lim-bar { grid-row: 2; grid-column: 1 / -1; height: 6px; margin: 5px 0 0; }
+  .cp-sheet.is-open .lim-at { margin-top: 8px; }
+  .cp-sheet.is-open .lim-none { margin-top: 6px; font-size: 14px; }
+  /* Keyboard up (searching a model): the sheet follows the part of the screen still in view, and the two fixed
+     panels step aside so the list keeps its room. */
+  body.kb-open .cp-sheet.is-open { top: var(--vv-top, 0px); bottom: auto; height: var(--vv-h, 100dvh); }
+  body.kb-open .cp-sheet.is-open .cp-sheet-card { max-height: 96%; padding-bottom: 8px; }
+  body.kb-open .cp-sheet.is-open .lim-pop, body.kb-open .cp-sheet.is-open #effPop { display: none; }
+}
+@keyframes cps-fade { from { opacity: 0; } }
+@keyframes cps-up { from { transform: translateY(28px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .cp-sheet.is-open, .cp-sheet.is-open .cp-sheet-card { animation: none; transition: none; }
 }
 
 .stop-btn {
@@ -2579,6 +2681,10 @@ li.task-done > .dv-ttext { text-decoration: line-through; text-decoration-color:
   border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-3);
 }
 .eff-pop[hidden], .cp-menu[hidden] { display: none; }
+/* Phone sheet wrappers (2026-11-11): boxless on a computer, so the three popovers still place themselves against the
+   card. Up to 860px they become one sheet from the bottom, see the phone block of the composer above. */
+.cp-sheet, .cp-sheet-card { display: contents; }
+.cp-sheet-head { display: none; }
 .cp-menu { left: 8px; width: min(320px, calc(100vw - 32px)); max-height: min(60vh, 440px); overflow: auto; padding: 6px; }
 .cp-mi {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: none; border-radius: 8px;
@@ -2819,6 +2925,7 @@ a.jv-wikilink:hover { border-bottom-style: solid; filter: brightness(1.12); }
 a.jv-wikilink.jv-wl-busy { opacity: .55; cursor: progress; }
 a.jv-wikilink.jv-wl-miss { color: var(--red); border-bottom-color: var(--red); }
 a.jv-fcode { text-decoration: none; }
+a.jv-flocal:not(.jv-fcode) { cursor: pointer; }
 a.jv-fcode code { cursor: pointer; transition: color .12s; }
 a.jv-fcode:hover code { color: var(--accent); text-decoration: underline; }
 
@@ -2962,6 +3069,15 @@ body.jv-artpanel-open { overflow: hidden; }
 @media (hover: none) { .vt-act { display: flex; opacity: .75; } }
 .vt-act button { background: none; border: none; color: var(--text3); cursor: pointer; font-size: 12px; padding: 0 3px; line-height: 1; }
 .vt-act button:hover { color: var(--accent); }
+/* A row carries ONE button, "..." (2026-11-11): every action of the row is in the menu it opens. It shows on hover or
+   keyboard focus, and always on touch screens. */
+.vt-act button { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; min-height: 22px; border-radius: 5px; font-size: 14px; }
+.vt-act button:hover, .vt-act button:focus-visible { background: var(--surface-2); }
+@media (hover: none) { .vt-act button { min-width: 30px; min-height: 26px; } }
+/* Pinned folders (2026-11-11): a zone of their own above the tree, each with a small pin mark. */
+.vt-pins { margin-bottom: 5px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.vt-pinmark { flex: none; display: inline-flex; font-size: 11px; color: var(--accent); opacity: .8; }
+.vt-from { margin-left: 4px; font-size: 12px; color: var(--text3); }
 .vt-hidden { display: none !important; }
 .vr-item { padding: 7px 8px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; align-items: stretch; min-width: 0; gap: 2px; }
 .vr-item:hover { background: var(--info-wash); }
@@ -3501,15 +3617,43 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   border: 1px solid var(--warn-line); }
 .cb-quyen.full { color: var(--red); background: var(--danger-wash);
   border: 1px solid var(--danger-line); }
-/* Nhóm đang chờ chủ cho phép. Cố ý nổi bằng màu thông tin chứ không phải màu lỗi: không có gì
-   hỏng cả, chỉ là có một quyết định đang chờ đúng một cú bấm. */
-.cb-nhomcho { border: 1px solid var(--info-line); background: var(--info-wash);
-  border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
-.cb-nhomcho-t { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  font-size: 13px; color: var(--text); }
-.cb-nhomcho-id { font-family: var(--mono, monospace); font-size: 11.5px; color: var(--text3); }
-.cb-nhomcho-d { font-size: 12.5px; line-height: 1.5; color: var(--text3); }
-.cb-nhomcho-a { display: flex; gap: 6px; flex-wrap: wrap; }
+/* Chats waiting for the owner's decision, in the status popup. Info colour on purpose, not error colour: nothing is
+   broken, a decision is waiting. Since 13/11/2026 a row is one tick box (the whole row is the tap target, 48px tall for
+   a thumb) and Allow / Ignore are ONE bar for every ticked row, instead of two buttons on each row. */
+.cb-pd { display: flex; flex-direction: column; gap: 8px; }
+.cb-pd-h { display: flex; align-items: center; gap: 6px; font-size: 16px; color: var(--text); }
+.cb-pd-pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cb-pd-pick[hidden] { display: none; }
+.cb-form label.cb-pd-all { display: inline-flex; align-items: center; gap: 10px; margin: 0; padding: 6px 11px;
+  min-height: 40px; font-size: 16px; font-weight: 600; color: var(--text); cursor: pointer; }
+.cb-pd-n { font-size: 14.5px; color: var(--text3); }
+.cb-pd-list { display: flex; flex-direction: column; gap: 6px; }
+.cb-form label.cb-nhomcho { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 10px;
+  min-height: 48px; box-sizing: border-box; border: 1px solid var(--border); background: var(--surface-1);
+  border-radius: 9px; font-weight: 400; color: var(--text); cursor: pointer; }
+.cb-form label.cb-nhomcho:hover { border-color: var(--info-line); }
+.cb-form label.cb-nhomcho.on { border-color: var(--info-line); background: var(--info-wash); }
+.cb-pd input[type=checkbox] { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
+.cb-pd-m { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.cb-nhomcho-t { font-size: 16px; line-height: 1.4; color: var(--text); }
+.cb-nhomcho-t svg { vertical-align: -2px; color: var(--text3); }
+.cb-nhomcho-id { font-family: var(--mono, monospace); font-size: 12.5px; color: var(--text3); }
+.cb-nhomcho-d { font-size: 14.5px; line-height: 1.4; color: var(--warn-ink); }
+/* The bar stays at the bottom of the popup while the list scrolls, so twenty rows never push the buttons out of
+   reach. The negative offset covers the popup's own bottom padding. */
+.cb-pd-bar { position: sticky; bottom: -18px; z-index: 1; display: flex; align-items: center; flex-wrap: wrap;
+  gap: 8px; padding: 10px 0; background: var(--bg2); border-top: 1px solid var(--border); }
+.cb-pd-bar .s-btn, .cb-pd-bar .s-btn-ghost { min-height: 44px; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap; }
+.cb-pd-msg { font-size: 16px; color: var(--text2); }
+.cb-pd-msg.err { color: var(--red); }
+.cb-pd-msg:empty { display: none; }
+@media (max-width: 600px) {
+  /* A phone gives the popup about 340px: less side padding for the names, and two buttons that share the row. */
+  .cb-form.cb-st-form { padding: 16px 14px 18px; }
+  .cb-pd-bar .s-btn, .cb-pd-bar .s-btn-ghost { flex: 1 1 0; justify-content: center; padding-left: 8px; padding-right: 8px; }
+  .cb-pd-msg { flex: 1 1 100%; }
+}
 .cb-acts { display: flex; gap: 6px; margin-top: 2px; }
 /* 0.309.0: a long error (a raw API reply, a Google link) used to run out of the card. Wrap anywhere. */
 .cb-err, .cb-quyen-t, .cb-nhomcho-t, .cb-nhomcho-d { overflow-wrap: anywhere; word-break: break-word; }
@@ -3528,8 +3672,7 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 .cb-st-chip.wait { color: var(--text); }
 .cb-st-more { flex: none; display: inline-flex; align-items: center; gap: 2px; color: var(--text3); }
 .cb-st-body { display: flex; flex-direction: column; gap: 10px; }
-.cb-st-body .cb-err, .cb-st-body .cb-quyen, .cb-st-body .cb-nhomcho-d { font-size: 16px; }
-.cb-st-body .cb-nhomcho-t { font-size: 16px; }
+.cb-st-body .cb-err, .cb-st-body .cb-quyen { font-size: 16px; }
 .cb-empty { grid-column: 1 / -1; text-align: center; color: var(--text3); padding: 40px 16px;
   font-size: 14px; line-height: 1.7; }
 .cb-empty b { color: var(--text); display: block; margin: 8px 0 4px; font-size: 15px; }
@@ -3879,6 +4022,11 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   color: var(--text); font-size: 13.5px; }
 .pd-row-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text3); font-size: 11.5px; }
+/* 2026-11-13: one line saying what an attached file or link holds (Javis writes it, the owner can fix it). It wraps
+   to two lines instead of cutting at the edge: the whole point of the line is to be read. */
+.pd-row-desc { color: var(--text2); font-size: 13px; line-height: 1.45; white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pd-desc.on { color: var(--accent); }
 .pd-row-sub a { color: var(--text3); text-decoration: none; }
 .pd-row-sub a:hover { color: var(--accent); text-decoration: underline; }
 .pd-row-act { flex: none; width: 26px; height: 26px; border-radius: 6px; cursor: pointer;
@@ -3896,6 +4044,27 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 /* Icon trên đầu mỗi tab: ba tab chỉ khác nhau bằng chữ thì liếc qua phải đọc mới biết đang
    ở đâu, y như hai tab Hội thoại/Thư mục ở cột trái đã có icon. */
 .pd-tab .ic { vertical-align: -2px; margin-right: 2px; }
+/* 2026-11-13: a project now has four tabs. Each keeps its label on one line and takes the room its text needs; on a
+   very narrow screen the bar scrolls sideways instead of breaking "Hướng dẫn" in two. */
+.pd-tabs { overflow-x: auto; scrollbar-width: none; }
+.pd-tabs::-webkit-scrollbar { display: none; }
+.pd-tab { flex: 1 0 auto; white-space: nowrap; }
+
+/* Tab "Đã học" (2026-11-13): the notes Javis keeps about the project. A note is a sentence to read, so it wraps in
+   full and uses the reading size of the drawer (14px, 15px on a phone), not the small size of a file path. */
+.pd-learn-head { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.5; }
+.pd-nrow { display: flex; align-items: flex-start; gap: 6px; padding: 9px 9px 9px 11px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--bg); }
+.pd-nbody { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pd-ntext { color: var(--text); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.pd-nmeta { color: var(--text3); font-size: 12px; }
+.pd-nform .pd-nin { resize: vertical; min-height: 54px; font-size: 14px; line-height: 1.5; }
+.pd-nform .pd-nkind { flex: 1 1 auto; min-width: 0; }
+@media (max-width: 600px) {
+  .pd-ntext, .pd-nform .pd-nin { font-size: 15px; }
+  .pd-nmeta, .pd-row-desc { font-size: 13px; }
+  .pd-nrow .pd-row-act { width: 34px; height: 34px; }
+}
 
 .pd-add { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
   margin-top: 4px; padding: 7px 11px; border-radius: 8px; cursor: pointer;
@@ -4201,11 +4370,10 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   filter: drop-shadow(0 0 5px var(--pet-face, #f28c28));
 }
 .pet-rig { transform-origin: 160px 160px; }
-/* Nghỉ yên (pet.js, 0.418.0): vòng vẽ JS dừng, vành quay bằng hoạt ảnh này (pet.js đặt thời lượng và steps để chỉ đổi
-   10 lần mỗi giây, bắt đầu từ đúng chỗ vành đang đứng qua --vanh0), mắt liếc bằng transition. Transition cũng theo
-   steps(10): đổi transform của nhóm SVG bắt trình duyệt dàn lại bố cục MỖI khung, đo được bận 17% so với 14% khi chỉ
-   đổi 10 lần cho cả cú liếc (mỗi lần dịch chưa tới 1px, mắt không thấy bậc). */
-@keyframes petVanh { from { stroke-dashoffset: var(--vanh0, 0); } to { stroke-dashoffset: calc(var(--vanh0, 0) - 360); } }
+/* Nghỉ yên (pet.js, 0.418.0): vòng vẽ JS dừng, mắt liếc bằng transition. Transition theo steps(10): đổi transform của
+   nhóm SVG bắt trình duyệt dàn lại bố cục MỖI khung, đo được bận 17% so với 14% khi chỉ đổi 10 lần cho cả cú liếc (mỗi
+   lần dịch chưa tới 1px, mắt không thấy bậc). The ring no longer spins on a CSS animation here (2026-11-12): a running
+   animation is ticked on every frame whatever its steps() say; pet.js moves the ring on a slow timer (spinRingRest). */
 .pet.pet-nghi .pet-rig, .pet.pet-nghi .pet-eyes { transition: transform 2.4s steps(10); }
 
 /* PHẢN ỨNG TẠM của linh vật (pet.js -> dienPhanUng, 0.64.39). Gắn lên <svg> chứ không lên
@@ -4425,6 +4593,11 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   font-weight: 500; cursor: pointer; }
 .cb-rp-form { width: min(820px, 96vw); }
 .cb-rp-body { max-height: 64vh; overflow-y: auto; }
+/* Judge idle for this bot (not in Auto-judge mode): one line plus the Edit button, 16px text and a 44px tap target. */
+.cb-rp-idle { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  margin-bottom: 10px; padding: 8px 12px; font-size: 16px; line-height: 1.5; color: var(--warn-ink);
+  background: var(--warn-wash); border: 1px solid var(--warn-line); border-radius: 9px; }
+.cb-rp-idle .rp-edit { min-height: 44px; }
 /* Thử bot (0.78.0) */
 .cb-try-form textarea { width: 100%; background: var(--field-bg); border: 1px solid var(--border); color: var(--text);
   border-radius: 8px; padding: 9px 11px; font-size: 15px; font-family: inherit; resize: vertical; min-height: 72px; }

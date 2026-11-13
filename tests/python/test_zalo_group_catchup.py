@@ -225,7 +225,7 @@ sent = []
 
 
 class T2(Transport):
-    async def _gui(self, thread, cau, chat_type="private", meta=None):
+    async def _gui(self, thread, cau, chat_type="private", meta=None, receipt_row=None):
         sent.append(("text", cau))
 
     async def _gui_anh(self, thread, anh, chat_type="private"):

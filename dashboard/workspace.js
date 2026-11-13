@@ -155,6 +155,9 @@
   // Auto is on right now. Same leading-space trick as TAG_NONE, so it never clashes with a real tag.
   var TAG_AUTO = " auto";
   function autoBat(rs, slug) { var r = rs && rs[slug]; return !!(r && r.enabled && r.status === "active"); }
+  // An assistant whose file went away (`missing`) or that was retired can never be "on", yet its Auto block is the only
+  // place holding the two confirm buttons ("same assistant" / "new assistant") and its old goals. So it counts as shown.
+  function autoBlocked(rs, slug) { var r = rs && rs[slug]; return !!(r && (r.status === "missing" || r.status === "retired")); }
   // Javis Core's Auto is always on (owner, 05/11/2026): its row shows the switch on even before the server's list is in.
   function coreAutoRow(x) {
     var r = S.rs[x.slug] || {};
@@ -309,7 +312,7 @@
   var S = { loai: "agent", q: "", nhom: "", thu: docThu(), agents: [], workflows: [], chon: { agent: null, workflow: null },
             el: null, tienDo: {}, sessionCuaPhien: {}, tabPhai: "lichsu",
             // T0 nhóm chat team: trạng thái Cộng hưởng theo slug, và các dòng đang chờ server trả lời.
-            rs: {}, rsSaving: {},
+            rs: {}, rsSaving: {}, packSaving: {},
             // Huy hiệu việc theo slug (Đang làm, Cần bạn), tách khỏi công tắc Auto: Auto tắt vẫn có thể có việc Đang làm.
             jc: {},
             // 0.205.0: unread count, newest message time and mute per partner (GET /agents/unread).
@@ -499,6 +502,18 @@
     S.tagNote = result && result.ok ? null
       : { loi: true, msg: t("resonance.t0_failed", { error: (result && result.error) || "" }) };
   }
+  // The Auto state of the brain just arrived: the cards, and the line under the filter bar that asks about a whole
+  // pack (it appears and goes with that state, so it is redrawn with the cards).
+  function drawAutoState() {
+    if (S.el) veThanhNhom(S.el);
+    veDanhSach();
+  }
+  // One draw of the list for answers that arrive in the same turn.
+  var listTimer = 0;
+  function listSoon() {
+    if (listTimer) return;
+    listTimer = setTimeout(function () { listTimer = 0; if (active && S.el) veDanhSach(); }, 0);
+  }
   async function taiDanhSach() {
     var lan = lanDung, b0 = brain();
     var b = encodeURIComponent(b0);
@@ -513,9 +528,11 @@
     }
     // T0 nhóm chat team: trạng thái Cộng hưởng của MỌI trợ lý trong một request riêng (không gọi theo từng dòng), đọc
     // SAU khi danh sách đã có: tới đâu vẽ lại tới đó. Chưa về hay lỗi thì dòng không có công tắc (không đoán).
-    loadResonance().then(function (ok) { if (ok && active && S.loai === "agent") { veDanhSach(); veAuto(dangChon()); } });
-    loadJobCounts().then(function (ok) { if (ok && active && S.loai === "agent") veDanhSach(); });
-    loadUnread().then(function (ok) { if (ok && active && S.loai === "agent") veDanhSach(); });
+    // 2026-11-13: the three answers usually land together (one batched request), so the list is drawn once for all of
+    // them (listSoon), not once each.
+    loadResonance().then(function (ok) { if (ok && active && S.loai === "agent") { if (S.el) veThanhNhom(S.el); listSoon(); veAuto(dangChon()); } });
+    loadJobCounts().then(function (ok) { if (ok && active && S.loai === "agent") listSoon(); });
+    loadUnread().then(function (ok) { if (ok && active && S.loai === "agent") listSoon(); });
     S.agents = sapXep(r[0].agents, "last_chat_at");
     S.workflows = sapXep(r[1].workflows.filter(function (w) { return w.status === "active"; }), "last_run_at");
     daTai = true;
@@ -615,7 +632,7 @@
         '</aside>' +
       '</div>';
     if (opts && opts.borrow) opts.borrow(el.querySelector("#wsSlot"));
-    el.querySelectorAll("[data-loai]").forEach(function (b) { b.onclick = function () { S.loai = b.dataset.loai; S.nhom = ""; S.hien = TRANG; luuChon(); veTrai(); chonMacDinh(); }; });
+    el.querySelectorAll("[data-loai]").forEach(function (b) { b.onclick = function () { S.loai = b.dataset.loai; S.nhom = ""; S.hien = TRANG; luuChon(); chonSan(); veTrai(); chonMacDinh(); }; });
     noiODoTim(el);
     el.querySelectorAll("[data-rtab]").forEach(function (b) { b.onclick = function () { chonTabPhai(b.dataset.rtab); }; });
     el.querySelector(".ws-panel-close").onclick = function () { datPhai(false); };
@@ -623,7 +640,7 @@
     el.querySelector("#wsImport").onclick = function () {
       if (window.JavisStudio) window.JavisStudio.importItems(async function () {
         if (!active) return;
-        await taiDanhSach(); veTrai(); chonMacDinh();
+        await taiDanhSach(); chonSan(); veTrai(); chonMacDinh();
       });
     };
     // Một ngăn kéo cho cả hai phạm vi (của trợ lý / chỉ cuộc này), công tắc nằm ở đầu ngăn.
@@ -669,7 +686,7 @@
     chonTabPhai(S.tabPhai);
     nhoPhienTruoc();
     var lanNay = lanDung;
-    taiDanhSach().then(function (moi) { if (moi === false || lanNay !== lanDung) return; if (pendingCommand) { var cmd = pendingCommand; pendingCommand = null; selectCommand(cmd); } else { veTrai(); chonMacDinh(); } }).catch(function () { if (lanNay !== lanDung) return; if (pendingCommand) { pendingCommand.resolve(false); pendingCommand = null; } veLoi(t("ws.err_list")); });
+    taiDanhSach().then(function (moi) { if (moi === false || lanNay !== lanDung) return; if (pendingCommand) { var cmd = pendingCommand; pendingCommand = null; selectCommand(cmd); } else { chonSan(); veTrai(); chonMacDinh(); } }).catch(function () { if (lanNay !== lanDung) return; if (pendingCommand) { pendingCommand.resolve(false); pendingCommand = null; } veLoi(t("ws.err_list")); });
   }
   async function selectCommand(cmd) {
     S.loai = cmd.kind; S.chon[cmd.kind] = cmd.slug; S.q = ""; S.nhom = "";
@@ -702,7 +719,7 @@
     // vẽ lại ô chọn theo S.nhom nên hai bên vẫn khớp.
     S.loai = loai; S.nhom = "";
     luuChon();
-    if (active) { veTrai(); chonMacDinh(); return true; }
+    if (active) { chonSan(); veTrai(); chonMacDinh(); return true; }
     if (!window.JavisNav) return false;
     window.JavisNav.go("workspace");
     return true;
@@ -911,10 +928,36 @@
       // Kết quả thao tác tag (gộp tag, lỗi một phần) nằm ngay dưới thanh, sống tới lần thao tác kế.
       (S.tagNote ? '<div class="ws-tag-note' + (S.tagNote.loi ? " loi" : "") + '" role="status">' +
         esc(S.tagNote.msg) + '<button type="button" class="ws-tag-note-x" title="' + esc(t("common.close")) + '">' +
-        ic("x") + '</button></div>' : '');
+        ic("x") + '</button></div>' : '') +
+      // 2026-11-11: assistants of one Store pack that wait for "same assistant?" are answered with one button here,
+      // not card by card (resonance-agent.js draws the line; nothing waits, nothing is drawn).
+      packConfirmHtml();
     var cur = bar.querySelector(".cs-proj-cur"); if (cur) cur.onclick = function (e) { moBangTag(e.currentTarget); };
     var x = bar.querySelector(".cs-proj-x"); if (x) x.onclick = function () { chonNhom(""); };
     var nx = bar.querySelector(".ws-tag-note-x"); if (nx) nx.onclick = function () { S.tagNote = null; veThanhTag(bar); };
+    bar.querySelectorAll("[data-pack-confirm]").forEach(function (b) {
+      b.onclick = function () { confirmPackAuto(b.getAttribute("data-pack-confirm"), bar); };
+    });
+  }
+  function packConfirmHtml() {
+    var RA = window.JavisResonanceAgent;
+    if (!RA || !RA.packConfirmHtml) return "";
+    var rows = Object.keys(S.rs || {}).map(function (k) { return S.rs[k]; });
+    return RA.packConfirmHtml(RA.missingByPack(rows), S.packSaving);
+  }
+  // One click answers "same assistant" for the whole pack. Locked while the request is out; a failure says why under
+  // the bar. The reload of the real state comes from the event confirmPack always fires.
+  function confirmPackAuto(packId, bar) {
+    var RA = window.JavisResonanceAgent;
+    if (!RA || !RA.confirmPack || !packId || S.packSaving[packId]) return false;
+    S.packSaving[packId] = true; veThanhTag(bar);
+    RA.confirmPack(packId).then(function (result) {
+      delete S.packSaving[packId];
+      S.tagNote = result && result.ok ? null
+        : { loi: true, msg: t("resonance.pack_confirm_failed", { error: (result && result.error) || "" }) };
+      if (active && S.el) veThanhNhom(S.el);
+    });
+    return true;
   }
   function moBangTag(neo) {
     var cs = window.JavisChatSide; if (!cs || !cs.menu) return;
@@ -1037,15 +1080,15 @@
   //    thì chỉ tổ chật cột.
   function veDanhSach() {
     var el = S.el; if (!el) return;
-    anTheMini();   // the rows are about to be replaced: a card left on a gone row would never get its mouseleave
     var laTag = S.loai === "agent";
     var ds = loc(danhSach(), S.q, S.nhom, laTag, S.rs), chon = S.chon[S.loai];
     var host = el.querySelector("#wsList");
     var trong = (S.q || S.nhom || laTag) ? [] : docNhomTrong();
     // Not loaded yet (a tab switch or a toggle before the first list arrived): still loading, not "nothing here".
-    if (!daTai && !ds.length) { host.innerHTML = dangTaiHtml("ws.loading_list"); return; }
+    if (!daTai && !ds.length) { anTheMini(); host.__wsHtml = null; host.innerHTML = dangTaiHtml("ws.loading_list"); return; }
     if (!ds.length && !trong.length) {
       var nhomTrong = !laTag && !!(S.nhom && !S.q && docNhomTrong().indexOf(S.nhom) >= 0);
+      anTheMini(); host.__wsHtml = null;
       host.innerHTML = '<div class="ws-empty">' + esc(t(nhomTrong ? "ws.group_empty_hint" : "ws.empty")) + '</div>';
       return;
     }
@@ -1066,11 +1109,20 @@
       tong += n.items.length;
       n.items.forEach(function (x) { if (daVe < S.hien) { html += mucHtml(x, chon); daVe++; } });
     });
-    host.innerHTML = html +
-      (tong > S.hien
-        ? '<button type="button" class="ws-more" id="wsMore">' +
-            esc(t("sess.more", { so: Math.min(TRANG, tong - S.hien) })) + '</button>'
-        : "");
+    html += tong > S.hien
+      ? '<button type="button" class="ws-more" id="wsMore">' +
+          esc(t("sess.more", { so: Math.min(TRANG, tong - S.hien) })) + '</button>'
+      : "";
+    // 2026-11-13: the same list again is not drawn again. Opening the page asked for this list five times in a row
+    // (the list, the default choice, then the Auto state, the job counts and the unread marks as each arrived), and
+    // every one replaced all the rows, bound every row's handlers again and measured every card's tags, with a forced
+    // layout per card: 272 layouts for one opening on a brain of 28 assistants. The rows on screen are exactly what
+    // this HTML would produce (the only thing that edits them afterwards is the tag fitting below, which depends on
+    // the HTML and the column width alone), so keeping them also keeps the scroll position, the hover and the focus.
+    if (host.__wsHtml === html) return;
+    anTheMini();   // the rows are about to be replaced: a card left on a gone row would never get its mouseleave
+    host.innerHTML = html;
+    host.__wsHtml = html;
     var nutThem = host.querySelector("#wsMore");
     if (nutThem) nutThem.onclick = function () {
       // Giữ chỗ cuộn: vẽ lại cả danh sách mà để nó nhảy về đầu thì bấm "Xem thêm" xong lại
@@ -1126,6 +1178,7 @@
   // only when it alone is too long. With no layout (a hidden page, tests) the CSS fallback keeps 104px clear instead.
   function fitCardTags(host) {
     if (!host || !host.querySelectorAll) return;
+    S.tagFitW = host.clientWidth;   // the column width this fitting was done for (see watchCardTags)
     host.querySelectorAll(".ws-item-sub").forEach(function (sub) {
       var wrap = sub.closest ? sub.closest(".ws-item-wrap") : null;
       var btn = wrap && wrap.querySelector("[data-slug]"), end = wrap && wrap.querySelector(".ws-item-end");
@@ -1150,7 +1203,13 @@
     if (typeof ResizeObserver === "undefined" || S.tagRoHost === host) return;
     if (S.tagRo) S.tagRo.disconnect();
     S.tagRoHost = host;
-    S.tagRo = new ResizeObserver(function () { fitCardTags(host); });
+    // A ResizeObserver reports once right after observe(), with the size the fitting above was just done for: fit
+    // again only when the column really has another width (it measured every card a second time on each draw).
+    S.tagRo = new ResizeObserver(function () {
+      var w = host.clientWidth;
+      if (typeof w === "number" && w > 0 && w === S.tagFitW) return;
+      fitCardTags(host);
+    });
     S.tagRo.observe(host);
   }
   // HTML của MỘT hàng. Tách khỏi veDanhSach để chỗ kia chỉ còn lo nhóm - phân trang, và để
@@ -1561,7 +1620,13 @@
     if (S.chon[S.loai] === item.slug) S.chon[S.loai] = null;
     await taiDanhSach();
     if (!active) return;
-    veTrai(); chonMacDinh();
+    chonSan(); veTrai(); chonMacDinh();
+  }
+  // The default choice, settled BEFORE the list is drawn (2026-11-13). veTrai() used to draw the list with nothing
+  // chosen and chonMacDinh() drew it again a moment later with the first row lit: two full draws for one opening.
+  function chonSan() {
+    var ds = danhSach();
+    if (ds.length && !ds.some(function (x) { return x.slug === S.chon[S.loai]; })) S.chon[S.loai] = ds[0].slug;
   }
   function chonMacDinh() {
     var ds = danhSach();
@@ -1736,7 +1801,7 @@
   async function lamLai() {
     try { await taiDanhSach(); } catch (e) { if (active) { veGiua(dangChon()); veLoi(t("ws.err_list")); } return; }
     if (!active) return;
-    veTrai(); chonMacDinh();
+    chonSan(); veTrai(); chonMacDinh();
   }
   // `nhac` = câu thay cho lời mời chọn mục, dùng khi danh sách rỗng (chưa có gì để chọn cả).
   function veGiua(item, nhac) {
@@ -1998,7 +2063,7 @@
         host.querySelector("#wsDel").onclick = async function () {
           if (!confirm(t("studio.del_ag", { ten: item.name }))) return;
           await api("/agents/delete", { method: "POST", body: fd({ slug: item.slug, brain: brain() }) });
-          S.chon.agent = null; await taiDanhSach(); veTrai(); chonMacDinh();
+          S.chon.agent = null; await taiDanhSach(); chonSan(); veTrai(); chonMacDinh();
         };
       }
     } else {
@@ -2021,7 +2086,7 @@
       host.querySelector("#wsDel").onclick = async function () {
         if (!confirm(t("studio.del_wf", { ten: item.name }))) return;
         await api("/workflows/delete", { method: "POST", body: fd({ slug: item.slug, brain: brain() }) });
-        S.chon.workflow = null; await taiDanhSach(); veTrai(); chonMacDinh();
+        S.chon.workflow = null; await taiDanhSach(); chonSan(); veTrai(); chonMacDinh();
       };
     }
     veLichSu(item);
@@ -2029,12 +2094,14 @@
   }
   // Khối Cộng hưởng của trợ lý (resonance-agent.js). Biết phiên đang mở để server nói được phiên này dùng được mã
   // hiện tại không; "Mở cuộc trò chuyện mới" đi đúng đường mở phiên của trang (moPhien), không tự chuyển phiên cũ.
-  // The Auto block of one assistant: goals and pulse, only while its Auto switch (left row) is on. Off means nothing to
-  // show, so the column stays the plain settings form.
+  // The Auto block of one assistant: goals and pulse, while its Auto switch (left row) is on. Off means nothing to
+  // show, so the column stays the plain settings form. A `missing` or `retired` assistant shows it too: the row's
+  // "Auto: needs confirming" button opens this column, and the confirm buttons live in this block (0.521.0 hid them).
   function veAuto(item) {
     var box = S.el && S.el.querySelector("#wsAuto");
     if (!box || !item) return;
-    if (!window.JavisResonanceAgent || !(item.system || autoBat(S.rs, item.slug))) { box.innerHTML = ""; return; }
+    var show = item.system || autoBat(S.rs, item.slug) || autoBlocked(S.rs, item.slug);
+    if (!window.JavisResonanceAgent || !show) { box.innerHTML = ""; return; }
     if (box.querySelector("#wsResonance")) return;
     box.innerHTML = '<div class="rsa-panel" id="wsResonance"></div><div class="rsa-panel pulse-panel" id="wsPulse"></div>';
     ganCongHuong(item);
@@ -2257,7 +2324,7 @@
   window.JavisWorkspace = { gioNgan: gioNgan, render: render, roi: roi, openCommand: openCommand, openTab: openTab, onTurnDone: onTurnDone, canSend: function () { return !active || ready; }, dungKhiChuaCoTuDien: function () { return dungKhiChuaCoTuDien; }, onChatState: onChatState, chayQuyTrinh: chayQuyTrinh, onWfEvent: onWfEvent, sapXep: sapXep, loc: loc, tienDoMoi: tienDoMoi, apDung: apDung, phanTram: phanTram,
     dangChay: dangChay, tabPhai: chonTabPhai, gomNhom: gomNhom, nhomHtml: nhomHtml, chonNhom: chonNhom, state: function () { return S; },
     tagsCua: tagsCua, tagCap: tagCap, laKhoa: laKhoa, demTag: demTag, coTag: coTag, khoaTag: khoaTag,
-    dongChonTag: dongChonTag, chipTagHtml: chipTagHtml, TAG_NONE: TAG_NONE, TAG_AUTO: TAG_AUTO, laLocGia: laLocGia, autoBat: autoBat,
+    dongChonTag: dongChonTag, chipTagHtml: chipTagHtml, TAG_NONE: TAG_NONE, TAG_AUTO: TAG_AUTO, laLocGia: laLocGia, autoBat: autoBat, autoBlocked: autoBlocked,
     resonanceMap: resonanceMap, afterToggle: afterToggle, tinHtml: tinHtml, tatDen: tatDen };
   // Sidebar lịch sử mở phiên trực tiếp qua JavisSessions.open, ngoài đường moPhien ở trên.
   // Ghi lại sau khi nó mở xong để lần dựng trang sau vẫn ở đúng cuộc đã chọn.
@@ -2270,7 +2337,7 @@
   window.addEventListener("javis:order-changed", function () { if (active && ready) veDanhSach(); });
   window.addEventListener("javis:resonance-agents-changed", function () {
     if (!active) return;
-    loadResonance().then(function (ok) { if (ok && active && S.loai === "agent") { veDanhSach(); veAuto(dangChon()); } });
+    loadResonance().then(function (ok) { if (ok && active && S.loai === "agent") { drawAutoState(); veAuto(dangChon()); } });
     henDemViec();
   });
   // Huy hiệu việc trên thẻ trợ lý theo cùng các sự kiện với tab Công việc (gộp nhịp 800ms).

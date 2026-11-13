@@ -1110,6 +1110,9 @@ async function _checkLoginAfterRefusal() {
   const err = document.getElementById("authErr");
   if (err && authOverlay && authOverlay.classList.contains("open")) err.textContent = window.t("app.ws_login_lost");
 }
+// The same check when an HTTP call gets 401 while the socket is still open (fetch-gop.js raises the event): the
+// session expired mid-use, so chat still answered but images and lists failed silently (2026-11-10).
+window.addEventListener("javis:unauthorized", () => { _checkLoginAfterRefusal(); });
 function _baoDutVeMayChu() {
   if (!_wsDut.length) return;
   const body = { ua: navigator.userAgent, down_s: _wsDutTu ? (Date.now() - _wsDutTu) / 1000 : 0, drops: _wsDut };
@@ -3233,12 +3236,45 @@ function scrollBottom(force) { chatScroll.toBottom(force); }
 // phần dựng chuỗi đã 1,6 giây CPU, cộng trình duyệt vẽ lại thì máy yếu đứng hình (khách báo 03/11/2026 "đơ cả máy").
 // Giờ vẽ ngay mẩu đầu, sau đó gom: tối đa một lần mỗi 60-300 ms tuỳ độ dài bài. Chữ vẫn chảy đều, máy nhẹ hơn hàng trăm lần.
 const _VE_STREAM_MS = (n) => (n < 2000 ? 60 : n < 8000 ? 150 : 300);
+// 2026-11-10: and only the part still being written. Blocks that are finished (JavisStreamCut in chat-render.js) are
+// rendered ONCE and stay in the bubble; each flush replaces just the nodes after a marker comment. Before, every flush
+// parsed the whole answer and rebuilt the whole bubble, so the browser laid out 20,000 characters again each time
+// (throttled phone: 43 long tasks for one long answer, none with this). The final `response` render still replaces
+// the bubble with one full render, so what stays on screen is exactly what it was before.
+function _streamFragment(html) {
+  const r = document.createRange();
+  r.selectNodeContents(document.body);
+  return r.createContextualFragment(html);
+}
 function _veStreamNgay(t) {
   t._veLuc = Date.now();
   if (!t.bubble) return;
   const b = t.bubble.querySelector(".bubble");
   if (!b) return;
-  b.innerHTML = markdownToHtml(t.text, undefined, t.bubble.dataset.anhV);
+  const text = t.text || "", anhV = t.bubble.dataset.anhV;
+  const cutOf = typeof window !== "undefined" ? window.JavisStreamCut : null;
+  if (typeof cutOf !== "function") {     // chat-render.js not loaded: the old whole-bubble render
+    b.innerHTML = markdownToHtml(text, undefined, anhV);
+    if (t.bubble.isConnected) scrollBottom();
+    return;
+  }
+  let st = b._jvStream;
+  // Start over when the bubble was redrawn by someone else (the marker is gone) or the text is not the settled text
+  // plus more (a new turn reusing the bubble, a rewrite).
+  if (!st || st.mark.parentNode !== b || text.length < st.len || text.slice(0, st.len) !== st.src) {
+    b.textContent = "";
+    st = b._jvStream = { len: 0, src: "", mark: document.createComment("jv-stream-tail") };
+    b.appendChild(st.mark);
+  }
+  const cut = cutOf(text, st.len);
+  if (cut > st.len) {
+    b.insertBefore(_streamFragment(markdownToHtml(text.slice(st.len, cut), undefined, anhV)), st.mark);
+    st.len = cut;
+    st.src = text.slice(0, cut);
+  }
+  while (st.mark.nextSibling) b.removeChild(st.mark.nextSibling);
+  const tail = text.slice(st.len);
+  if (tail.trim()) b.appendChild(_streamFragment(markdownToHtml(tail, undefined, anhV)));
   if (t.bubble.isConnected) scrollBottom();
 }
 function henVeStream(t) {
@@ -3473,7 +3509,9 @@ function _ensure2DLib() {               // force-graph + d3-force, self-hosted v
   if (_lib2dPromise) return _lib2dPromise;
   _lib2dPromise = new Promise((resolve) => {
     const s = document.createElement("script");
-    s.src = "/static/vendor/force-graph-1.51.4.min.js";   // self-host: unpkg đo được ~0.7s trên đường boot
+    // self-host: unpkg đo được ~0.7s trên đường boot. `?v=` (2026-11-10): the release is in the file name, so the
+    // browser may keep it for good; without the key every start asked the server again before drawing the graph.
+    s.src = "/static/vendor/force-graph-1.51.4.min.js?v=1.51.4";
     s.onload = resolve; s.onerror = resolve;
     document.head.appendChild(s);
   });
@@ -3491,6 +3529,19 @@ async function initGraph() {
   // TRƯỚC khi đồ thị kịp dựng, nên đồ thị cứ vẽ 60 khung/giây sau lưng trang đó. Hỏi lại khi nó đã có.
   try { if (window.JavisRecomputeGraph) window.JavisRecomputeGraph(); } catch (e) {}
 }
+
+// The brain graph is built when the home screen is FIRST IN VIEW, not at every start (2026-11-12). Opening the app on
+// Chat or Partners (the page remembered from the last visit) used to download the whole graph, load the graph library
+// and run its warm-up physics on the main thread for a screen nobody was looking at. Measured with 2,600 notes: a
+// 770 KB answer and one 255 ms block on a desktop, about a second on a phone, on every start. console.js tells which
+// page the app opened on (JavisCockpit.firstPage) and calls veManChinh() on every later visit to the home screen.
+let _graphBuilding = null;
+function ensureGraph() {
+  if (!_graphBuilding) _graphBuilding = initGraph().then(connectGraphWatch).catch(connectGraphWatch);
+  return _graphBuilding;
+}
+// Safety net: console.js never reported the first page (a script error there) and the home screen is in view.
+function ensureGraphIfHome() { if (!_graphBuilding && _oManChinh()) ensureGraph(); }
 
 // Click node trong graph → Javis mở & thao tác note đó trong vault
 window.onGraphNodeClick = (node) => {
@@ -3624,8 +3675,10 @@ function capNhatManChinh() {
   checkVault();     // kiểm tra cấu trúc vault mới chọn
 }
 // console.js gọi mỗi lần đổi trang: về tới màn chính thì trả nợ lần đổi brain đang hoãn.
-window.JavisCockpit = { veManChinh() { if (_cockpitCho) capNhatManChinh(); },
-                        dangCho: () => _cockpitCho };
+window.JavisCockpit = { veManChinh() { ensureGraph(); if (_cockpitCho) capNhatManChinh(); },
+                        dangCho: () => _cockpitCho,
+                        // The page the app opened on (console.js boot). Only the home screen shows the graph.
+                        firstPage(id) { if (id === "home") ensureGraph(); } };
 
 // Trang đang mở có MƯỢN khung chat và tự mở phiên của nó không (Cộng sự: phiên agent:<slug>
 // hay workflow:<slug>; Coding: phiên của repo). Phiên đó KHÔNG phải cuộc chính của brain.
@@ -3944,11 +3997,22 @@ document.getElementById("fmUse").addEventListener("click", () => {
 window.addEventListener("resize", () => { if (javisGraph) javisGraph.resize(); });
 
 let _stopBtnTick = 0;
+// How often the pump runs while nothing moves (2026-11-12). It used to ask for a frame on every frame, for good: 60
+// callbacks a second with nothing to do, and each of those frames also made the browser tick every CSS animation on
+// the page. With silence on both sides and no caption following a voice, six runs a second do the same job (the
+// stop button below was already updated six times a second); a level or a caption brings the per-frame rhythm back.
+const PUMP_IDLE_MS = 160;
 function pumpAudioLevel() {
-  if (javisGraph) javisGraph.setLevel(voice.getLevel());
-  // Cập nhật hiển thị nút stop ~6 lần/giây (theo dõi cả lúc Javis đang đọc)
+  let live = false;
+  // Only while there is a level to show or the last one is still fading out: with silence on both sides the graph
+  // has nothing to redraw.
+  const _lvl = voice.getLevel();
+  if (_lvl > 0) live = true;
+  if (javisGraph && (_lvl > 0 || (javisGraph.level || 0) > 0.001)) { javisGraph.setLevel(_lvl); live = true; }
+  if (_theoLoi) live = true;
   if (_theoLoi && (_stopBtnTick % 3) === 0) nhipTheoLoi();   // V3: chữ theo lời ~20 lần/giây
-  if ((_stopBtnTick++ % 10) === 0) {
+  // Cập nhật hiển thị nút stop ~6 lần/giây (theo dõi cả lúc Javis đang đọc)
+  if (!live || (_stopBtnTick % 10) === 0) {
     updateStopBtn();
     // (Voice V1) orb do đạo diễn vẽ từ sự kiện thật: voice.js báo onSpeakEnd khi hết hàng đợi.
     // Chốt an toàn: nếu giọng đã im mà đạo diễn còn tưởng đang nói (vd trình duyệt nuốt sự
@@ -3956,7 +4020,9 @@ function pumpAudioLevel() {
     if (turn.speaking && !voice.isSpeaking() && !voice.isPaused()) runActions(turn.ttsEnd());
     if (_cauChoLuot.length) guiCauChoLuot();   // 0.65.28: lưới cho câu chờ lượt khi sự kiện loa bị nuốt
   }
-  requestAnimationFrame(pumpAudioLevel);
+  _stopBtnTick++;
+  if (live) requestAnimationFrame(pumpAudioLevel);
+  else setTimeout(pumpAudioLevel, PUMP_IDLE_MS);
 }
 stopBtn.addEventListener("click", stopCurrent);
 
@@ -4000,6 +4066,10 @@ function initStarfield() {
   let stars = [];
   let sky = SKY_DARK;
   let cssW = 0, cssH = 0, dpr = 1, lastDraw = 0;
+  const STAR_IDLE_MS = 250;
+  const STAR_PARKED_MS = 400;   // how often the loop looks again while nobody can see the canvas
+  let watchingSize = false;  // a ResizeObserver tells us when the panel changes size
+  let sizeDirty = true;      // the panel's size may have changed: measure once at the next draw
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
   function paintStars() {
@@ -4034,29 +4104,54 @@ function initStarfield() {
   }
   resize();
   window.addEventListener("resize", resize);
+  if (typeof ResizeObserver === "function") {
+    try { new ResizeObserver(() => { sizeDirty = true; }).observe(cv.parentElement); watchingSize = true; } catch (e) { /* measured each draw */ }
+  }
   // Nghe thẳng sự kiện thay vì javisTheme.on(): hàm này có thể chạy trước khi theme.js
   // kịp dựng window.javisTheme, khi đó đăng ký sẽ hụt im lặng và nền kẹt ở bảng tối.
   function syncSky(light) { sky = light ? SKY_LIGHT : SKY_DARK; paintStars(); }
   window.addEventListener("javis-theme-change", e => syncSky(!!(e && e.detail && e.detail.light)));
   syncSky(document.documentElement.getAttribute("data-theme") === "light");
 
+  // Nobody can see the canvas: a hidden tab, or a management page in front of the home screen.
+  const isParked = () => document.hidden || document.body.classList.contains("in-console");
+  // While parked the timer only looks again; it asks for a frame once there is something to draw.
+  const wake = () => { if (isParked()) setTimeout(wake, STAR_PARKED_MS); else requestAnimationFrame(draw); };
   function draw(now) {
-    requestAnimationFrame(draw);
-    if (document.hidden) return;
     // 0.415.0: một trang quản lý (Cộng sự, Cài đặt...) đang che màn chính thì nền sao không ai nhìn thấy; vẽ tiếp chỉ đốt
     // CPU, và đo kích thước ở dưới còn ép trình duyệt tính lại bố cục mỗi lần. Khung cuối vẫn nằm trên canvas khi quay về.
-    if (document.body.classList.contains("in-console")) return;
+    const parked = isParked();
     // Nền 2D từng tự dựng gradient + grid ở 60 FPS dù não đứng yên. 15 FPS lúc nghỉ vẫn
     // đủ cho sao nhấp nháy chậm; khi có giọng/đang nghĩ nâng lên 30 FPS.
-    const lvl = voice.getLevel();
-    const interval = (lvl > 0.01 || _thinkingActive) ? 33 : 66;
-    if (now && now - lastDraw < interval) return;
+    const lvl = parked ? 0 : voice.getLevel();
+    const active = !parked && (lvl > 0.01 || _thinkingActive);
+    // 2026-11-10: at rest the only thing that moves is the twinkle, and one twinkle takes 9 to 69 seconds. Drawing it 15
+    // times a second cost about half of the home screen's idle main-thread time on a throttled phone (measured: 228 ms
+    // busy per second, 77 with this canvas off). Four frames a second look the same; the twinkle below advances by
+    // elapsed time, so its tempo does not change with the frame rate. Voice or thinking still gets 30 frames.
+    const interval = active ? 33 : STAR_IDLE_MS;
+    const wait = now ? interval - (now - lastDraw) : 0;
+    // 2026-11-12: the next wake-up is a timer unless a voice or thinking needs every frame. This loop used to ask for
+    // a frame on every frame only to return at once (hidden tab, a management page in front, a draw not due yet): 60
+    // callbacks a second for at most four draws, and every one of those frames made the browser tick all the CSS
+    // animations on the page too. A timer may fire a little late; the twinkle advances by elapsed time, so it shows no
+    // difference. Coming back to the home screen draws within STAR_PARKED_MS; the last frame stays on the canvas.
+    if (active) requestAnimationFrame(draw);
+    else setTimeout(wake, parked ? STAR_PARKED_MS : Math.max(16, wait > 0 ? wait : interval));
+    if (parked || wait > 0) return;
+    const dt = (now && lastDraw) ? Math.min(now - lastDraw, 1000) : (active ? 33 : 66);
     lastDraw = now || 0;
-    // Tự đo lại kích thước (sửa lỗi nền dồn 1 góc khi layout chưa xong lúc boot)
-    const rect = cv.parentElement.getBoundingClientRect();
-    const pw = Math.round(rect.width), ph = Math.round(rect.height);
-    if (pw > 0 && (cssW !== pw || cssH !== ph)) resize();
+    // Tự đo lại kích thước (sửa lỗi nền dồn 1 góc khi layout chưa xong lúc boot). The size comes from a
+    // ResizeObserver where there is one; measuring here forced a layout on every draw.
+    if (sizeDirty) {
+      sizeDirty = !watchingSize;
+      const rect = cv.parentElement.getBoundingClientRect();
+      const pw = Math.round(rect.width), ph = Math.round(rect.height);
+      if (pw > 0 && (cssW !== pw || cssH !== ph)) resize();
+    }
     if (!cssW) return;
+    // The twinkle used to advance one step per draw: one step per 66 ms at rest, per 33 ms with voice or thinking.
+    const twStep = dt / (active ? 33 : 66);
     ctx.clearRect(0, 0, cssW, cssH);
 
     // Quầng ở TRUNG TÂM - phồng nhẹ theo giọng
@@ -4109,7 +4204,7 @@ function initStarfield() {
     // Sao mờ rải đều (tông sáng: hạt bụi giấy)
     ctx.globalCompositeOperation = sky.starOp;
     stars.forEach(s => {
-      s.tw += s.sp;
+      s.tw += s.sp * twStep;
       const tw = (Math.sin(s.tw) * 0.35 + 0.45) * (1 + lvl * 0.6);
       ctx.globalAlpha = Math.min(sky.starMax, tw);
       ctx.fillStyle = s.c;
@@ -4593,6 +4688,10 @@ function chupFile(f) {
 // ============================================
 // Events
 // ============================================
+// How tall the chat box may grow, measured when asked so a resized window still gets the right limit.
+function chatInputCap() {
+  return document.body.classList.contains("on-chat") ? Math.round(window.innerHeight * 0.4) : 200;
+}
 chatInput.addEventListener("input", () => {
   // 0.206.0: the send button shows up next to Stop once there is text; 0.231.0: and in place of voice chat.
   if (isProcessing) syncActiveUI(); else updateStopBtn();
@@ -4601,9 +4700,7 @@ chatInput.addEventListener("input", () => {
   // bản, không phải cuộn trong một ô 3 dòng. Trần ở trang Trò chuyện là 40% màn hình
   // (đo lúc gõ nên đổi cỡ cửa sổ vẫn đúng); màn chính ô nhập nằm trong cột phải hẹp hơn
   // nên trần 200px, quá nữa mới cuộn trong ô. CSS chỉ giữ lưới đỡ 45vh, không chặn nữa.
-  const _cap = document.body.classList.contains("on-chat")
-    ? Math.round(window.innerHeight * 0.4) : 200;
-  chatInput.style.height = Math.min(chatInput.scrollHeight, _cap) + "px";
+  chatInput.style.height = Math.min(chatInput.scrollHeight, chatInputCap()) + "px";
   sendTypingHint();
   try { if (chatSuggest) chatSuggest.onInput(); } catch (e) {}
 });
@@ -4623,12 +4720,15 @@ function sendTypingHint() {
 // Enter sends on a computer; an IME composition and a touch screen (Enter = new line) never send. The rules live in
 // chat-acts.js (JavisActs.enterSends) so the Team chat follows the same ones.
 const chatInputComposing = window.JavisActs.trackComposition(chatInput);
-// 2026-11-07: the likely next message shows grey in the empty box once Javis answers; Tab (or the Tab chip on a
-// phone) fills it in. Shared with the Team chat (chat-suggest.js).
+// 2026-11-07: the likely next message shows grey in the empty box once Javis answers; Tab (or the ">" after it)
+// fills it in. 2026-11-13: it stays while the owner types along it, Right Arrow takes one word, and a draft
+// that goes another way is finished after a short pause. Shared with the Team chat (chat-suggest.js).
 const chatSuggest = window.JavisSuggest ? window.JavisSuggest.attach({
   input: () => chatInput,
-  chipHost: () => { const row = document.getElementById("cpRow"); return row ? [row, row.querySelector(".cp-gap")] : null; },
   composing: () => chatInputComposing(),
+  maxHeight: () => chatInputCap(),
+  // Dictation and a voice call write into the box themselves: no guessing over them.
+  quiet: () => handsFreeActive() || !!document.querySelector("#hudVoice.dictating"),
 }) : null;
 function dropSuggest() { try { if (chatSuggest) chatSuggest.clear(); } catch (e) {} }
 chatInput.addEventListener("keydown", (e) => {
@@ -5112,6 +5212,8 @@ async function initAuthGate() {
       swap(wz.querySelector('[data-i18n="wz.pass_note"]'), "data-i18n", "app.wz_mandatory");
       const pass = document.getElementById("wzPass");
       if (pass) { pass.required = true; swap(pass, "data-i18n-ph", "wz.pass_ph_req"); }
+      const pass2 = document.getElementById("wzPass2");
+      if (pass2) pass2.required = true;
     }
     wz.classList.add("open");
   } else {
@@ -5157,6 +5259,25 @@ document.getElementById("authSubmit").addEventListener("click", async () => {
     inp.type = show ? "text" : "password";
     eye.setAttribute("aria-pressed", show ? "true" : "false");
   });
+})();
+// Welcome wizard: one eye state for the two password boxes, so both can be read side by side to compare.
+(() => {
+  const boxes = ["wzPass", "wzPass2"].map((id) => document.getElementById(id)).filter(Boolean);
+  const eyes = Array.from(document.querySelectorAll("#setupWizard .wz-pw-eye"));
+  if (!boxes.length || !eyes.length) return;
+  eyes.forEach((eye) => {
+    eye.addEventListener("mousedown", (e) => e.preventDefault());
+    eye.addEventListener("click", () => {
+      const show = boxes[0].type === "password";
+      boxes.forEach((b) => { b.type = show ? "text" : "password"; });
+      eyes.forEach((b) => b.setAttribute("aria-pressed", show ? "true" : "false"));
+    });
+  });
+  // Typing again clears the "do not match" line, so it never sits there after the fix.
+  boxes.forEach((b) => b.addEventListener("input", () => {
+    const err = document.getElementById("wzErr");
+    if (err && err.textContent === window.t("app.pw_mismatch")) err.textContent = "";
+  }));
 })();
 ["authPass", "authCode"].forEach((id) => {
   const el = document.getElementById(id);
@@ -5445,6 +5566,12 @@ if (document.getElementById("wzFinish")) {
       return _soiOTrong(document.getElementById("wzPass"),
                         window.t("app.wz_pw_required"));
     }
+    // 2026-11-11 (owner): the password is typed twice. Checked before anything is sent, so a typo never becomes the
+    // password of a fresh install. A password left empty on purpose (personal machine) needs both boxes empty.
+    const pass2El = document.getElementById("wzPass2");
+    if (pass2El && pass !== pass2El.value) {
+      return _soiOTrong(pass ? pass2El : document.getElementById("wzPass"), window.t("app.pw_mismatch"));
+    }
     try {
       if (pass) {
         const d = await (await fetch("/auth/setup", { method: "POST", body: _fd({ username: user || "admin", password: pass }) })).json();
@@ -5486,8 +5613,18 @@ if (document.getElementById("wzFinish")) {
     showNow();
   }
   sel.addEventListener("change", showNow);
-  fill();
-  window.addEventListener("javis:i18n", fill);
+  // 2026-11-12: the list is built when the wizard opens, not on every start of the app. Building it asks the browser
+  // for the clock of some 420 timezones (measured: about 100 ms on a desktop, several times that on a phone), and it
+  // ran at each start and again when the dictionary arrived, for a wizard an installed Javis never shows again.
+  const wz = document.getElementById("setupWizard");
+  const shown = () => !!(wz && wz.classList.contains("open"));
+  let filled = false;
+  function fillIfShown() { if (shown()) { filled = true; fill(); } }
+  fillIfShown();
+  if (wz && typeof MutationObserver === "function") {
+    new MutationObserver(() => { if (!filled) fillIfShown(); }).observe(wz, { attributes: true, attributeFilter: ["class"] });
+  }
+  window.addEventListener("javis:i18n", () => { if (filled) fill(); });
 })();
 
 // Wizard - chọn nhà cung cấp (card radio) + hiện ô key OpenRouter + gợi ý cách kết nối
@@ -5522,7 +5659,7 @@ initAuthGate();
 refreshUsage();
 connect();
 initStarfield();
-initGraph().then(connectGraphWatch).catch(connectGraphWatch);
+setTimeout(ensureGraphIfHome, 4000);   // the graph itself starts from JavisCockpit.firstPage / veManChinh
 pumpAudioLevel();
 loadMemStats();
 loadBrainStats();

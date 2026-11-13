@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import kept
 import re
 import time
 import uuid
@@ -897,7 +898,7 @@ class MyTasks:
         sent, seen = 0, set()
         for brain in brains + ["brain"]:
             try:
-                root = str(Path(self.deps.brain_root(brain)).resolve())
+                root = kept.resolved(self.deps.brain_root(brain))   # from memory on the event loop (kept.py)
             except Exception:
                 continue
             if root in seen or not self._path(brain).exists():
@@ -913,7 +914,11 @@ class MyTasks:
                 data = self.load(brain)
                 # Owner, 06/11/2026: everything in "Mine" reaches the bell (and Telegram, push), not only habits and the
                 # appointments that had a reminder set. Once a day, the morning list of today.
-                if AGENDA_AT <= hm < AGENDA_UNTIL and data.get("agenda_sent") != today:
+                # Opt out of the standalone 07:30 agenda per brain when a
+                # separate morning brief already covers the owner's tasks.
+                # This never disables timed task, appointment or habit nudges.
+                if (data.get("agenda_enabled") is not False
+                        and AGENDA_AT <= hm < AGENDA_UNTIL and data.get("agenda_sent") != today):
                     data["agenda_sent"] = today
                     agenda_msg = agenda_text(*agenda(data.get("tasks", []), today))
                     due_save = True
