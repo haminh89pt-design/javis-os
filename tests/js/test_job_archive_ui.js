@@ -62,9 +62,9 @@ check("in an assistant's chat the effort chip shows and sets that assistant's le
   mp.includes("agentEff = d && d.agent_slug ?") && mp.includes("await saveAgentEffort(agentEff.slug, v)")
   && mp.includes("`/agents/${encodeURIComponent(slug)}/reasoning`"));
 // 0.285.0 (owner 22/10/2026): choosing a model in any assistant's chat pins that chat only, never the main chat's model.
-check("in an assistant's chat a model choice does not touch the main chat's model",
-  mp.includes("if (!agentEff) await saveModel({ main: { provider: prov, model: model } });")
-  && !/async function chonModel\(prov, model\) \{\s*await saveModel\(\{ main/.test(mp));
+// 16/11/2026 (owner): the same holds for every chat tab, so no model choice in a chat rewrites the Models page's main model.
+check("a model choice in any chat tab pins that tab only and never touches the main model",
+  !/async function chonModel\(prov, model\) \{[\s\S]*?\n  \}\n/.exec(mp)[0].includes("saveModel({ main"));
 check("an assistant's chat with its own model can go back to following the main chat's model",
   mp.includes('class="mb-follow"') && mp.includes('await pinToSession(sid, "", "")'));
 const css = read("console.css");

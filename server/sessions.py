@@ -651,7 +651,8 @@ class SessionStore:
                               # lượt. NULL/rỗng = phiên chưa có lượt dashboard nào (hoặc phiên
                               # Telegram) → theo mặc định chung ở settings.json.
                               ("pinned_provider", "TEXT"),
-                              ("pinned_model", "TEXT")):
+                              ("pinned_model", "TEXT"),
+                              ("pinned_reasoning", "TEXT")):
                 if name not in cols:
                     self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}")
             # Index cho cột vừa thêm phải chạy SAU vòng ALTER: DB cũ chưa có cột thì CREATE
@@ -1690,6 +1691,14 @@ class SessionStore:
             "UPDATE sessions SET project_id = ? WHERE id = ?", (pid, session_id)))
         return True
 
+    def set_pinned_reasoning(self, session_id: str, level: Optional[str]) -> bool:
+        """Persist an ordinary tab's effort without changing its model or other tabs."""
+        if not self.get_session(session_id):
+            return False
+        self._write(lambda c: c.execute(
+            "UPDATE sessions SET pinned_reasoning = ? WHERE id = ?", (level, session_id)))
+        return True
+
     def set_pinned_model(self, session_id: str, provider: Optional[str],
                          model: Optional[str], *, brain: Optional[str] = None) -> bool:
         """Ghim model riêng cho MỘT phiên (provider rỗng = gỡ ghim, phiên quay về mặc
@@ -1705,8 +1714,9 @@ class SessionStore:
         if not self.get_session(session_id):
             return False
         self._write(lambda c: c.execute(
-            "UPDATE sessions SET pinned_provider = ?, pinned_model = ? WHERE id = ?",
-            (prov, mdl, session_id)))
+            "UPDATE sessions SET pinned_provider = ?, pinned_model = ?, "
+            "pinned_reasoning = CASE WHEN ? IS NULL THEN NULL ELSE pinned_reasoning END WHERE id = ?",
+            (prov, mdl, prov, session_id)))
         return True
 
     # ── projects (nhóm hội thoại) ──

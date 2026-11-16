@@ -407,11 +407,38 @@ def telegram_pin(m: dict, chat_key: str) -> dict:
     return {"provider": p["provider"], "model": p.get("model") or ""} if p.get("provider") else {}
 
 
+TG_LEVELS = ("low", "medium", "high", "xhigh")   # levels the /model menu offers (never off or ultra)
+
+
+def telegram_reasoning(m: dict, chat_key: str) -> str:
+    """Base reasoning level chosen for ONE Telegram chat, or "" (follow the card / global setting)."""
+    p = (((m or {}).get("telegram_chats") or {}).get(str(chat_key or "")) or {})
+    r = p.get("reasoning")
+    return r if r in TG_LEVELS else ""
+
+
+def set_telegram_reasoning(m: dict, chat_key: str, level: str) -> bool:
+    """Store (or, with "", clear) the level of a chat that already has a pin. False = nothing written."""
+    p = ((m.get("telegram_chats") or {}).get(str(chat_key or "")) or {})
+    if not p.get("provider") or (level and level not in TG_LEVELS):
+        return False
+    if level:
+        p["reasoning"] = level
+    else:
+        p.pop("reasoning", None)
+    return True
+
+
 def set_telegram_pin(m: dict, chat_key: str, provider: str, model: str = "") -> None:
     chats = m.setdefault("telegram_chats", {})
     k = str(chat_key or "")
     if provider:
-        chats[k] = {"provider": provider, "model": model or ""}
+        old = chats.get(k) or {}
+        pin = {"provider": provider, "model": model or ""}
+        # The level survives only for the same model: another model may not support it.
+        if old.get("provider") == provider and (old.get("model") or "") == (model or "") and old.get("reasoning"):
+            pin["reasoning"] = old["reasoning"]
+        chats[k] = pin
     else:
         chats.pop(k, None)
 

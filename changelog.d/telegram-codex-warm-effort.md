@@ -1,0 +1,1 @@
+Telegram, Codex: khi bot tự hạ mức suy luận cho câu ngắn, Codex không còn bỏ engine chạy sẵn để mở lại từ đầu. Lượt đó giữ mức của engine đang chạy (chỉ cao hơn, không thấp hơn), nên ra chữ nhanh hơn khoảng 3 giây.

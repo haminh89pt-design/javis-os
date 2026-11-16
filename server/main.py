@@ -4238,7 +4238,8 @@ def _route_view(mcfg, row, run=None, now: float = None) -> dict:
            "selected_name": _route_name(sel["provider"]), "fallback": prov != sel["provider"],
            # Effort of the card running (owner, 05/11/2026: the Effort chip follows a fallback card too). An assistant's
            # or Javis Core's chat thinks at its own level whatever the card; the composer shows that level there.
-           "reasoning": _chat_reasoning(mcfg or {}, prov) if prov else "off"}
+           "reasoning": session_model_control.reasoning_for_session(
+               row, prov, _chat_reasoning(mcfg or {}, prov)) if prov else "off"}
     limited, signed_out = {}, []
     for p in _uniq_ids([sel["provider"], *model_routing.order(mcfg or {})]):
         if _signed_out_until(p, now):
@@ -20752,7 +20753,8 @@ async def _chat_socket(ws):
                                                **_route_view(mcfg, _row0, (prov, kind, api_key, api_model))}))
             except Exception as _e:  # noqa: BLE001 - a missing chip update never stops a turn
                 print(f"[route frame] {type(_e).__name__}: {_e}", file=sys.stderr)
-            reasoning = _chat_reasoning(mcfg, prov)   # 0.350.0: effort of the card this turn runs on
+            reasoning = session_model_control.reasoning_for_session(
+                _row0, prov, _chat_reasoning(mcfg, prov))
             if _persona and _persona[0] == "agent":
                 # 0.193.0: an assistant's chat thinks at the assistant's own level (default medium).
                 try:
@@ -23228,6 +23230,10 @@ async def _transfer_set_model(sid, provider, model):
                                            catalog=_transfer_catalog)
 
 
+async def _transfer_set_effort(sid, effort):
+    return session_model_control.set_effort(get_store(), sid, effort, busy=chat_bridge._dang_chay)
+
+
 def _transfer_cancel_job(sid, expected):
     if _CHAT_RUNTIME.get_job(sid) is not expected:
         raise ValueError("The target turn changed; nothing was cancelled")
@@ -23238,7 +23244,7 @@ def _transfer_cancel_job(sid, expected):
 
 chat_transfer.gan(lambda: BRAINS_DIR, _brain_keys, lambda *a, **kw: _notify_owner(*a, **kw),
                   model_get=lambda sid: _sessions_meta_sync(sid),
-                  model_set=_transfer_set_model,
+                  model_set=_transfer_set_model, effort_set=_transfer_set_effort,
                   is_core=javis_core.is_core_channel, cancel_job=_transfer_cancel_job)
 
 
@@ -27469,6 +27475,91 @@ def _tg_mark_timing(meta, reset=False, **kw):
         pass
 
 
+# Claude Code's own `--effort` scale (Javis "ultra" is "max" there, see _CLI_EFFORT), lightest first.
+_CLAUDE_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
+
+
+_TG_AGY_MUC = ("low", "medium", "high", "xhigh")
+
+
+def _tg_agy_model_theo_muc(model, reasoning, catalog):
+    """Antigravity carries effort in the model name (`gemini-4-hydrogen-xhigh`), so adaptive effort
+    never reached it: a one-word "ok" still ran xhigh for 1 to 4 minutes (runtime.db, 16/11/2026).
+    Swap the suffix down to this turn's adaptive level, only to a variant the catalog lists."""
+    ten = str(model or "")
+    muc = str(reasoning or "").lower()
+    if "-" not in ten or muc not in _TG_AGY_MUC:
+        return ten
+    goc, duoi = ten.rsplit("-", 1)
+    if duoi.lower() not in _TG_AGY_MUC or _TG_AGY_MUC.index(muc) >= _TG_AGY_MUC.index(duoi.lower()):
+        return ten   # lower only: never above the variant the owner picked
+    moi = f"{goc}-{muc}"
+    return moi if moi in (catalog or ()) else ten
+
+
+def _tg_claude_keep_warm_effort(cli, key):
+    """Telegram, Claude Code: do not let adaptive effort LOWER the level below what the warm process runs.
+
+    Effort is part of the warm slot's fingerprint (claude_warm.fingerprint_parts), and the SDK client has no way to
+    change it on a running process, so a turn adapted from high down to low threw the warm `claude` away and paid a
+    cold start (~10 s measured on 16/11/2026, `config changed (effort)`). A lower level saves far less than that.
+    So when the held slot runs a HIGHER effort than this turn picked, the turn keeps the slot's effort (quality goes up,
+    never down). A higher level than the slot still restarts it, as before. Returns (picked, kept) or None."""
+    if not key or not getattr(cli, "session_id", None):
+        return None
+    held = warm_pool.POOL.peek(key)
+    if held is None or getattr(held, "kind", "") != "claude":
+        return None
+    parts = getattr(getattr(held, "handle", None), "parts", None)
+    if not isinstance(parts, dict):
+        return None
+    giu, moi = parts.get("effort"), getattr(cli, "effort", None)
+    if giu not in _CLAUDE_EFFORT_RANK or moi not in _CLAUDE_EFFORT_RANK:
+        return None
+    if _CLAUDE_EFFORT_RANK[moi] >= _CLAUDE_EFFORT_RANK[giu]:
+        return None
+    cli.effort = giu
+    return (moi, giu)
+
+
+def _tg_codex_keep_warm_effort(cli):
+    """Telegram, Codex: the same rule as `_tg_claude_keep_warm_effort`. `model_reasoning_effort` is a `-c` argument
+    of `codex app-server`, so it is part of the warm slot's fingerprint (codex_steer._fingerprint): a turn adapted
+    down (high to low for an "ok") threw the warm process away and ran cold, ~6 s to first output against ~3 s warm
+    (runtime.db, 16/11/2026: 17% of Codex turns cold). The slot keeps only a hash, so each higher level is tried and
+    the one whose fingerprint matches the held slot is kept. Never lowers. Returns (picked, kept) or None."""
+    key = getattr(cli, "warm_key", "")
+    if not key or not getattr(cli, "session_id", None):
+        return None
+    held = warm_pool.POOL.peek(key)
+    if held is None or getattr(held, "kind", "") != "codex" or getattr(held, "busy", False):
+        return None
+    pre = "model_reasoning_effort="
+    cur = next((str(x)[len(pre):] for x in cli.extra_config if str(x).startswith(pre)), None)
+    if cur not in _CLAUDE_EFFORT_RANK:
+        return None
+    goc = list(cli.extra_config)
+    try:
+        import codex_steer
+        for muc in [m for m, r in _CLAUDE_EFFORT_RANK.items() if r > _CLAUDE_EFFORT_RANK[cur]]:
+            cli.extra_config[:] = [x for x in goc if not str(x).startswith(pre)] + [pre + muc]
+            if codex_steer._fingerprint(cli, codex_steer._args(cli, None)) == held.fingerprint:
+                return (cur, muc)
+    except Exception:  # noqa: BLE001 - keep the adapted level
+        pass
+    cli.extra_config[:] = goc
+    return None
+
+
+def _tg_base_level(mcfg, chat_key, current):
+    """Base effort of an owner Telegram turn: this chat's own level (/model), else the shared Telegram setting
+    (`model.telegram.reasoning`), else the card's. The adaptive step runs after it and may still move it."""
+    own = model_routing.telegram_reasoning(mcfg, str(chat_key))
+    if own:
+        return own
+    return str((mcfg.get("telegram") or {}).get("reasoning") or "").strip() or current
+
+
 def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
     """Adaptive two-way reasoning effort for owner Telegram turns (Stage F1). None keeps current."""
     if os.environ.get("JAVIS_TG_ADAPTIVE_EFFORT", "1").strip() in ("0", "false", "off"):
@@ -27719,12 +27810,11 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     # The bolt is the owner's: customer chatbots answering strangers never inherit it.
     fast_mode.use(mcfg.get("fast") is True and not bot)
     runtime_trace = context_runtime.current_trace()
+    _ad_fired = False
     if not bot and not agent:
         # Owner turns on Telegram: an own effort setting (`model.telegram.reasoning`), then adaptive effort
         # (lower for short plain questions, higher for /plan and complex analysis).
-        _r_tg = str((cfgmod.read_settings().get("model", {}).get("telegram") or {}).get("reasoning") or "").strip()
-        if _r_tg:
-            reasoning = _r_tg
+        reasoning = _tg_base_level(cfgmod.read_settings().get("model", {}), chat_id, reasoning)
         _r_ad = _tg_effort_adaptive(text, reasoning, meta=meta, prev_had_tools=bool(sess.get("last_used_tools")))
         if _r_ad and _r_ad != reasoning:
             _ad_reason = (
@@ -27734,6 +27824,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             _CONTEXT_RUNTIME.record_runtime_event(
                 runtime_trace, "effort.adaptive", {"from": reasoning, "to": _r_ad, "reason": _ad_reason})
             reasoning = _r_ad
+            _ad_fired = True
     _tg_mark_timing(meta, reset=True, engine=prov, effort=reasoning or "-", fast_path=False)
 
     # NGÔN NGỮ cho lượt này. Dính theo TỪNG CUỘC CHAT (chat_id), không theo tiến trình: một
@@ -28120,6 +28211,18 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # Cùng khuôn nhánh Grok Build ngay trên: giữ object engine trong `sess` để mạch hội
         # thoại nối tiếp qua các tin nhắn mà không phải đụng SQLite.
         actual_model = api_model or None
+        if actual_model and _ad_fired:
+            _agy_moi = _tg_agy_model_theo_muc(
+                actual_model, reasoning,
+                ((mcfg.get("catalog") or cfgmod.read_settings().get("model", {}).get("catalog") or {})
+                 .get("antigravity-cli") or ()))
+            if _agy_moi != actual_model:
+                try:
+                    _CONTEXT_RUNTIME.record_runtime_event(
+                        runtime_trace, "effort.agy_variant", {"from": actual_model, "to": _agy_moi})
+                except Exception:  # noqa: BLE001
+                    pass
+                actual_model = _agy_moi
         _tg_mark_timing(meta, engine="antigravity", model=actual_model or "-")
         acli = sess.get("antigravity")
         if acli is None:
@@ -28150,12 +28253,21 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         written = []
         out, _streamed, loi = "", "", []
         _stalls, _tools, _stalled = 0, 0, False
+        _agy_first = False   # engine.first_output; agy starts a new process every turn, never warm
         for _lan in range(2):
             _stalled = False
             try:
                 async for ev in _consume_engine_stream(acli.query(_hoi),
                                                        first_timeout_s=_first_s, idle_timeout_s=_idle_s):
                     et = ev.get("type")
+                    if not _agy_first:
+                        _agy_first = True
+                        try:
+                            _CONTEXT_RUNTIME.record_runtime_event(
+                                runtime_trace, "engine.first_output",
+                                {"engine": "antigravity", "ms": int((time.time() - t0) * 1000), "warm": False})
+                        except Exception:  # noqa: BLE001
+                            pass
                     if et == "tool_call":
                         _tools += 1
                         try:
@@ -28361,6 +28473,14 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                 _raw = []
         _hien_tai = _codex_do_sau(ccli, reasoning, turn_text)
         _codex_fast(ccli)
+        _eff_giu = None if bot else _tg_codex_keep_warm_effort(ccli)
+        if _eff_giu:
+            _tg_mark_timing(meta, effort=_eff_giu[1])
+            try:
+                _CONTEXT_RUNTIME.record_runtime_event(
+                    runtime_trace, "effort.warm_kept", {"from": _eff_giu[0], "to": _eff_giu[1], "engine": "codex"})
+            except Exception:  # noqa: BLE001
+                pass
         # Chatbot: mạch trong RAM không qua kho phiên nên tự xoay ở đây khi đã phình (xem
         # compaction.BOT_CODEX_THREAD_MAX_TOKENS), mồi lại bằng vài lượt gần nhất.
         _moi_max = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.CODEX_BOOTSTRAP_MAX_CHARS
@@ -28536,6 +28656,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _cli_prompt = _gio_luot_noi_mach(cli, _cli_do_sau(cli, reasoning, turn_text))
         _cli_fast(cli)
         _claude_warm_key = str(conv_sid or f"telegram-{chat_id}")
+        _eff_giu = _tg_claude_keep_warm_effort(cli, _claude_warm_key)
+        if _eff_giu:
+            _tg_mark_timing(meta, effort=_eff_giu[1])
+            try:
+                _CONTEXT_RUNTIME.record_runtime_event(
+                    runtime_trace, "effort.warm_kept", {"from": _eff_giu[0], "to": _eff_giu[1]})
+            except Exception:  # noqa: BLE001
+                pass
+        _claude_first = {"warm": None, "done": False}   # engine.first_output, same event as the Codex branch
         if not getattr(cli, "session_id", None):
             # Chưa có mạch native (phiên mới, hoặc vừa restart nên object engine dựng lại từ
             # đầu) thì mồi transcript đã lưu vào ĐÚNG MỘT lượt, y như dashboard vẫn làm. Có mạch
@@ -28561,7 +28690,18 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                     et = ev["type"]
                     if et == "warm":
                         _tg_mark_timing(meta, warm=bool(ev.get("warm")))
+                        if _claude_first["warm"] is None:
+                            _claude_first["warm"] = bool(ev.get("warm"))
                         continue
+                    if not _claude_first["done"]:
+                        _claude_first["done"] = True
+                        try:
+                            _CONTEXT_RUNTIME.record_runtime_event(
+                                runtime_trace, "engine.first_output",
+                                {"engine": "claude", "ms": int((time.time() - t0) * 1000),
+                                 "warm": bool(_claude_first["warm"])})
+                        except Exception:  # noqa: BLE001
+                            pass
                     if et == "final":
                         out = ev.get("content") or out
                         # Thiếu dòng này tới 0.9.244 (xem nhánh API ngay trên): lượt Telegram qua
@@ -28749,12 +28889,68 @@ def _model_current():
     return em["provider"], em["model"] or "mặc định"
 
 
+# Lối tắt ở màn đầu /model (key, nhãn, provider). Key cũng là mảnh tên để tìm model trong danh sách của nhà đó:
+# KHÔNG ghi cứng id model, model nào nhà đang đưa ra là model đó (chủ repo chọn 2026-11-16).
+_TG_SHORTCUTS = (("opus", "Opus 5.5", "anthropic-cli"), ("sonnet", "Sonnet 5.5", "anthropic-cli"),
+                 ("astra", "Astra 6", "openai-oauth"), ("terra", "Terra 6.1", "openai-oauth"))
+_TG_HYDROGEN = ("hydrogen", "Hydrogen", "antigravity-cli")
+
+
+async def _tg_shortcut_model(provider, token):
+    """Id model mà lối tắt `token` ghim: model mặc định của nhà nếu khớp tên, không thì model đầu tiên khớp trong
+    danh sách của nhà. "" = nhà không có model nào như vậy (nút ẩn)."""
+    token = str(token or "").lower()
+    dflt = str(((cfgmod.read_settings().get("model", {}).get("defaults") or {}).get(provider) or {}).get("model") or "")
+    if dflt and token in dflt.lower():
+        return dflt
+    ids = _TG_MODEL_LISTS.get(provider)
+    if ids is None:
+        ids = await _tg_models_for(provider)
+    if provider == "anthropic-cli" and token in ids:
+        return token
+    return next((str(i) for i in ids if token in str(i).lower()), "")
+
+
+def _tg_levels_for(provider, model):
+    """Mức suy luận /model đưa ra cho model này. [] = không có bước chọn mức (Antigravity ghi mức trong tên model)."""
+    if provider == "antigravity-cli":
+        return []
+    if provider == "openai-oauth":
+        ok = [x for x in codex_models.efforts_for(model) if x in model_routing.TG_LEVELS]
+        if ok:
+            return ok
+    return list(model_routing.TG_LEVELS)
+
+
+def _model_level_kb(provider, model, current=""):
+    rows = [[{"text": ("✓ " if lv == current else "") + lv, "callback_data": f"mr:{lv}"}
+             for lv in _tg_levels_for(provider, model)]]
+    rows[0].append({"text": localefmt.chu("Tự động", "Auto"), "callback_data": "mr:-"})
+    rows.append([{"text": "‹ Model", "callback_data": f"mp:{provider}"},
+                 {"text": "✕ Đóng", "callback_data": "mx"}])
+    return {"inline_keyboard": rows}
+
+
+def _model_hydrogen_kb(current_model=""):
+    row = [{"text": ("✓ " if current_model == f"gemini-4-hydrogen-{lv}" else "") + lv, "callback_data": f"mh:{lv}"}
+           for lv in ("low", "medium", "high")]
+    return {"inline_keyboard": [row, [{"text": "‹ Quay lại", "callback_data": "mp:back"},
+                                      {"text": "✕ Đóng", "callback_data": "mx"}]]}
+
+
 async def _model_provider_kb():
     m = cfgmod.read_settings().get("model", {})
     cur_prov, _ = _model_current()
     ready = [(pid, lb) for pid, lb in _tg_providers() if _tg_prov_ready(pid, m)]
     lists = await asyncio.gather(*(_tg_models_for(pid) for pid, _ in ready))
     rows, row = [], []
+    for key, lb, pid in _TG_SHORTCUTS + (_TG_HYDROGEN,):
+        if _tg_prov_ready(pid, m) and await _tg_shortcut_model(pid, key):
+            row.append({"text": lb, "callback_data": f"mk:{key}"})
+            if len(row) == 2:
+                rows.append(row); row = []
+    if row:
+        rows.append(row); row = []
     for (pid, lb), ids in zip(ready, lists):
         # Provider không liệt kê nổi model nào thì bấm vào cũng chỉ ra một trang trống. Hay gặp
         # nhất là CLI đã cài nhưng chưa đăng nhập (`agy models` phải có tài khoản mới trả danh
@@ -28817,11 +29013,29 @@ def _tg_model_hieu_luc(chat_key=""):
     return prov, cur, False
 
 
+def _model_picked_reply(pid, mdl, chat_key):
+    """Câu trả lời sau khi ghim model bằng nút: có bước chọn mức khi model có mức để chọn, không thì chỉ xác nhận."""
+    note = {"anthropic-cli": "Claude Code - đầy đủ MCP/skill",
+            "openai-oauth": "ChatGPT qua Codex CLI - có MCP",
+            "openrouter": "OpenRouter - chat + MCP đa-model",
+            "anthropic-api": "Claude API - chat + MCP đa-model",
+            "openai": "OpenAI API - chat + MCP đa-model"}.get(pid, pid)
+    if _tg_levels_for(pid, mdl):
+        cur = model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)
+        return {"text": f"✅ {note}\nModel: {mdl}\n" + localefmt.chu("Chọn mức suy luận:", "Pick the reasoning level:"),
+                "reply_markup": _model_level_kb(pid, mdl, cur), "alert": "Đã đổi model"}
+    return {"text": f"✅ {note}\nModel: {mdl}", "alert": "Đã đổi model"}
+
+
 def _model_header(chat_key=""):
     prov, cur, ghim = _tg_model_hieu_luc(chat_key)
+    # Alias Claude Code (opus/sonnet) hiện kèm tên lối tắt cho dễ nhận, vd "Opus 5.5 (opus)".
+    cur = next((f"{lb} ({cur})" for k, lb, pv in _TG_SHORTCUTS if pv == prov == "anthropic-cli" and cur == k), cur)
     return (localefmt.chu("⚙️ Cấu hình model\n", "⚙️ Model settings\n")
             + localefmt.chu(f"Hiện tại: {cur}\n", f"Current: {cur}\n")
             + f"Provider: {_tg_prov_label(prov)}\n"
+            + ((localefmt.chu("Mức suy luận: ", "Reasoning: ") + _lv + "\n")
+               if (_lv := model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)) else "")
             + (localefmt.chu("📌 Cuộc trò chuyện này đang GHIM riêng (web đổi không ảnh hưởng). /model theo để bỏ ghim.\n\n",
                              "📌 This chat has its own pin (web changes do not affect it). /model theo removes it.\n\n")
                if ghim else
@@ -30050,12 +30264,47 @@ async def _tg_callback(data, chat=None):
         if pid == "anthropic-cli":
             mdl = mdl.lower()   # alias opus/sonnet/haiku/fable
         _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
-        note = {"anthropic-cli": "Claude Code - đầy đủ MCP/skill",
-                "openai-oauth": "ChatGPT qua Codex CLI - có MCP",
-                "openrouter": "OpenRouter - chat + MCP đa-model",
-                "anthropic-api": "Claude API - chat + MCP đa-model",
-                "openai": "OpenAI API - chat + MCP đa-model"}.get(pid, pid)
-        return {"text": f"✅ {note}\nModel: {mdl}", "alert": "Đã đổi model"}
+        return _model_picked_reply(pid, mdl, chat_key)
+    # ---- lối tắt (mk:<key>), biến thể Hydrogen (mh:<mức>), mức suy luận (mr:<mức>|mr:-) ----
+    if data.startswith("mk:"):
+        key = data.split(":", 1)[1]
+        s = cfgmod.read_settings(); m = s["model"]
+        if key == _TG_HYDROGEN[0]:
+            if not _tg_prov_ready(_TG_HYDROGEN[2], m) or not await _tg_shortcut_model(_TG_HYDROGEN[2], key):
+                return {"alert": "Hydrogen chưa có - gõ /model lại"}
+            return {"text": "Hydrogen - chọn mức:", "reply_markup": _model_hydrogen_kb(_tg_model_hieu_luc(chat_key)[1])}
+        hit = next((x for x in _TG_SHORTCUTS if x[0] == key), None)
+        if not hit or not _tg_prov_ready(hit[2], m):
+            return {"alert": "Lối tắt không dùng được - gõ /model lại"}
+        pid = hit[2]
+        mdl = await _tg_shortcut_model(pid, key)
+        if not mdl:
+            return {"alert": f"{hit[1]} chưa có trong danh sách - gõ /model lại"}
+        if pid == "anthropic-cli":
+            mdl = mdl.lower()
+        _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
+        return _model_picked_reply(pid, mdl, chat_key)
+    if data.startswith("mh:"):
+        lv = data.split(":", 1)[1]
+        pid = _TG_HYDROGEN[2]
+        s = cfgmod.read_settings()
+        mdl = f"gemini-4-hydrogen-{lv}"
+        ids = _TG_MODEL_LISTS.get(pid)
+        if ids is None:
+            ids = await _tg_models_for(pid)
+        if lv not in ("low", "medium", "high") or not _tg_prov_ready(pid, s["model"]) or mdl not in ids:
+            return {"alert": "Biến thể này chưa có - gõ /model lại"}
+        _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
+        return _model_picked_reply(pid, mdl, chat_key)
+    if data.startswith("mr:"):
+        lv = data.split(":", 1)[1]
+        lv = "" if lv == "-" else lv
+        s = cfgmod.read_settings()
+        if not model_routing.set_telegram_reasoning(s["model"], chat_key, lv):
+            return {"alert": "Chưa ghim model hoặc mức không hợp lệ - gõ /model lại"}
+        cfgmod.write_settings(s)
+        return {"text": localefmt.chu(f"✅ Mức suy luận: {lv or 'Tự động'}", f"✅ Reasoning: {lv or 'Auto'}"),
+                "alert": "Đã đổi mức"}
     return None
 
 

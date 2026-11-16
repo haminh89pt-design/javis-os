@@ -72,7 +72,8 @@
   const curSid = () => { try { return (window.JavisSessions && window.JavisSessions.current()) || null; } catch (e) { return null; } };
   const curBrain = () => { try { return (window.JavisSessions && window.JavisSessions.brain()) || ""; } catch (e) { return ""; } };
   // Model ĐANG HIỆU LỰC cho khung chat trước mặt: ghim của phiên thắng mặc định chung.
-  const effective = () => sessionPin || state.main;
+  // An empty tab has no session yet: its pending pick counts, else picking a model there would show no change.
+  const effective = () => sessionPin || (curSid() ? null : pendingPin) || state.main;
   // What the composer SHOWS (owner, 05/11/2026: "khung chat bị chuyển thì phải chuyển luôn model ở khung đang chat"): the
   // fallback card really answering, else the chosen model. Chip, picker tick, effort lock, Fast bolt, plan ring and
   // `/model` all follow it. The choice itself (`effective`) is kept, so the chat goes back to it once its quota returns.
@@ -578,9 +579,9 @@
   // đang mở (phiên này giữ đúng model kể cả khi mặc định chung bị đổi ở chỗ khác). Dùng chung
   // cho cú bấm trong bảng chọn và lệnh `/model <tên>` của khung chat.
   async function chonModel(prov, model) {
-    // 0.285.0 (owner, 22/10/2026): in an assistant's chat (any partner, Javis Core) the choice pins THAT chat only. It
-    // used to also rewrite the main chat's model. An assistant chat with no pin follows the main chat's model.
-    if (!agentEff) await saveModel({ main: { provider: prov, model: model } });
+    // 16/11/2026 (owner): a model picked in ANY chat tab pins THAT tab only. It used to also rewrite the main model of
+    // the Models page whenever the chat was not an assistant's, so opening a tab in any brain and switching its model
+    // silently changed the system-wide main model. The main model now changes only from the Models page.
     const sid = curSid();
     if (sid) {
       sessionPin = { provider: prov, model: model };

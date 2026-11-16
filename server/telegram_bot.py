@@ -59,13 +59,13 @@ TG_API = "https://api.telegram.org/bot{token}/{method}"
 # Lệnh hiện trong menu Telegram (gõ "/" hoặc nút Menu). Tên chỉ a-z0-9_ (skill có dấu "-" gõ tay).
 BOT_COMMANDS = [
     {"command": "menu", "description": "Bảng điều khiển nút bấm (Lịch, Cộng sự, Tệp, Trạng thái)"},
+    {"command": "brain", "description": "Xem hoặc đổi brain của phiên này"},
+    {"command": "model", "description": "Xem hoặc đổi model"},
+    {"command": "reset", "description": "Bắt đầu hội thoại mới"},
     {"command": "tabs", "description": "Chọn hoặc bỏ ghim tab web đích"},
     {"command": "work", "description": "Tiến độ, kết quả và dừng việc ở tab"},
     {"command": "tasks", "description": "Việc nền đang chạy hoặc chờ duyệt"},
-    {"command": "model", "description": "Xem hoặc đổi model"},
-    {"command": "brain", "description": "Xem hoặc đổi brain của phiên này"},
     {"command": "stop", "description": "Dừng lượt đang trả lời"},
-    {"command": "reset", "description": "Bắt đầu hội thoại mới"},
     {"command": "restart", "description": "Khởi động lại máy chủ Javis (2 bước)"},
 ]
 

@@ -22,7 +22,7 @@ _TASKS = {}
 _JOBS = {}
 
 PROPS = {
-    "op": {"type": "string", "enum": ["find", "create", "send", "create_and_send", "result", "cancel", "get_model", "set_model", "clear_model"]},
+    "op": {"type": "string", "enum": ["find", "create", "send", "create_and_send", "result", "cancel", "get_model", "set_model", "clear_model", "set_effort", "clear_effort"]},
     "queue_if_busy": {"type": "boolean", "description": "Queue behind the current turn; never steer it. Default false."},
     "brain": {"type": "string", "description": "Exact brain folder, display name or path."},
     "query": {"type": "string", "description": "Chat title; accents ignored. Used by find/send."},
@@ -35,8 +35,15 @@ PROPS = {
     "request_id": {"type": "string", "description": "Reuse the same id to retry send without sending twice; also used by result."},
     "provider": {"type": "string", "description": "Exact provider ID for set_model."},
     "model": {"type": "string", "description": "Exact model ID for set_model."},
+    "effort": {"type": "string", "enum": ["off", "low", "medium", "high", "xhigh", "ultra"],
+               "description": "Required for set_effort. Persists only in the specified ordinary web tab."},
 }
 DESCRIPTION = (
+    "Set reasoning for an ordinary web tab: op=set_effort brain=... id=... effort=high. "
+    "op=clear_effort restores the provider default; get_model reads pinned_reasoning and route.reasoning. "
+    "Create a new tab with op=create, set its model, then set_effort before sending the first message. "
+    "An effort override applies only on the pinned provider; fallback providers use their own defaults. "
+    "clear_model clears both model and effort overrides. Engine-supported effort mapping still applies. "
     "Chuyển tin giữa các tab chat Javis. Tìm brain và tab: op=find brain=Sunny query=Học phí. "
     "Gửi cho AI xử lý: op=send brain=Sunny id=<mã tab> message=... (hoặc create_if_missing=true / "
     "op=create_and_send để tự mở tab mới trong brain đích); return_result=true để "
@@ -58,9 +65,9 @@ DESCRIPTION += (
 )
 
 
-def gan(brains_dir, brain_keys, notify, model_get=None, model_set=None, is_core=None, cancel_job=None):
+def gan(brains_dir, brain_keys, notify, model_get=None, model_set=None, is_core=None, cancel_job=None, effort_set=None):
     _HOST.update(brains_dir=brains_dir, brain_keys=brain_keys, notify=notify,
-                 model_get=model_get, model_set=model_set, is_core=is_core, cancel_job=cancel_job)
+                 model_get=model_get, model_set=model_set, is_core=is_core, cancel_job=cancel_job, effort_set=effort_set)
 
 
 def owned(rid, vault, origin):
@@ -346,7 +353,7 @@ async def call(args, vault, mode, for_bot=False):
             row = chat_bridge._store().get_session(sid) or {}
             return json.dumps({"ok": bool(row), "id": sid, "title": row.get("title") or "", "brain": brain,
                                "created_tab": True}, ensure_ascii=False)
-        if op in ("get_model", "set_model", "clear_model"):
+        if op in ("get_model", "set_model", "clear_model", "set_effort", "clear_effort"):
             result, want = None, None
             sid = str(a.get("id") or "").strip()
             row = chat_bridge._store().get_session(sid) if sid else None
@@ -358,7 +365,21 @@ async def call(args, vault, mode, for_bot=False):
                 raise ValueError("Core chat model is shared; this tool only handles individual chats")
             if (row.get("channel") or "web") != "web":
                 raise ValueError("only ordinary web chats can be changed")
-            if op != "get_model":
+            if op in ("set_effort", "clear_effort"):
+                if not _HOST.get("effort_set"):
+                    raise ValueError("effort controls are not ready")
+                if chat_bridge._dang_chay(sid):
+                    raise ValueError("target chat is busy")
+                level = a.get("effort") if op == "set_effort" else ""
+                from engine import REASONING_LEVELS
+                if op == "set_effort" and level not in REASONING_LEVELS:
+                    raise ValueError("valid effort is required")
+                result = await _HOST["effort_set"](sid, level)
+                if not isinstance(result, dict):
+                    raise ValueError("effort change returned an invalid receipt")
+                if not result.get("ok"):
+                    return json.dumps({**result, "id": sid}, ensure_ascii=False)
+            elif op != "get_model":
                 provider = str(a.get("provider") or "").strip() if op == "set_model" else ""
                 model = str(a.get("model") or "").strip() if op == "set_model" else ""
                 if op == "set_model" and (not provider or not model):
@@ -379,6 +400,9 @@ async def call(args, vault, mode, for_bot=False):
                 if result is not None:
                     return json.dumps({**result, "id": sid, "route_available": False}, ensure_ascii=False)
                 raise ValueError("cannot read model state")
+            if op in ("set_effort", "clear_effort") and meta.get("pinned_reasoning") != (level or None):
+                return json.dumps({**result, "ok": False, "verified": False, "id": sid,
+                                   "error": "effort changed after save; inspect before retrying"}, ensure_ascii=False)
             pinned = (meta.get("pinned_provider") or None, meta.get("pinned_model") or None)
             if want is not None and pinned != want:
                 return json.dumps({**result, "ok": False, "verified": False, "id": sid,
@@ -386,6 +410,7 @@ async def call(args, vault, mode, for_bot=False):
             route = meta.get("route") if isinstance(meta.get("route"), dict) else {}
             out = {**(result or {}), "ok": True, "id": sid, "title": row.get("title") or "",
                    "scope": "session", "pinned_provider": pinned[0], "pinned_model": pinned[1],
+                   "pinned_reasoning": meta.get("pinned_reasoning"),
                    "pin_ok": meta.get("pin_ok"), "route": meta.get("route"),
                    "note": "route predicts the next turn, not proof of execution"}
             if pinned[0] and (meta.get("pin_ok") is False or route.get("fallback")
