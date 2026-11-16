@@ -17,6 +17,7 @@ import chat_transfer as CT
 import luot_dang_chay as LD
 import mcp_hub
 import engine
+import turn_context as TC
 from chat_runtime import ChatRuntime
 
 base = Path(os.environ["BRAINS_DIR"])
@@ -115,8 +116,51 @@ async def run():
     assert "source_chat" in await call(op="send", brain="Sunny", id=sid, message="test")
     assert "source_chat" in await call(op="send", brain="Sunny", id=sid, message="test", source_chat="not-active")
     assert LD.doan_luot(str(source), chat_id="8812725867")["chat_id"] == "8812725867"
+    # Prefixed Telegram source_chat resolves to canonical raw chat_id even alongside another concurrent turn.
+    assert CT._origin(str(source), "telegram:8812725867") == "8812725867"
+    assert CT._origin(str(source), "TG: 8812725867") == "8812725867"
+    # Bound turn_context identifies the origin without requiring source_chat and blocks mismatches.
+    tok = TC.bind(TC.make("telegram", chat_id="8812725867", la_chu=True))
+    try:
+        assert CT._origin(str(source), "") == "8812725867"
+        assert CT._origin(str(source), "telegram:8812725867") == "8812725867"
+        assert "does not match" in await call(op="send", brain="Sunny", id=sid, message="test", source_chat="999")
+    finally:
+        TC.reset(tok)
+    tok = TC.bind(TC.make("kanban", chat_id="job-1", la_chu=False))
+    try:
+        assert "owner-only" in await call(op="send", brain="Sunny", id=sid, message="test", source_chat="8812725867")
+    finally:
+        TC.reset(tok)
+    tok = TC.bind(TC.make("cli", chat_id="cli:local", la_chu=True))
+    try:
+        assert "source_chat" in await call(op="send", brain="Sunny", id=sid, message="test")
+    finally:
+        TC.reset(tok)
     LD.ket_thuc(other_turn)
     LD.ket_thuc(turn)
+    tok = TC.bind(TC.make("dashboard", chat_id=sid, session_id=sid, la_chu=True))
+    try:
+        assert "source chat" in await CT.call({"op": "send", "brain": "Sunny", "id": sid, "message": "test"}, str(target), "full")
+        forwarded = LD.bat_dau("web:" + sid, str(target), user_text=CB.khoi(CT.SOURCE) + "send again")
+        try:
+            assert "cannot transfer" in await CT.call({"op": "send", "brain": "Telegram", "id": wrong, "message": "test"}, str(target), "full")
+        finally:
+            LD.ket_thuc(forwarded)
+    finally:
+        TC.reset(tok)
+    zalo_turn = LD.bat_dau("zalo:6ede9afa", str(source), user_text="gui tin")
+    try:
+        assert CT._origin(str(source), "zalo:6ede9afa") == "zalo:6ede9afa"
+    finally:
+        LD.ket_thuc(zalo_turn)
+    tok = TC.bind(TC.make("zalo", chat_id="zalo:6ede9afa", la_chu=True))
+    try:
+        assert CT._origin(str(source), "") == "zalo:6ede9afa"
+    finally:
+        TC.reset(tok)
+    assert {"telegram", "zalo", "slack", "whatsapp", "discord", "lark"} <= main._TRANSFER_ORIGIN_CHANNELS
+    assert "cli" not in main._TRANSFER_ORIGIN_CHANNELS
     self_turn = LD.bat_dau("web:" + sid, str(target), user_text="send")
     assert "source chat" in await CT.call({"op": "send", "brain": "Sunny", "id": sid, "message": "test"}, str(target), "full")
     LD.ket_thuc(self_turn)
@@ -163,6 +207,18 @@ async def run():
         replay = await call(**args)
         assert replay["replayed"] and replay["status"] == "uncertain" and send.call_count == 1
     LD.ket_thuc(turn)
+    # Full end-to-end send using source_chat="telegram:8812725867" still routes reply to raw "8812725867".
+    turn2 = LD.bat_dau("8812725867", str(source), user_text="Gui Xin chao")
+    try:
+        with patch.object(engine.httpx, "AsyncClient", Client):
+            ack2 = await call(op="send", brain="Sunny", id=sid, message="Xin chao",
+                              return_result=True, source_chat="telegram:8812725867",
+                              request_id="receipt-tg-prefixed")
+            assert ack2["accepted"] and ack2["source_chat"] == "8812725867" and ack2["reply_to"] == "8812725867", ack2
+            await asyncio.gather(*list(CT._TASKS.values()))
+        assert reports[-1][0] == "8812725867" and "123" in reports[-1][1], reports
+    finally:
+        LD.ket_thuc(turn2)
     print("PASS: cross-brain real chat dispatch, single delivery, result routing, permissions, ambiguity, loop guard, restart")
 
 

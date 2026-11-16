@@ -116,14 +116,12 @@ def fingerprint(binding_id: str, key: str, sha256: str, source: str) -> str:
                                      ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-# Khả năng thật của từng engine (mục 6.1). `turn_key`: mang được khoá lượt tới hub; `submit_tool`: nộp qua
-# `javis_submit_deliverable`; `observed_write`: biên nhận Write có id (chỉ Claude Code). Việc nền giữ nguyên danh sách
-# của A1 tới A3 (D5). Grok và Antigravity không truyền khoá lượt nên không nhận bàn giao chat (D4).
+# Antigravity carries X-Javis-Turn via the stdio hub bridge, while keeping submit_tool disabled until chat handoff is wired.
 ENGINE_CAPS = {
     "anthropic-cli": {"turn_key": True, "submit_tool": True, "observed_write": True},
     "openai-oauth": {"turn_key": True, "submit_tool": True, "observed_write": False},
     "grok-cli": {"turn_key": False, "submit_tool": False, "observed_write": False},
-    "antigravity-cli": {"turn_key": False, "submit_tool": False, "observed_write": False},
+    "antigravity-cli": {"turn_key": True, "submit_tool": False, "observed_write": False},
 }
 API_PROVIDERS = ("openrouter", "anthropic-api", "openai", "gemini", "groq", "deepseek", "ollama", "ollama-local",
                  "openai-compat", "anthropic-compat")

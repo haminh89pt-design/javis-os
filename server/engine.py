@@ -1123,7 +1123,7 @@ def _gemini_is_reasoning(model):
     """Gemini: model 'thinking' (2.5 trở lên) nhận reasoning_effort qua endpoint OpenAI-compat.
     Model cũ (1.5 / 2.0-flash không thinking) → KHÔNG gửi để tránh 400."""
     m = (model or "").lower()
-    return "2.5" in m or "gemini-3" in m or "thinking" in m
+    return "2.5" in m or "gemini-3" in m or "gemini-4" in m or "thinking" in m
 
 
 # ── Ollama (Local): its OWN thinking level, not the shared Effort button (0.95.1) ─────────────────
@@ -1902,10 +1902,165 @@ def _clip_tool_result(result, max_chars: int = 0, head_ratio: float = 0.6, ten: 
             + text[-tail_n:])
 
 
-def _mcp_to_openai_tools(mcp_tools):
+_GEMINI_DROP_SCHEMA_KEYS = frozenset({
+    "$schema", "$id", "additionalProperties", "default", "examples", "title",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems",
+    "minProperties", "maxProperties", "propertyNames", "patternProperties",
+    "unevaluatedProperties", "nullable", "const",
+})
+_OPENAI_DROP_SCHEMA_KEYS = frozenset({"$schema", "$id", "examples"})
+
+
+def _infer_schema_type(val) -> str:
+    """Return a JSON Schema primitive type name matching Python value `val`."""
+    if isinstance(val, bool):
+        return "boolean"
+    if isinstance(val, int):
+        return "integer"
+    if isinstance(val, float):
+        return "number"
+    if isinstance(val, dict):
+        return "object"
+    if isinstance(val, list):
+        return "array"
+    return "string"
+
+
+def _flatten_schema_unions(node: dict, target: str) -> dict:
+    """Collapse anyOf/oneOf/allOf unions into a single concrete schema node when required."""
+    out = dict(node)
+    if isinstance(out.get("allOf"), list) and out["allOf"]:
+        merged_props, merged_req = dict(out.get("properties") or {}), list(out.get("required") or [])
+        for part in out["allOf"]:
+            if not isinstance(part, dict):
+                continue
+            if isinstance(part.get("properties"), dict):
+                merged_props.update(part["properties"])
+            for r in part.get("required") or []:
+                if isinstance(r, str) and r not in merged_req:
+                    merged_req.append(r)
+            for k in ("type", "description", "enum"):
+                if k not in out and k in part:
+                    out[k] = part[k]
+        out.pop("allOf", None)
+        if merged_props:
+            out["type"] = "object"
+            out["properties"] = merged_props
+            if merged_req:
+                out["required"] = merged_req
+    for uk in ("anyOf", "oneOf"):
+        alts = out.get(uk)
+        if not isinstance(alts, list) or not alts:
+            continue
+        has_null = any(isinstance(a, dict) and a.get("type") == "null" for a in alts)
+        if target != "gemini" and uk == "anyOf" and not has_null:
+            continue
+        non_null = [a for a in alts if isinstance(a, dict) and a.get("type") != "null"]
+        out.pop(uk, None)
+        if len(non_null) == 1:
+            chosen = dict(non_null[0])
+        elif non_null and all("const" in a or "enum" in a for a in non_null):
+            enums = []
+            for a in non_null:
+                if "const" in a and a["const"] not in enums:
+                    enums.append(a["const"])
+                for ev in a.get("enum") or []:
+                    if ev not in enums:
+                        enums.append(ev)
+            chosen = {"type": _infer_schema_type(enums[0]) if enums else "string"}
+            if enums:
+                chosen["enum"] = enums
+        elif non_null:
+            chosen = dict(non_null[0])
+        else:
+            chosen = {"type": "string"}
+        if "description" in out and "description" not in chosen:
+            chosen["description"] = out["description"]
+        for k, v in chosen.items():
+            out[k] = v
+    return out
+
+
+def _sanitize_schema_node(node, target: str) -> dict:
+    """Recursively normalize a JSON Schema node so strict providers (OpenAI/Gemini) accept it."""
+    if not isinstance(node, dict):
+        return {"type": "string"}
+    cur = _flatten_schema_unions(node, target)
+    if "const" in cur:
+        cval = cur.pop("const")
+        cur.setdefault("type", _infer_schema_type(cval))
+        cur.setdefault("enum", [cval])
+    raw_type = cur.get("type")
+    if isinstance(raw_type, list):
+        non_null_types = [str(t) for t in raw_type if t and t != "null"]
+        cur["type"] = non_null_types[0] if non_null_types else "string"
+    if not cur.get("type"):
+        if isinstance(cur.get("properties"), dict):
+            cur["type"] = "object"
+        elif "items" in cur:
+            cur["type"] = "array"
+        elif isinstance(cur.get("enum"), list) and cur["enum"]:
+            cur["type"] = _infer_schema_type(cur["enum"][0])
+        else:
+            cur["type"] = "string"
+    drop_keys = _GEMINI_DROP_SCHEMA_KEYS if target == "gemini" else _OPENAI_DROP_SCHEMA_KEYS
+    out = {}
+    for k, v in cur.items():
+        if k in drop_keys:
+            continue
+        if target == "gemini" and k == "format" and v not in ("enum", "date-time"):
+            continue
+        if k == "properties" or k == "items" or k == "required":
+            continue
+        out[k] = v
+    stype = out.get("type")
+    if stype == "object":
+        raw_props = cur.get("properties")
+        clean_props = {}
+        if isinstance(raw_props, dict):
+            for pk, pv in raw_props.items():
+                if isinstance(pk, str):
+                    clean_props[pk] = _sanitize_schema_node(pv, target)
+        out["properties"] = clean_props
+        if target != "gemini" and not clean_props and out.get("additionalProperties") is False:
+            out.pop("additionalProperties", None)
+        if isinstance(cur.get("required"), list):
+            req = []
+            for r in cur["required"]:
+                if isinstance(r, str) and r in clean_props and r not in req:
+                    req.append(r)
+            if req or target != "gemini":
+                out["required"] = req
+    elif stype == "array":
+        raw_items = cur.get("items")
+        if isinstance(raw_items, list):
+            raw_items = raw_items[0] if raw_items else {"type": "string"}
+        out["items"] = _sanitize_schema_node(raw_items, target) if isinstance(raw_items, dict) else {"type": "string"}
+    elif stype == "string" and isinstance(out.get("enum"), list):
+        out["enum"] = [str(x) for x in out["enum"]]
+    return out
+
+
+def _sanitize_tool_schema(schema, target: str = "openai") -> dict:
+    """Return a clean object-rooted parameter JSON Schema for `target` ('openai'|'gemini'|'anthropic')."""
+    if not isinstance(schema, dict) or not schema:
+        return {"type": "object", "properties": {}}
+    seed = dict(schema)
+    seed.setdefault("type", "object")
+    if seed["type"] == "object" and "properties" not in seed:
+        seed["properties"] = {}
+    cleaned = _sanitize_schema_node(seed, target)
+    if cleaned.get("type") != "object":
+        return {"type": "object", "properties": {}}
+    cleaned.setdefault("properties", {})
+    return cleaned
+
+
+def _mcp_to_openai_tools(mcp_tools, target: str = "openai"):
     return [{"type": "function", "function": {
         "name": t["fn"], "description": (t.get("description") or t["fn"])[:1024],
-        "parameters": t.get("schema") or {"type": "object", "properties": {}},
+        "parameters": _sanitize_tool_schema(t.get("schema"), target=target),
     }} for t in mcp_tools]
 
 
@@ -2329,7 +2484,7 @@ def _gon_ket_qua_cu(hoi_thoai, ngan_sach: int | None = None) -> int:
 
 
 async def _cc_tool_loop(url, headers, model, messages, mcp_tools, mcp_route, reasoning_extra, label,
-                        cache_system=False, thinking_fallback=None):
+                        cache_system=False, thinking_fallback=None, tool_target="openai"):
     """Vòng Chat Completions + tool (OpenAI/OpenRouter). Non-stream từng vòng; yield tool_call + text cuối.
     cache_system=True (OpenRouter + model Claude): đánh cache_control lên system - OpenAI/Gemini
     tự cache nên không cần.
@@ -2343,7 +2498,7 @@ async def _cc_tool_loop(url, headers, model, messages, mcp_tools, mcp_route, rea
       - a 400 about thinking itself (Javis history never stored `reasoning_content` for older
         turns) drops to thinking off for the rest of the turn instead of failing it."""
     import mcp_client
-    tools = _mcp_to_openai_tools(mcp_tools)
+    tools = _mcp_to_openai_tools(mcp_tools, target=tool_target)
     msgs = _or_mark_system(messages) if cache_system else list(messages)
     usage_in = usage_out = 0
     thinking_on = thinking_fallback is not None
@@ -2853,7 +3008,7 @@ async def gemini_chat_with_mcp(api_key, model, messages, reasoning, mcp_tools, m
         extra["reasoning_effort"] = api_effort(reasoning)
     extra.update(fast_mode.compat_params("gemini", fast_mode.current()))   # Fast mode (0.164.0)
     yield {"type": "meta", "model": model}
-    async for ev in _cc_tool_loop(GEMINI_URL, headers, model or "gemini-2.5-flash", messages, mcp_tools, mcp_route, extra, "Gemini"):
+    async for ev in _cc_tool_loop(GEMINI_URL, headers, model or "gemini-2.5-flash", messages, mcp_tools, mcp_route, extra, "Gemini", tool_target="gemini"):
         yield ev
 
 
@@ -2896,7 +3051,7 @@ async def _responses_with_mcp_account(access_token, account_id, model, messages,
         yield {"type": "error", "content": _c("Chưa đăng nhập ChatGPT (OAuth).", "Not signed in to ChatGPT (OAuth).")}
         return
     tools = [{"type": "function", "name": t["fn"], "description": (t.get("description") or t["fn"])[:1024],
-              "parameters": t.get("schema") or {"type": "object", "properties": {}}} for t in mcp_tools]
+              "parameters": _sanitize_tool_schema(t.get("schema"), target="openai")} for t in mcp_tools]
     instructions, items = _codex_input(messages)
     headers = {
         "Authorization": f"Bearer {access_token}", "chatgpt-account-id": account_id or "",
@@ -3087,7 +3242,7 @@ async def anthropic_chat_with_mcp(api_key, model, messages, reasoning, mcp_tools
     label = "Anthropic Compatible" if compat else "Anthropic"
     lprov = "anthropic-compat" if compat else "anthropic"
     tools = [{"name": t["fn"], "description": (t.get("description") or t["fn"])[:1024],
-              "input_schema": t.get("schema") or {"type": "object", "properties": {}}} for t in mcp_tools]
+              "input_schema": _sanitize_tool_schema(t.get("schema"), target="anthropic")} for t in mcp_tools]
     if tools:
         tools[-1]["cache_control"] = {"type": "ephemeral"}   # tools = prefix ổn định, cache 1 lần đủ
     yield {"type": "meta", "model": model}

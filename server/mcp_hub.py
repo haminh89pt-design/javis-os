@@ -2569,7 +2569,7 @@ def claude_config_path(mode="full", vault_root=None, bot=False):
     return str(p)
 
 
-def antigravity_config_path(mode="full", vault_root=None):
+def antigravity_config_path(mode="full", vault_root=None, bot=False):
     """File mcp_config RIÊNG cho một lượt `agy`, tách theo brain (hậu tố băm như Claude).
 
     Chỉ có tác dụng nếu bản `agy` trên máy khai một cờ nhận file cấu hình - `AntigravityCLI.
@@ -2590,9 +2590,13 @@ def antigravity_config_path(mode="full", vault_root=None):
             vault = str(vault_root)
         headers["X-Javis-Vault"] = vault
         hau_to = "_" + hashlib.sha1(vault.encode("utf-8")).hexdigest()[:10]
+    if bot:
+        headers["X-Javis-Bot"] = "1"
+        hau_to += "_bot"
+    stdio = (os.environ.get("JAVIS_AGY_MCP_STDIO", "1").strip().lower() not in ("0", "false", "no"))
     try:
         import antigravity_cli
-        entry = antigravity_cli.hub_entry(hub_url(), headers)
+        entry = antigravity_cli.hub_entry(hub_url(), headers, stdio=stdio)
     except Exception:
         entry = {"serverUrl": hub_url(), "url": hub_url(), "headers": headers, "disabled": False}
     p = STATE_DIR / f".mcp_agy_{mode}{hau_to}.json"

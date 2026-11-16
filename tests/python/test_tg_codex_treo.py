@@ -89,6 +89,95 @@ cli = CodexGia([0.5])
 r = chay(cli)
 check("có tiếng trước trần -> không bị cắt", isinstance(r, dict) and cli.goi == 1, (r, cli.goi))
 
+
+# ---- Stage A7: preserve partial streamed draft + Continue button, never auto-retry after tools ----
+class CodexPartialStall(CodexCLI):
+    """Stream partial draft (or run a tool first) then hang on idle."""
+
+    def __init__(self, with_tool=False):
+        super().__init__(cwd=str(ROOT))
+        self.with_tool = with_tool
+        self.goi = 0
+
+    def is_available(self):
+        return True
+
+    async def query(self, prompt):
+        self.goi += 1
+        yield {"type": "session", "session_id": "t-partial", "warm": False}
+        if self.with_tool:
+            yield {"type": "tool_call", "name": "Read", "item": {"type": "command_execution"}}
+        yield {"type": "text", "content": "Partial answer step 1"}
+        await asyncio.sleep(3600)
+
+
+os.environ["JAVIS_TG_IDLE_TIMEOUT_S"] = "0.2"
+try:
+    partial_cli = CodexPartialStall(with_tool=False)
+    pr = chay(partial_cli)
+    pr_txt = pr.get("text") if isinstance(pr, dict) else ""
+    pr_kb = pr.get("reply_markup") if isinstance(pr, dict) else None
+    check("idle stall preserves partial draft in dict", isinstance(pr, dict) and "Partial answer step 1" in pr_txt, pr)
+    check("idle stall draft includes Continue callback button",
+          isinstance(pr_kb, dict)
+          and any(btn.get("callback_data") == main.TG_CONTINUE_CB
+                  for row in pr_kb.get("inline_keyboard", []) for btn in row),
+          pr_kb)
+    check("idle stall draft has no em dash", "—" not in pr_txt, pr_txt)
+
+    tool_cli = CodexPartialStall(with_tool=True)
+    tr = chay(tool_cli)
+    check("never auto-retry after a tool ran", tool_cli.goi == 1 and isinstance(tr, dict), (tool_cli.goi, tr))
+finally:
+    os.environ.pop("JAVIS_TG_IDLE_TIMEOUT_S", None)
+
+
+# Verify clicking CONTINUE_CB clears button markup and dispatches a follow-up turn.
+import json
+import httpx
+from telegram_bot import CONTINUE_CB, TelegramBot
+
+dispatched = []
+
+
+async def _cont_answer(text, meta, progress):
+    dispatched.append((text, dict(meta or {})))
+    return {"text": "Finished remainder"}
+
+
+class _MockContinueClient:
+    def __init__(self):
+        self.calls = []
+
+    async def post(self, url, json=None, data=None, files=None):
+        method = url.rsplit("/", 1)[-1]
+        self.calls.append((method, json or {}))
+        return type("_R", (), {"status_code": 200, "json": lambda s: {"ok": True, "result": {"message_id": 77}}})()
+
+
+async def _test_continue_button():
+    bot = TelegramBot("tok", ["9"], _cont_answer)
+    bot._continue_meta["9"] = {"chat_id": "9", "chat_type": "private", "user_id": "99"}
+    c = _MockContinueClient()
+    await bot._handle_callback(c, {
+        "id": "cq-cont",
+        "data": CONTINUE_CB,
+        "message": {"message_id": 55, "chat": {"id": 9, "type": "private"}},
+    })
+    if "9" in bot._current:
+        await bot._current["9"]
+    return c.calls
+
+
+cb_calls = asyncio.run(_test_continue_button())
+check("Continue button answers callback and clears inline keyboard",
+      any(m == "answerCallbackQuery" for m, _ in cb_calls)
+      and any(m == "editMessageReplyMarkup" and p.get("reply_markup") == {"inline_keyboard": []} for m, p in cb_calls),
+      cb_calls)
+check("Continue button runs follow-up turn with preserved meta",
+      len(dispatched) == 1 and dispatched[0][1].get("user_id") == "99",
+      dispatched)
+
 print()
 if _fails:
     print(f"ĐỎ {len(_fails)} mục: " + ", ".join(_fails))

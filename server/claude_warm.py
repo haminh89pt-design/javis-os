@@ -105,7 +105,7 @@ def eligible(cli) -> bool:
         return False
     if cli.allowed_tools or getattr(cli, "team_gate", None) or cli.max_wall_s:
         return False
-    return str(cli.tag or "").startswith("chat:")
+    return str(cli.tag or "").startswith(("chat:", "telegram:"))
 
 
 def _stat(p) -> str:
@@ -369,7 +369,10 @@ async def query(cli, prompt, key: str) -> AsyncIterator[dict]:
     afterwards when the pool has room. Same events as `ClaudeSDK.query`."""
     import tien_trinh_nen
     mark_background(cli, tien_trinh_nen.mark_for(getattr(cli, "tag", "")) or key)
-    if not key or not eligible(cli) or not cli.is_available():
+    avail_fn = getattr(cli, "is_available", None)
+    if not key or not eligible(cli) or not (callable(avail_fn) and avail_fn()):
+        if key and eligible(cli) and not (callable(avail_fn) and avail_fn()):
+            print(f"[claude warm] {str(key)[:12]}: cold_fallback (unavailable)", file=sys.stderr)
         async for ev in cold_query(cli, prompt):
             yield ev
         return

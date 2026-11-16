@@ -53,7 +53,8 @@ _CHAT_APPS = {
 
 
 def build_channel_block(source: str, meta: dict = None, telegram_running: bool = False,
-                        port: int = 7777, brain_root: str = None, session_in_turn: bool = False) -> str:
+                        port: int = 7777, brain_root: str = None, session_in_turn: bool = False,
+                        global_summary: str = "") -> str:
     """Block 'KÊNH HỘI THOẠI HIỆN TẠI' để nối vào cuối system prompt.
 
     source: "telegram" | "dashboard". meta: dict do telegram_bot trích từ update
@@ -155,14 +156,39 @@ def build_channel_block(source: str, meta: dict = None, telegram_running: bool =
         else:
             conv = f"DM với {who}"
         chat_id = meta.get("chat_id") or "?"
+        fwd_src = str(meta.get("forwarded_from") or "").strip()
+        rep_txt = str(meta.get("reply_to_text") or "").strip()
         lines += [
             f"- Nguồn tin nhắn này: Telegram ({conv}, chat_id {chat_id}).",
             f"- Nền tảng đang kết nối: {', '.join(platforms)}.",
+        ]
+        if fwd_src:
+            lines.append(f"- Tin nhắn được chuyển tiếp từ: {fwd_src[:120]}.")
+        if rep_txt:
+            lines.append(f"- Người dùng đang trả lời trực tiếp tin trước: \"{rep_txt[:300]}\".")
+        lines += [
             "- Đang chat qua Telegram: trả lời NGẮN gọn kiểu tin nhắn. Telegram hiển thị được "
             "đậm/nghiêng/`code`, KHÔNG hiển thị bảng markdown - đừng dùng bảng.",
             "- Vẫn trình bày cho dễ đọc trong khuôn khổ đó: liệt kê từ 3 ý trở lên thì gạch đầu "
             "dòng `- `, in đậm con số và kết luận, đoạn dài thì tách dòng. Tiêu đề `###` gateway "
             "tự hạ thành một dòng in đậm nên dùng được, nhưng tin nhắn ngắn thì khỏi cần.",
+            "- Giọng nhắn tin: xưng hô theo đúng quy ước trong bộ nhớ (MEMORY.md) của brain này.",
+            "- Đi thẳng vào ý chính: không mở đầu rào đón dài dòng, không kết bằng \"Tóm lại\" hay nhắc lại câu hỏi.",
+            "- Câu hỏi một dòng không cần giải thích nhiều thì đáp gọn trong 1 đến 3 dòng.",
+            "- Bản đồ điều khiển qua công cụ hub: Việc dùng `javis_task`/`javis_mytask`/`javis_job`, "
+            "Lịch & Loop dùng `javis_schedule`/`javis_tune`, Workflow dùng `javis_workflow`, "
+            "Nhóm & Dự án dùng `javis_team`/`javis_project`.",
+            "- Plugin & MCP dùng `javis_plugin`/`javis_add_mcp`/`javis_connections`; Bộ nhớ & "
+            "Thông báo dùng `javis_memory`/`javis_notify`; App máy dùng `javis_app_list`/`javis_app_open`/`javis_app_close`.",
+            "- Nếu chưa thấy tên công cụ phù hợp trong danh sách ban đầu, hãy gọi `javis_search_tools` "
+            "(rồi `javis_run_tool`) để tìm trong kho công cụ, đừng vội trả lời là không làm được.",
+            "- Mọi thao tác hệ thống trên Telegram có thể dùng trực tiếp qua công cụ hoặc các lệnh "
+            "`/tasks`, `/reminders`, `/loops`, `/workflows`, `/connections`, `/plugins`, `/projects`, "
+            "`/files`, `/inbox`, `/logs`, `/settings`, `/restart`.",
+            "- Người dùng đang nhắn trên Telegram (không có màn hình trình duyệt trước mặt): đừng bảo "
+            "\"mở trang Cài đặt trên tab trình duyệt\" khi bạn có thể tự làm bằng công cụ hoặc chỉ đúng lệnh Telegram.",
+            "- Khi đưa ra các lựa chọn nhanh hoặc nút hành động tương tác, Telegram tự vẽ thành nút bấm "
+            "thật ngay dưới tin nhắn để chủ bấm chọn trực tiếp.",
             "",
             "## Gửi file cho user qua Telegram (2 cách)",
             "1. TỰ ĐỘNG (nên dùng - luôn về ĐÚNG người đang hỏi): file bạn tạo bằng tool Write trong "
@@ -231,6 +257,12 @@ def build_channel_block(source: str, meta: dict = None, telegram_running: bool =
             "- Bỏ trống owner_chat/chat_id → báo vào khung Javis Core của brain đó (và Telegram của chính chủ nếu đã liên kết), không về người đang chat.",
             "- Muốn 1 loop ngừng báo mỗi vòng (loop quá ồn): đặt `notify: false` trong frontmatter loop đó.",
         ]
+        if global_summary:
+            lines += [
+                "",
+                "## Bản đồ trạng thái Javis toàn cục (trên máy này)",
+                *[ln for ln in str(global_summary).splitlines() if ln.strip()][:6],
+            ]
     elif source == "zalo":
         # Kênh Zalo Bot. Cố ý KHÔNG gộp vào nhánh Telegram: hai chỗ khác nhau ở đúng những
         # thứ mà một câu hướng dẫn sai sẽ dạy Javis hứa hão - gửi tài liệu, trần độ dài, và
@@ -738,3 +770,56 @@ def strip_control_blocks(text: str) -> str:
 
     out = _CTRL_RE.sub(_sub, text or "")
     return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def extract_telegram_controls(text: str) -> tuple[str, list[dict]]:
+    """Extract Telegram inline button options from JAVIS_ASK and button JAVIS_CARD blocks."""
+    buttons: list[dict] = []
+
+    def _sub(m):
+        kind = m.group(1)
+        payload = m.group(2)
+        if kind == "ASK":
+            try:
+                o = json.loads(payload)
+            except Exception:
+                return ""
+            if not isinstance(o, dict):
+                return ""
+            q = str(o.get("question") or "").strip()
+            opts = [
+                x for x in (o.get("options") or [])
+                if isinstance(x, dict) and str(x.get("label") or "").strip()
+            ][:_MAX_ASK_OPTS]
+            if not q or not opts:
+                return ""
+            for x in opts:
+                lbl = str(x.get("label") or "").strip()
+                val = str(x.get("value") or lbl).strip()
+                buttons.append({"label": lbl, "value": val or lbl})
+            return "\n\n" + q
+        if kind == "CARD":
+            import chat_cards
+            try:
+                o = json.loads(payload)
+            except Exception:
+                return ""
+            if isinstance(o, dict) and o.get("type") == "buttons":
+                title = str(o.get("title") or "").strip()
+                btns = [
+                    b for b in (o.get("buttons") or [])
+                    if isinstance(b, dict) and str(b.get("label") or "").strip()
+                ][:chat_cards.MAX_BUTTONS]
+                if not btns:
+                    return ""
+                for b in btns:
+                    lbl = str(b.get("label") or "").strip()
+                    val = str(b.get("value") or b.get("prompt") or lbl).strip()
+                    buttons.append({"label": lbl, "value": val or lbl})
+                return f"\n\n**{title}**" if title else ""
+            t = chat_cards.card_to_text(payload)
+            return ("\n\n" + t) if t else ""
+        return ""
+
+    out = _CTRL_RE.sub(_sub, text or "")
+    return re.sub(r"\n{3,}", "\n\n", out).strip(), buttons

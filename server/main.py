@@ -173,7 +173,7 @@ import model_router           # Phase 12: chọn model theo từng bước, lọ
 import workflow_graph          # Phase 10: workflow -> capability graph (thuần dữ liệu)
 import workflow_runtime        # Phase 10: chạy graph có checkpoint/resume
 import write_path_runtime    # Phase 9: write có xác nhận, idempotency và reconcile
-from telegram_bot import TelegramBot, parse_chat_ids as tg_parse_ids
+from telegram_bot import CONTINUE_CB as TG_CONTINUE_CB, TelegramBot, parse_chat_ids as tg_parse_ids
 import zalo_bot   # kênh Zalo Bot của chủ (API chính thức) - cùng khế ước với TelegramBot
 import owner_channels   # owner's control channels on Slack and WhatsApp (0.71.0)
 import whatsapp_bot     # WhatsApp transport + webhook router (0.71.0)
@@ -3884,6 +3884,14 @@ def _note_api_limit(mcfg, prov: str, key: str, raw: str = "", seconds: float = 0
 # 0.354.0 (spec 6.4): a chat turn that runs out of quota before writing a word or calling a tool runs again at once on
 # the next route: the next account of the same card, then the next card of the usage order. At most this many hops.
 REROUTE_MAX_HOPS = 3
+# 2026-11-15 (owner): a turn that runs out of quota HALFWAY (words written or tools run) hands over to the next route
+# instead of stopping. `_do_turn` leaves the route here; `run_turn` then runs the continuation on it.
+_CONTINUE_ROUTE: dict = {}
+_CONTINUE_PROMPT = (
+    "[Javis: lượt trước của cuộc trò chuyện này dừng GIỮA CHỪNG vì model trước hết hạn mức. Đừng làm lại từ đầu. "
+    "Đọc lịch sử phiên, kiểm tra trạng thái thật (git status, git diff, file đã sửa) để biết việc nào đã xong, rồi làm "
+    "TIẾP phần còn lại của yêu cầu gần nhất của chủ. Không gửi lại tin nhắn, không đăng lại bài hay lặp lại hành động "
+    "ra ngoài đã thực hiện.]")
 # Lines Javis itself writes into the step list; they are not tool calls of the model.
 _REROUTE_QUIET_TOOLS = ("javis_nen_mach", "javis_autoshrink")
 _ROUTE_SHORT = {"anthropic-cli": "Claude Code", "openai-oauth": "ChatGPT", "grok-cli": "Grok Build",
@@ -4793,6 +4801,8 @@ async def _api_stream_mcp(prov, key, model, messages, reasoning="off", brain=Non
 
         if prov in ("openrouter", "openai", "anthropic-api", "anthropic-compat", "gemini", "groq", "deepseek", "ollama", "openai-compat"):
             return _boc(engine.thu_lai_khi_tam_thoi(_vong_tool, nhan=f"{prov}/{model or 'mặc định'}+tool"))
+    if steer_inbox.current_sid():
+        steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)
     return _api_stream(prov, key, model, messages, reasoning)
 
 
@@ -5876,7 +5886,7 @@ def _toml_str(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _write_codex_profile():
+def _write_codex_profile(mode="full"):
     """Ghi ~/.codex/<profile>.config.toml → `codex exec -p <profile>` thấy MCP của Javis.
     Hub bật (mặc định): 1 entry hub - Codex dùng được MỌI transport (cả stdio/internal) + đa tài
     khoản + quyền. Hub tắt: per-server http như cũ. Trả tên profile nếu có server, None nếu rỗng.
@@ -5884,7 +5894,7 @@ def _write_codex_profile():
     Tên profile lấy từ `mcp_hub.codex_profile_name()` (gắn cổng khi cổng khác mặc định) để nhiều
     bản Javis chạy chung một $HOME không ghi đè profile của nhau - xem chú thích ở hàm đó."""
     if _hub_enabled():
-        return mcp_hub.codex_profile("full")
+        return mcp_hub.codex_profile(mode)
     path = mcp_hub.codex_profile_path()
     lines, seen = [], set()
     for s in mcp_store.servers_for_client():
@@ -5944,7 +5954,7 @@ def _apply_grok_hub(cli, vault_root=None, mode="full"):
     return cli
 
 
-def _apply_antigravity_hub(cli, vault_root=None, mode="full"):
+def _apply_antigravity_hub(cli, vault_root=None, mode="full", *, bot=False):
     """Gắn MCP hub của Javis vào tiến trình `agy`.
 
     Header y hệt ba engine kia (`Bearer hub_token` + X-Javis-Mode + X-Javis-Vault) nên hub áp
@@ -5955,9 +5965,10 @@ def _apply_antigravity_hub(cli, vault_root=None, mode="full"):
       `agy` đọc khoá `serverUrl`; `httpUrl` (khoá của Gemini CLI) bị nó bỏ qua không một tiếng
       động. Để hình dạng entry trong module engine là để nó không trôi theo file Gemini lần nữa.
     - **Chỗ đặt file** là cấu hình HOME của `agy`, không phải trong brain - xem khối chú thích ở
-      `antigravity_cli.ghi_mcp_settings`. Đổi lại là file dùng chung, nên khi bản CLI có cờ nhận
-      file cấu hình riêng thì gắn thêm một file per-brain để hai brain chạy cùng lúc không giẫm
-      lên header của nhau (đối xứng `mcp_hub.codex_vault_override` bên Codex).
+      `antigravity_cli.ghi_mcp_settings`. Entry dùng bridge stdio (`antigravity_hub_stdio.py`)
+      để mỗi tiến trình con nhận đúng `X-Javis-Turn`, `X-Javis-Vault`, `X-Javis-Mode`,
+      `X-Javis-Bot` qua biến môi trường riêng của lượt, tránh đè nhau khi nhiều brain/bot chạy
+      cùng lúc.
     """
     root = vault_root or getattr(cli, "cwd", None)
     if not root:
@@ -5966,21 +5977,35 @@ def _apply_antigravity_hub(cli, vault_root=None, mode="full"):
     if _hub_enabled():
         headers = {"Authorization": f"Bearer {mcp_hub.hub_token()}", "X-Javis-Mode": mode}
         try:
-            headers["X-Javis-Vault"] = str(Path(root).expanduser().resolve())
+            resolved_vault = str(Path(root).expanduser().resolve())
         except Exception:
-            headers["X-Javis-Vault"] = str(root)
-        hub = antigravity_cli.hub_entry(mcp_hub.hub_url(), headers)
+            resolved_vault = str(root)
+        headers["X-Javis-Vault"] = resolved_vault
+        stdio = (os.environ.get("JAVIS_AGY_MCP_STDIO", "1").strip().lower() not in ("0", "false", "no"))
+        hub = antigravity_cli.hub_entry(mcp_hub.hub_url(), headers, stdio=stdio)
+        cli.hub_auth = headers["Authorization"]
+        cli.hub_url = mcp_hub.hub_url()
+        cli.javis_mode = mode
+        cli.javis_vault = resolved_vault
+        cli.for_bot = bool(bot)
+        cli.hub_turn = True
+    else:
+        cli.hub_auth = None
+        cli.hub_url = None
+        cli.for_bot = bool(bot)
+        cli.hub_turn = False
     antigravity_cli.ghi_mcp_settings(root, hub)
     try:
-        cli.mcp_config = mcp_hub.antigravity_config_path(mode, root) if hub else None
+        cli.mcp_config = mcp_hub.antigravity_config_path(mode, root, bot=bot) if hub else None
     except Exception as e:
         print(f"[antigravity hub] config riêng: {e}", file=__import__('sys').stderr)
     return cli
 
 
-def _apply_codex_hub(cli, vault_root=None):
+def _apply_codex_hub(cli, vault_root=None, mode="full"):
     """Gắn profile MCP và brain hiện tại vào riêng tiến trình Codex."""
-    cli.profile = _write_codex_profile()
+    cli.profile = _write_codex_profile(mode)
+    cli.javis_mode = mode
     # Ảnh Codex tự vẽ về đúng brain, kể cả phiên trang Coding đang chạy trong repo (anh_codex).
     cli.vault_root = vault_root
     if _hub_enabled():
@@ -7709,6 +7734,14 @@ async def settings_set(section: str = Form(...), data: str = Form("{}")):
             # Only an id on the allow-list counts; anything else clears the link instead of storing a stranger.
             own = str(patch.get("owner_chat_id") or "").strip()
             t["owner_chat_id"] = own if own in tg_parse_ids(t.get("chat_id")) else ""
+        if "owner_user_ids" in patch:
+            t["owner_user_ids"] = ",".join(tg_parse_ids(patch["owner_user_ids"]))
+        if "edit_in_place" in patch:
+            t["edit_in_place"] = bool(patch["edit_in_place"])
+        if "trace" in patch:
+            t["trace"] = patch["trace"] if patch.get("trace") in ("off", "tools", "all") else "tools"
+        if "voice_reply" in patch:
+            t["voice_reply"] = "auto" if patch.get("voice_reply") == "auto" else "off"
         if patch.get("token"):
             t["token"] = patch["token"]
     elif section == "push":
@@ -21527,12 +21560,22 @@ async def _chat_socket(ws):
                     _out = _RerouteText("")
                     _out.reroute = _nxt
                     return _out
+            # 2026-11-15 (owner): out of quota HALFWAY (tools ran or words were written) -> the next route continues the
+            # work from the stored history and the real file state, Claude <-> ChatGPT first, Antigravity last.
+            _cont_nxt = None
+            if _limit_state.get("quota") and _hops_left > 0 and not ws.untouched() and kind != "api":
+                _cont_nxt = _chat_next_route(mcfg, prov, "", _tried, failed_account=_turn_acc.get(prov),
+                                             reason="quota")
+                if _cont_nxt:
+                    _CONTINUE_ROUTE[conv_sid] = _cont_nxt
+                    _CONTEXT_RUNTIME.record_runtime_event(runtime_trace, "routing.continue",
+                                                          {"from": prov, "to": _cont_nxt["route"][0]})
             await ws.flush()
             # Vấp hạn mức gói thuê bao mà KHÔNG có câu trả lời nào: lưu câu báo vào kho phiên
             # (để F5 còn thấy, đi thẳng vào kho chứ không qua _persist_turn: một câu báo lỗi
             # không đáng vào nhật ký Memory hay hàng đợi tự học), rồi hẹn chạy lại đúng lượt
             # này khi hạn mức mở. Có câu trả lời dở dang thì để nguyên như một lượt thường.
-            if _limit_state.get("notice") and not final_text:
+            if _limit_state.get("notice") and not final_text and not _cont_nxt:
                 _noi, _lim = _limit_state["notice"], _limit_state["limit"]
                 _persist_limit_notice(store, conv_sid, user_message, _noi)
                 _auto_pref = bool((_cfg_all.get("dashboard") or {}).get("auto_resume", True))
@@ -21575,19 +21618,27 @@ async def _chat_socket(ws):
             if final_text:
                 await _persist_turn(store, conv_sid, brain, user_message, final_text,
                                     turn_started=(_mem_snap or {}).get("t0") or 0)
-                if _limit_state.get("quota") and not ws.untouched():
+                if _limit_state.get("quota") and not ws.untouched() and not _cont_nxt:
                     # 0.354.0: out of quota halfway (words written or tools run): the turn stops where it is, never
                     # reruns by itself (a tool may have sent or posted something). A "Run again" card under the answer
                     # reruns the question on the route that has quota now, replacing this half answer.
                     try:
                         _last = (await asyncio.to_thread(store.get_messages, conv_sid) or [{}])[-1]
                         _half = (_last.get("content") or "") if _last.get("role") == "assistant" else ""
+                        # 2026-11-15: a half answer with a known reset time reruns by itself, tools or not (owner:
+                        # the work is mostly code edits, which a rerun re-reads and continues; owner's choice
+                        # over the double-send risk of a turn that posted or messaged before the limit hit).
+                        _lim_h = _limit_state.get("limit")
+                        _moc_h = float(getattr(_lim_h, "reset_epoch", 0) or 0)
                         _item = limit_resume.REGISTRY.schedule(
-                            conv_sid, 0,
+                            conv_sid, _moc_h,
                             lambda attempt, _n=_half: _start_resumed_turn(
                                 conv_sid, user_message, brain, attempt, _n, user_mid=user_mid, user_text=user_text),
                             engine=_NHA_SANG_ENGINE.get(prov, prov),
-                            attempt=int(resume_attempt or 0), auto_default=False, partial=True)
+                            attempt=int(resume_attempt or 0),
+                            auto_default=bool(_moc_h > time.time()
+                                              and (_cfg_all.get("dashboard") or {}).get("auto_resume", True)),
+                            partial=True)
                         await ws.send_text(json.dumps({"type": "resume", "state": "off", **_item.payload()}))
                     except Exception as _e:  # noqa: BLE001
                         print(f"[limit resume] half answer: {type(_e).__name__}: {_e}", file=sys.stderr)
@@ -21719,6 +21770,38 @@ async def _chat_socket(ws):
                         _task_skills=_task_skills, _turn_token=_luot_token,
                         _route=_nxt["route"], _tried=_nxt["tried"], _hops_left=3 - _hop,
                     )
+                # 2026-11-15: the route ran out of quota HALFWAY -> the next route continues the work (see _CONTINUE_ROUTE).
+                _cont = 0
+                while _CONTINUE_ROUTE.get(conv_sid) and _cont < REROUTE_MAX_HOPS:
+                    _nxt = _CONTINUE_ROUTE.pop(conv_sid)
+                    _cont += 1
+                    _engine_outcome_reset(conv_sid)
+                    _task_skills.close()
+                    _task_skills = _TaskSkillTurn()
+                    await send_raw({"type": "reroute", "content": _nxt["status"], "session_id": conv_sid,
+                                    **context_runtime.event_fields(runtime_trace)})
+                    final_text = await _do_turn(
+                        conv_sid, _CONTINUE_PROMPT, brain, turn_tag, runtime_trace, False,
+                        resume_attempt=resume_attempt, user_mid=user_mid, user_text=user_text,
+                        _task_skills=_task_skills, _turn_token=_luot_token,
+                        _route=_nxt["route"], _tried=_nxt["tried"], _hops_left=max(0, 3 - _cont),
+                    )
+                    _hop = 0
+                    while getattr(final_text, "reroute", None):
+                        _hop += 1
+                        _nxt = final_text.reroute
+                        _engine_outcome_reset(conv_sid)
+                        _task_skills.close()
+                        _task_skills = _TaskSkillTurn()
+                        await send_raw({"type": "reroute", "content": _nxt["status"], "session_id": conv_sid,
+                                        **context_runtime.event_fields(runtime_trace)})
+                        final_text = await _do_turn(
+                            conv_sid, _CONTINUE_PROMPT, brain, turn_tag, runtime_trace, False,
+                            resume_attempt=resume_attempt, user_mid=user_mid, user_text=user_text,
+                            _task_skills=_task_skills, _turn_token=_luot_token,
+                            _route=_nxt["route"], _tried=_nxt["tried"], _hops_left=max(0, 3 - _cont - _hop),
+                        )
+                _CONTINUE_ROUTE.pop(conv_sid, None)
                 _resonance_after_turn(conv_sid, brain, user_mid, _t0_luot, runtime_trace)
                 # A long turn (a render the engine waited for, a background job's follow-up) rings the bell when done.
                 try:
@@ -22681,7 +22764,35 @@ async def _gate_luu_luot(sid, brain, tin, tra_loi):
 chat_bridge.gan(lambda ws: _chat_socket(ws), lambda: _CHAT_RUNTIME, _gate_luu_luot)
 
 import chat_transfer  # noqa: E402
-chat_transfer.gan(lambda: BRAINS_DIR, _brain_keys, lambda *a, **kw: _notify_owner(*a, **kw))
+import telegram_control  # noqa: E402
+import telegram_menu  # noqa: E402
+import session_model_control  # noqa: E402
+
+
+def _transfer_catalog(provider):
+    """Saved model list of one provider, without models removed from Javis; [] = unknown, accepted unchecked."""
+    cat = (cfgmod.read_settings().get("model", {}).get("catalog", {}) or {}).get(provider) or []
+    return [c for c in cat if isinstance(c, str) and c not in _MODEL_DA_GO]
+
+
+async def _transfer_set_model(sid, provider, model):
+    return session_model_control.set_model(get_store(), sid, provider, model,
+                                           provider_exists=_provider_def, busy=chat_bridge._dang_chay,
+                                           catalog=_transfer_catalog)
+
+
+def _transfer_cancel_job(sid, expected):
+    if _CHAT_RUNTIME.get_job(sid) is not expected:
+        raise ValueError("The target turn changed; nothing was cancelled")
+    tag = _CHAT_RUNTIME.cancel_session(sid)
+    if tag:
+        cancel_all(tag)
+
+
+chat_transfer.gan(lambda: BRAINS_DIR, _brain_keys, lambda *a, **kw: _notify_owner(*a, **kw),
+                  model_get=lambda sid: _sessions_meta_sync(sid),
+                  model_set=_transfer_set_model,
+                  is_core=javis_core.is_core_channel, cancel_job=_transfer_cancel_job)
 
 
 @app.on_event("startup")
@@ -25799,9 +25910,14 @@ def _tg_signin_out(out: str, prov: str, account: str = None) -> bool:
 
 def _tg_turn_account(sess, prov: str):
     """The plan account a channel turn just ran on: plan_accounts.use left it on that chat's engine object."""
-    eng = (sess or {}).get({"openai-oauth": "codex", "grok-cli": "grok", "anthropic-cli": "cli"}.get(prov, ""))
+    eng = (sess or {}).get(
+        {"openai-oauth": "codex", "grok-cli": "grok", "anthropic-cli": "cli",
+         "antigravity-cli": "antigravity"}.get(prov, ""))
     acc = getattr(eng, "account_id", None)
     return acc if isinstance(acc, str) and acc else None
+
+
+_TRANSFER_ORIGIN_CHANNELS = frozenset({"telegram", "zalo", "slack", "whatsapp", "discord", "lark"})
 
 
 async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=None,
@@ -25930,6 +26046,9 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
                                api_model or mcfg.get("claude_model") or "mặc định")
     _trace_token = context_runtime.bind_trace(runtime_trace)
     _luot_token = turn_context.bind(_luot)
+    _khoa_luot_tg = (luot_dang_chay.bat_dau(chat_id, _brain_root(brain), user_text=text)
+                     if ghi_kho and not bot and chat_id != "default" and str(channel or "").lower() in _TRANSFER_ORIGIN_CHANNELS
+                     else None)
     try:
         _hop_acted = [False]
 
@@ -26051,6 +26170,8 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
         _CONTEXT_RUNTIME.finish(runtime_trace, "FAILED", type(e).__name__)
         raise
     finally:
+        if _khoa_luot_tg:
+            luot_dang_chay.ket_thuc(_khoa_luot_tg)
         turn_context.reset(_luot_token)
         context_runtime.reset_trace(_trace_token)
 
@@ -26077,7 +26198,7 @@ def _manual_session_undo(key: str, keep: int) -> None:
     _tg_ngat_mach(s)
 
 
-def _tg_ket(clean_out, files, canh_bao="", loi=(), khach=False):
+def _tg_ket(clean_out, files, canh_bao="", loi=(), khach=False, reply_markup=None):
     """Gói câu trả lời Telegram: cảnh báo hệ thống lên đầu, lỗi giữa lượt xuống cuối.
 
     Lỗi giữa lượt KHÔNG huỷ câu trả lời (dashboard vốn coi lỗi là không chí mạng), nhưng cũng
@@ -26095,7 +26216,199 @@ def _tg_ket(clean_out, files, canh_bao="", loi=(), khach=False):
     txt = (canh_bao or "") + (clean_out or "")
     if loi:
         txt += "\n\n⚠ Có lỗi giữa lượt: " + str(loi[0])
-    return {"text": txt, "files": files or []}
+    out = {"text": txt, "files": files or []}
+    if reply_markup is not None:
+        out["reply_markup"] = reply_markup
+    return out
+
+
+def _tg_stalled_draft_reply(draft: str, files=None, extra_warn: str = "", khach: bool = False):
+    """Build a persisted dict carrying partial streamed text + a Continue button when a turn stalls mid-way (A7)."""
+    clean = (draft or "").strip()
+    if khach:
+        ket = {"text": clean, "files": files or []}
+        if str(extra_warn or "").strip():
+            ket["canh_bao"] = str(extra_warn).strip()[:500]
+        return ket
+    note = localefmt.chu(
+        "(bị ngắt ở đây do kết nối hoặc model im lặng)",
+        "(cut off here because the connection or model went silent)",
+    )
+    txt = f"{extra_warn or ''}{clean}\n\n⏳ _{note}_" if clean else f"{extra_warn or ''}⏳ _{note}_"
+    return {
+        "text": txt,
+        "files": files or [],
+        "reply_markup": {"inline_keyboard": [[{
+            "text": localefmt.chu("▶ Làm tiếp", "▶ Continue"),
+            "callback_data": TG_CONTINUE_CB,
+        }]]},
+    }
+
+
+_TG_FENCE_SPLIT_RE = re.compile(r"(```[\s\S]*?```)")
+_TG_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?\s*$")
+
+
+def _split_md_table_row(line: str) -> list[str]:
+    """Split a Markdown pipe-table row honoring escaped `\\|` characters."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    return [c.replace(r"\|", "|").strip() for c in re.split(r"(?<!\\)\|", s)]
+
+
+def _convert_md_tables(prose: str) -> str:
+    """Convert Markdown tables in non-fenced prose to compact mobile bullet lines."""
+    lines = prose.split("\n")
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if (i + 1 < n and "|" in lines[i] and _TG_TABLE_SEP_RE.match(lines[i + 1])):
+            headers = _split_md_table_row(lines[i])
+            if len(headers) >= 2:
+                i += 2
+                converted_any = False
+                while i < n and "|" in lines[i] and lines[i].strip():
+                    cells = _split_md_table_row(lines[i])
+                    if not any(cells):
+                        i += 1
+                        continue
+                    converted_any = True
+                    first = cells[0] if cells else ""
+                    pairs = []
+                    for col_idx in range(1, min(len(headers), len(cells))):
+                        hdr = headers[col_idx]
+                        val = cells[col_idx]
+                        if val:
+                            pairs.append(f"{hdr}: {val}" if hdr else val)
+                    for col_idx in range(len(headers), len(cells)):
+                        if cells[col_idx]:
+                            pairs.append(cells[col_idx])
+                    if first and pairs:
+                        out.append(f"- **{first}**: " + " · ".join(pairs))
+                    elif first:
+                        out.append(f"- {first}")
+                    elif pairs:
+                        out.append("- " + " · ".join(pairs))
+                    i += 1
+                if not converted_any:
+                    out.append(lines[i - 2])
+                continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+def _tg_normalize_reply(text: str) -> str:
+    """C5: Format-only normalization for Telegram replies before delivery.
+
+    Outside fenced code blocks: converts Markdown tables into mobile bullets,
+    replaces U+2014 em dashes with ASCII hyphens, and collapses 3+ blank lines.
+    """
+    raw = str(text or "")
+    if not raw:
+        return raw
+    parts = _TG_FENCE_SPLIT_RE.split(raw)
+    for idx in range(0, len(parts), 2):
+        seg = parts[idx]
+        if not seg:
+            continue
+        seg = seg.replace("\u2014", "-")
+        if "|" in seg:
+            seg = _convert_md_tables(seg)
+        seg = re.sub(r"\n{3,}", "\n\n", seg)
+        seg = "\n".join(ln.rstrip() for ln in seg.split("\n"))
+        parts[idx] = seg
+    return "".join(parts).strip()
+
+
+_TG_ASK_MAP: dict[str, dict] = {}
+_TG_ASK_MAX = 500
+
+
+def _tg_build_ask_markup(buttons: list[dict], chat_key: str) -> dict | None:
+    """Convert extracted ASK/CARD choices into a Telegram inline keyboard (Stage F3)."""
+    if not buttons:
+        return None
+    if len(_TG_ASK_MAP) >= _TG_ASK_MAX:
+        for k in list(_TG_ASK_MAP)[: _TG_ASK_MAX // 4]:
+            _TG_ASK_MAP.pop(k, None)
+    rows: list[list[dict]] = []
+    cur_row: list[dict] = []
+    for btn in buttons[:4]:
+        lbl = str((btn or {}).get("label") or "").strip()
+        val = str((btn or {}).get("value") or lbl).strip()
+        if not lbl:
+            continue
+        tok = secrets.token_hex(4)
+        _TG_ASK_MAP[f"ask:{tok}"] = {"lbl": lbl, "val": val or lbl, "chat": str(chat_key or "")}
+        cur_row.append({"text": lbl[:36], "callback_data": f"ask:{tok}"})
+        if len(cur_row) == 2:
+            rows.append(cur_row)
+            cur_row = []
+    if cur_row:
+        rows.append(cur_row)
+    return {"inline_keyboard": rows} if rows else None
+
+
+def _tg_finish_turn(
+    out: str,
+    *,
+    brain,
+    written,
+    t0: float,
+    sess: dict,
+    loi: list,
+    stalled: bool = False,
+    canh_bao: str = "",
+    bot_full: bool = False,
+    tools_count: int = 0,
+    empty_msg: str = "Engine không trả về nội dung nào.",
+    error_prefix: str = "⚠ ",
+    subscription_limit_provider: str = "",
+    stalled_empty_msg: str = "",
+):
+    """C1: Shared end-of-turn finalizer across all five Telegram engine branches."""
+    sess["last_used_tools"] = bool(tools_count > 0)
+    if not out:
+        if stalled and stalled_empty_msg:
+            return stalled_empty_msg
+        if loi:
+            if subscription_limit_provider:
+                limit_note = _subscription_limit_message(loi[0], subscription_limit_provider)
+                if limit_note:
+                    return limit_note
+                return error_prefix + str(loi[0])[:400]
+            return error_prefix + str(loi[0])
+        return empty_msg
+    norm_out = out
+    try:
+        norm_out = _chuan_hoa_link_file(
+            _brain_root(brain), norm_out, _files_vua_ghi(_brain_root(brain), written, t0)
+        )
+    except Exception as _e:
+        print(f"[link file telegram] {type(_e).__name__}: {_e}", file=sys.stderr)
+    files = channel_context.collect_turn_files(
+        norm_out, written, t0, cwd=_brain_root(brain), exclude=sess["sent"],
+        vault_root=_brain_root(brain),
+    )
+    reply_markup = None
+    if not bot_full:
+        norm_ctrl, ask_btns = channel_context.extract_telegram_controls(norm_out)
+        if ask_btns:
+            reply_markup = _tg_build_ask_markup(ask_btns, str(sess.get("key") or ""))
+    else:
+        norm_ctrl = channel_context.strip_control_blocks(norm_out)
+    clean_out = channel_context.strip_attached_media(
+        norm_ctrl, files, _brain_root(brain)
+    )
+    clean_out = _tg_normalize_reply(clean_out)
+    if stalled and clean_out.strip():
+        return _tg_stalled_draft_reply(clean_out, files=files, extra_warn=canh_bao, khach=bot_full)
+    return _tg_ket(clean_out, files, canh_bao, loi, khach=bot_full, reply_markup=reply_markup)
 
 
 # How many MESSAGES (customer and bot counted separately) a bot keeps of its chat with one person. A hard cut, not
@@ -26638,26 +26951,263 @@ _TG_HANH_DONG = re.compile(
 # download keeps the card's effort.
 _TG_ANH_TAI_VE = re.compile(r"^\[Người dùng gửi ảnh qua Telegram, gateway đã tải về: [^\]\n]+\]\s*")
 
+# Từ khoá báo hiệu câu hỏi cần suy luận sâu / phân tích kiến trúc trên Telegram của chủ.
+_TG_SUY_LUAN_SAU = re.compile(
+    r"(lập kế hoạch|tối ưu|kiến trúc|phân tích nguyên nhân|rà soát lỗi|so sánh chi tiết|chiến lược|"
+    r"root cause|architecture|deep dive|refactor|audit)", re.I)
 
-def _tg_effort_adaptive(text, reasoning):
-    """Lower the owner's Telegram turn to `low` for a short plain question. None = keep the effort.
+_TG_LIVE_DATA = re.compile(
+    r"\b(doanh thu|đơn hàng|tồn kho|báo cáo|hôm nay|hôm qua|tuần này|tháng này|"
+    r"giá vàng|thời tiết|tỷ giá|chứng khoán|lịch hẹn|việc hôm nay|inbox|email|tin nhắn|"
+    r"poscake|pancake|shopee|tiktok|lazada|facebook|ads|analytics|revenue|orders|inventory)\b",
+    re.I,
+)
 
-    Off with env JAVIS_TG_ADAPTIVE_EFFORT=0. Never raises an effort and never touches a question with an
-    action keyword, a link or a path (those may need tools and careful thinking). A downloaded photo is judged by
-    its caption alone (13/11/2026: a bill photo with no caption ran at the card's effort, 9 to 33 s to first word)."""
+
+def _tg_mark_timing(meta, reset=False, **kw):
+    """G0 (telegram-v2): note which engine/model/effort answered, for the bot's [tg timing] line.
+
+    Written into the bot's own `meta` dict under a private key, so it survives string (error) returns and the
+    reroute loop (the last engine wins). Model names only: never a key, token or session id."""
+    if not isinstance(meta, dict):
+        return
+    try:
+        cur = {} if reset else dict(meta.get("_timing") or {})
+        cur.update({k: v for k, v in kw.items() if v is not None})
+        meta["_timing"] = cur
+    except Exception:  # noqa: BLE001 - a timing note must never break a turn
+        pass
+
+
+def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
+    """Adaptive two-way reasoning effort for owner Telegram turns (Stage F1). None keeps current."""
     if os.environ.get("JAVIS_TG_ADAPTIVE_EFFORT", "1").strip() in ("0", "false", "off"):
         return None
-    t = (text or "").strip()
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    m = meta if isinstance(meta, dict) else {}
+    has_att = bool(m.get("has_attachments"))
+    has_quote = bool(m.get("reply_to_text") or m.get("reply_to_message_id"))
+    is_fwd = bool(m.get("forwarded_from")) or raw.startswith("[Chuyển tiếp từ ")
+    t = raw
     anh = _TG_ANH_TAI_VE.match(t)
     if anh:
         t = t[anh.end():].strip()
         if not t:
+            if has_quote or prev_had_tools:
+                return "medium" if reasoning in ("low", "off", "") else None
             return "low" if reasoning in ("medium", "high", "xhigh", "ultra") else None
-    if not t or len(t) > 60 or reasoning not in ("medium", "high", "xhigh", "ultra"):
+    if not t:
+        return None
+    is_live = bool(_TG_LIVE_DATA.search(t))
+    # Upgrade to high for planning, deep analysis, or multi-part long prompts.
+    if reasoning in ("low", "medium", "off", ""):
+        if (t.lower().startswith("/plan")
+                or lenh_he_thong.la_luot_ke_hoach(raw)
+                or _TG_SUY_LUAN_SAU.search(t)
+                or (len(t) > 400 and ("\n" in t or _TG_HANH_DONG.search(t)))):
+            return "high"
+    # Never run live-data queries, quoted follow-ups, post-tool follow-ups, or attached files at low/off.
+    needs_mid = bool(is_live or prev_had_tools or (has_quote and len(t) >= 4) or (has_att and not anh) or is_fwd)
+    if needs_mid and reasoning in ("low", "off", ""):
+        return "medium"
+    if needs_mid:
+        return None
+    # Downgrade to low only for short plain standalone turns or short photo captions without actions.
+    if len(t) > 60 or reasoning not in ("medium", "high", "xhigh", "ultra"):
         return None
     if "\n" in t or "/" in t or "\\" in t or "http" in t.lower() or _TG_HANH_DONG.search(t):
         return None
     return "low"
+
+
+def _tg_nhap_preview(text: str, limit: int = 320) -> str:
+    """Rút gọn phần chữ đang stream thành 1 khối nháp gọn cho `progress('✍ ...')` của Telegram."""
+    clean = channel_context.strip_control_blocks(text or "").strip()
+    if not clean:
+        return "✍ Đang soạn câu trả lời…"
+    clean = re.sub(r"\s+", " ", clean)
+    if len(clean) > limit:
+        clean = "…" + clean[-(limit - 1):]
+    return f"✍ {clean}…"
+
+
+class _EngineStreamTimeout(Exception):
+    """Ngoại lệ nội bộ khi luồng sự kiện của engine im lặng quá thời hạn cho phép."""
+    def __init__(self, kind: str, seconds: float):
+        super().__init__(f"{kind}:{seconds}")
+        self.kind = kind
+        self.seconds = seconds
+
+
+_TG_ENGINE_FIRST_TIMEOUT_S = {
+    "openai": 30.0,
+    "gemini": 30.0,
+    "openrouter": 30.0,
+    "anthropic-api": 30.0,
+    "anthropic-compat": 30.0,
+    "groq": 30.0,
+    "deepseek": 30.0,
+    "ollama": 30.0,
+    "ollama-local": 45.0,
+    "openai-compat": 30.0,
+    "anthropic-cli": 45.0,
+    "openai-oauth": 60.0,
+    "grok-cli": 60.0,
+    "antigravity-cli": 60.0,
+}
+
+
+def _tg_stream_timeouts(engine: str = "") -> tuple[float, float]:
+    """Read (first_output_s, idle_s) timeout caps for Telegram engine streams."""
+    env_override = (os.getenv("JAVIS_TG_FIRST_OUTPUT_TIMEOUT_S")
+                    or os.getenv("JAVIS_TG_CODEX_FIRST_OUTPUT_S")
+                    or "").strip()
+    if env_override:
+        raw_first = env_override
+    else:
+        eng_key = re.sub(r"[^A-Za-z0-9]+", "_", str(engine or "").strip().upper()).strip("_")
+        per_eng = os.getenv(f"JAVIS_TG_{eng_key}_FIRST_OUTPUT_S") if eng_key else None
+        raw_first = str(per_eng or _TG_ENGINE_FIRST_TIMEOUT_S.get(str(engine or ""), 45.0))
+    raw_idle = os.getenv("JAVIS_TG_IDLE_TIMEOUT_S") or "90"
+    try:
+        first_s = float(raw_first)
+    except ValueError:
+        first_s = 45.0
+    try:
+        idle_s = float(raw_idle)
+    except ValueError:
+        idle_s = 90.0
+    return first_s, idle_s
+
+
+async def _consume_engine_stream(aiter, *, first_timeout_s: float = 45.0, idle_timeout_s: float = 90.0,
+                                 ignore_for_first: tuple = ("session", "warm")):
+    """Bộ tiêu thụ luồng sự kiện có watchdog chống treo thống nhất cho mọi nhánh engine Telegram.
+
+    - Chờ tối đa `first_timeout_s` cho sự kiện thực đầu tiên (các sự kiện khởi tạo trong `ignore_for_first`
+      như `session` của Codex được phát ra bình thường và làm mốc tính giờ, chưa tính là đã có tiếng).
+    - Sau khi đã có sự kiện đầu tiên, chờ tối đa `idle_timeout_s` giữa hai sự kiện liên tiếp.
+    - Khi quá hạn: đóng generator (`aclose()`) để dọn tiến trình/kết nối rồi ném `_EngineStreamTimeout`."""
+    gen = aiter.__aiter__()
+    got_first = False
+    anchor = time.monotonic()
+    while True:
+        if not got_first:
+            limit = first_timeout_s
+            wait_s = max(0.05, limit - (time.monotonic() - anchor)) if limit > 0 else 0.0
+        else:
+            limit = idle_timeout_s
+            wait_s = max(0.05, limit) if limit > 0 else 0.0
+        try:
+            if limit > 0:
+                ev = await asyncio.wait_for(gen.__anext__(), timeout=wait_s)
+            else:
+                ev = await gen.__anext__()
+        except StopAsyncIteration:
+            break
+        except asyncio.TimeoutError:
+            try:
+                await gen.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+            raise _EngineStreamTimeout("first_output" if not got_first else "idle", limit)
+        et = ev.get("type") if isinstance(ev, dict) else ""
+        if not got_first:
+            if et in ignore_for_first:
+                anchor = time.monotonic()
+            else:
+                got_first = True
+        yield ev
+
+
+def _goi_hub_co_mode(fn, *args, mode="full", **kwargs):
+    """Gọi hàm gắn MCP hub kèm `mode`, tự lùi về chữ ký cũ nếu test monkeypatch hàm ít tham số."""
+    try:
+        return fn(*args, mode=mode, **kwargs)
+    except TypeError:
+        return fn(*args, **kwargs)
+
+
+_TG_GLOBAL_SUM_CACHE = {}
+_TG_GLOBAL_SUM_TTL_S = 45.0
+
+
+def invalidate_tg_global_summary(current_brain: str = "") -> None:
+    if not current_brain:
+        _TG_GLOBAL_SUM_CACHE.clear()
+        return
+    for key in [k for k in _TG_GLOBAL_SUM_CACHE if k[0] == str(current_brain)]:
+        _TG_GLOBAL_SUM_CACHE.pop(key, None)
+
+
+def _tg_global_javis_summary(current_brain: str, *, use_cache: bool = True) -> str:
+    """Tóm tắt gọn (tối đa 4-5 dòng) danh sách brain và trạng thái việc nền toàn cục cho kênh Telegram của chủ."""
+    cache_key = (
+        str(current_brain or ""),
+        os.environ.get("BRAINS_DIR", ""),
+        os.environ.get("JAVIS_STATE_DIR", ""),
+    )
+    now = time.monotonic()
+    if use_cache and cache_key in _TG_GLOBAL_SUM_CACHE:
+        ts, cached = _TG_GLOBAL_SUM_CACHE[cache_key]
+        if (now - ts) < _TG_GLOBAL_SUM_TTL_S:
+            return cached
+    lines = []
+    try:
+        cur_name = brain_label.display(_brain_root(current_brain))
+    except Exception:
+        cur_name = str(current_brain or "brain")
+    try:
+        d = _list_brains_sync()
+        brains = d.get("brains") or []
+        names = [str(b.get("label") or b.get("name") or "").strip() for b in brains if b.get("name")]
+        if names:
+            shown = ", ".join(names[:10])
+            if len(names) > 10:
+                shown += f" (+{len(names) - 10})"
+            lines.append(f"- Brain đang mở: {cur_name}. Các brain trên máy ({len(names)}): {shown}.")
+        else:
+            lines.append(f"- Brain đang mở: {cur_name}.")
+    except Exception:
+        lines.append(f"- Brain đang mở: {cur_name}.")
+    try:
+        views = tasks_feature.all_board_views()
+        running, blocked, queued = [], [], 0
+        for item in views or []:
+            root = str((item or {}).get("brain_root") or (item or {}).get("brain") or "?")
+            try:
+                b_lbl = brain_label.display(root) if root and root != "?" else root
+            except Exception:
+                b_lbl = root
+            v = (item or {}).get("view") if isinstance((item or {}).get("view"), dict) else (item or {})
+            cot = v.get("columns") or {}
+            run_list = (cot.get("running") or []) + (v.get("in_progress") or [])
+            blk_list = (cot.get("blocked") or []) + (cot.get("review") or []) + (v.get("blocked") or [])
+            q_list = (cot.get("ready") or []) + (cot.get("todo") or []) + (cot.get("triage") or []) + (v.get("queued") or [])
+            for it in run_list:
+                running.append(f"{it.get('title', '?')[:35]} ({b_lbl})")
+            for it in blk_list:
+                blocked.append(f"{it.get('title', '?')[:35]} ({b_lbl})")
+            queued += len(q_list)
+        if running or blocked or queued:
+            parts = []
+            if running:
+                parts.append(f"đang chạy {len(running)}: " + "; ".join(running[:3]))
+            if blocked:
+                parts.append(f"bị chặn/chờ duyệt {len(blocked)}: " + "; ".join(blocked[:3]))
+            if queued:
+                parts.append(f"hàng đợi {queued} việc")
+            lines.append("- Việc nền toàn cục: " + " | ".join(parts) + " (gõ /tasks all để xem/duyệt).")
+        else:
+            lines.append("- Việc nền toàn cục: đang rảnh, không có việc đang chạy hay bị chặn.")
+    except Exception:
+        pass
+    out = "\n".join(lines[:5])
+    if use_cache:
+        _TG_GLOBAL_SUM_CACHE[cache_key] = (now, out)
+    return out
 
 
 async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
@@ -26680,16 +27230,21 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     fast_mode.use(mcfg.get("fast") is True and not bot)
     runtime_trace = context_runtime.current_trace()
     if not bot and not agent:
-        # Owner turns on Telegram: an own effort setting (`model.telegram.reasoning`), then a lower effort
-        # for short plain questions. Measured 12/11/2026: "Alo" burned ~800 hidden reasoning tokens at medium.
+        # Owner turns on Telegram: an own effort setting (`model.telegram.reasoning`), then adaptive effort
+        # (lower for short plain questions, higher for /plan and complex analysis).
         _r_tg = str((cfgmod.read_settings().get("model", {}).get("telegram") or {}).get("reasoning") or "").strip()
         if _r_tg:
             reasoning = _r_tg
-        _r_ad = _tg_effort_adaptive(text, reasoning)
+        _r_ad = _tg_effort_adaptive(text, reasoning, meta=meta, prev_had_tools=bool(sess.get("last_used_tools")))
         if _r_ad and _r_ad != reasoning:
+            _ad_reason = (
+                "complex_or_plan" if _r_ad == "high"
+                else ("live_or_followup" if _r_ad == "medium" else "short_plain_question")
+            )
             _CONTEXT_RUNTIME.record_runtime_event(
-                runtime_trace, "effort.adaptive", {"from": reasoning, "to": _r_ad, "reason": "short_plain_question"})
+                runtime_trace, "effort.adaptive", {"from": reasoning, "to": _r_ad, "reason": _ad_reason})
             reasoning = _r_ad
+    _tg_mark_timing(meta, reset=True, engine=prov, effort=reasoning or "-", fast_path=False)
 
     # NGÔN NGỮ cho lượt này. Dính theo TỪNG CUỘC CHAT (chat_id), không theo tiến trình: một
     # bot Telegram phục vụ nhiều người, và ngôn ngữ của người này không được tràn sang người
@@ -26801,6 +27356,21 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                                       prov=prov, api_key=api_key, api_model=api_model,
                                       reasoning=reasoning, progress=_p, runtime_trace=runtime_trace,
                                       brain=brain, chat_id=chat_id, images=_anh)
+    # Mức quyền của lượt này: với chủ là "suggest" khi gõ /plan (khối kế hoạch) hoặc "full" cho lượt thường.
+    # Truyền đồng nhất xuống cả 4 engine (Claude CLI, Codex CLI, Grok CLI, Antigravity CLI, API MCP).
+    turn_mode = "full" if _bot_full else _muc_quyen_luot_chat(None, text)
+    if prov in ("grok-cli", "antigravity-cli") or (prov == "openai-oauth" and not codex_steer.enabled()):
+        # 0.213.0: one-shot engines take nothing mid-turn; what the owner sends meanwhile runs as the next turn.
+        steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)
+    _owner_anh = []
+    if not bot:
+        try:
+            _, _owner_anh = vision_input.take_image_markers(text, root=None)
+        except Exception:
+            _owner_anh = []
+        _owner_anh = [p for p in _owner_anh if os.path.isfile(str(p))]
+        if _owner_anh and prov == "openai-oauth":
+            _codex_anh = list(_owner_anh)
     # ===== Hệ Tiết kiệm cho kênh NGOÀI dashboard =====
     #
     # Tới 0.23.1, cả Tối ưu lẫn Siêu tiết kiệm chỉ được nối vào đúng handler WebSocket của
@@ -26856,15 +27426,28 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                                       channel=("telegram" if channel == "telegram"
                                                # `call_lang` is set only by a voice call (_voice_ask_javis)
                                                else "voice" if "call_lang" in (meta or {}) else "cli"))
+    _tg_owner_stable = (channel == "telegram" and not agent and not _bot_full)
+    _p8_turn_ctx = ""
     try:
         if _bot_full or agent:
             raise _BoQua()   # selected sources swap the prompt for Javis's voice: not for a bot or an agent
-        _p8 = await asyncio.to_thread(
-            _get_adaptive_context().prepare, runtime_trace, text, _brain_root(brain),
-            str(conv_sid or chat_id), [], channel, prov,
-            api_model or mcfg.get("claude_model") or "mặc định", kind, _nen_goc)
+
+        def _call_p8():
+            fn = _get_adaptive_context().prepare
+            try:
+                return fn(runtime_trace, text, _brain_root(brain),
+                          str(conv_sid or chat_id), [], channel, prov,
+                          api_model or mcfg.get("claude_model") or "mặc định", kind, _nen_goc,
+                          stable_system=_tg_owner_stable)
+            except TypeError:
+                return fn(runtime_trace, text, _brain_root(brain),
+                          str(conv_sid or chat_id), [], channel, prov,
+                          api_model or mcfg.get("claude_model") or "mặc định", kind, _nen_goc)
+
+        _p8 = await asyncio.to_thread(_call_p8)
         if _p8.action == "use":
             sysprompt = _p8.system_prompt
+            _p8_turn_ctx = getattr(_p8, "turn_context", "") or ""
     except _BoQua:
         pass
     except Exception as _e:
@@ -26876,18 +27459,42 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     # có đường nào khác để đi, nên cứ chạy tiếp và để nhà cung cấp nói nếu thật sự quá hạn mức.
     if not sysprompt:
         sysprompt = build_system_prompt(brain, lang=_lang_qd, project_id=_pid,
-                                        session_id=conv_sid or "") + _project_learned_block(_pid)
+                                        session_id=conv_sid or "",
+                                        stable=_tg_owner_stable) + _project_learned_block(_pid)
+    _tg_turn_prefix = ""
     if not _bot_full:
         # Khối kênh dạy cách tự gửi file qua Telegram của CHỦ và cách báo kết quả việc nền về chủ:
         # với bot thì người nhắn là người khác, nên bỏ.
+        _glob_sum = (await asyncio.to_thread(_tg_global_javis_summary, brain)) if (channel == "telegram" and not agent) else ""
         sysprompt += channel_context.build_channel_block(
             channel, meta, telegram_running=(channel == "telegram"), port=_javis_port(),
-            brain_root=_brain_root(brain))
+            brain_root=_brain_root(brain), session_in_turn=_tg_owner_stable,
+            global_summary="" if _tg_owner_stable else _glob_sum)
+        if _tg_owner_stable:
+            _pref_parts = []
+            _facts_hdr = _turn_facts_header(brain, "", _lang_qd.lang, first=not sess.get("_facts_sent"))
+            if _facts_hdr:
+                _pref_parts.append(_facts_hdr)
+            if _glob_sum and _glob_sum != sess.get("_last_glob_sum"):
+                _pref_parts.append(f"[Bản đồ trạng thái Javis toàn cục]\n{_glob_sum}")
+            if _p8_turn_ctx:
+                _pref_parts.append(_p8_turn_ctx)
+            _tg_turn_prefix = "\n".join(_pref_parts)
+            sess["_facts_sent"] = True
+            sess["_last_glob_sum"] = _glob_sum
+    elif _p8_turn_ctx:
+        _tg_turn_prefix = _p8_turn_ctx
+    turn_text = (_tg_turn_prefix + "\n\n" + text) if _tg_turn_prefix else text
+    if _owner_anh and prov in ("grok-cli", "antigravity-cli"):
+        _mo_ta, _who, _ly_do = await _bot_xem_ho(_owner_anh, text, prov, api_model, chat_id)
+        if _mo_ta:
+            turn_text = borrowed_eyes.turn_text(turn_text, _mo_ta, len(_owner_anh))
     if kind in ("cli", "oauth"):
         _schedule_registry_discovery_shadow(
             runtime_trace, brain, text,
             "codex" if prov == "openai-oauth" else "cli",
             api_model or mcfg.get("claude_model") or "mặc định", kind,
+            actor_mode=turn_mode,
         )
     # The plain-words schedule cancel gateway is the owner's shortcut; a full-access bot and an agent
     # turn still cancel through the javis_schedule tool. The shortcut answers in Javis's voice, not
@@ -26897,14 +27504,18 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         for call in schedule_action.get("calls") or []:
             await _p(f"⚙ Lịch: {call.split(':')[-1]}")
         # dict (không phải chuỗi): đây là câu trả lời THẬT nên vỏ phải lưu nó lại.
-        return {"text": channel_context.strip_control_blocks(_schedule_cancel_reply(schedule_action)),
+        return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_schedule_cancel_reply(schedule_action))),
                 "files": []}
 
-    if _FAST_PATH is not None and not _bot_full and not agent and not _project_has_rules(_pid):
+    _has_att = bool(meta and meta.get("has_attachments"))
+    _has_quote = bool(meta and (meta.get("reply_to_message_id") or meta.get("reply_to_text")))
+    _prior_tools = bool(sess.get("last_used_tools"))
+    if (_FAST_PATH is not None and not _bot_full and not agent and not _project_has_rules(_pid)
+            and not _has_att and not _has_quote and not _prior_tools):
         try:
             _fp = await asyncio.to_thread(
                 _FAST_PATH.prepare, runtime_trace, text, _brain_root(brain), channel, prov,
-                api_model or mcfg.get("claude_model") or "mặc định", kind, False,
+                api_model or mcfg.get("claude_model") or "mặc định", kind, _has_att,
                 _lang_gate, _lang_qd.lang)
         except Exception as _e:
             _fp = None
@@ -26928,16 +27539,18 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             # Rỗng = đường tắt hụt (token gói thuê bao hết hạn, model không trả gì). Rơi
             # xuống engine đầy đủ bên dưới, người dùng vẫn có câu trả lời.
             if _txt.strip():
-                return {"text": channel_context.strip_control_blocks(_txt), "files": []}
+                sess["last_used_tools"] = False
+                _tg_mark_timing(meta, fast_path=True, model=_mdl or "-",
+                                effort=("low" if prov == "openai-oauth" else reasoning) or "-")
+                return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_txt)), "files": []}
 
-    if prov in ("grok-cli", "antigravity-cli") or (prov == "openai-oauth" and not codex_steer.enabled()):
-        # 0.213.0: one-shot engines take nothing mid-turn; what the owner sends meanwhile runs as the next turn.
-        steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)
+    _first_s, _idle_s = _tg_stream_timeouts(prov)
     if prov == "grok-cli":
         # Cùng engine với dashboard: Grok Build CLI + tool native + MCP hub, chỉ khác chỗ giữ
         # mạch. Phiên Telegram giữ luôn object engine trong `sess` (như Codex), nên mạch hội
         # thoại nối tiếp qua các tin nhắn mà không phải đụng SQLite.
         actual_model = api_model or None
+        _tg_mark_timing(meta, engine="grok", model=actual_model or "-")
         kcli = sess.get("grok")
         if kcli is None:
             kcli = grok_cli.GrokCLI(cwd=_brain_root(brain), model=actual_model,
@@ -26947,43 +27560,77 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             kcli.cwd = _brain_root(brain)
             kcli.model = actual_model
             kcli.instructions = sysprompt
-        kcli.mode = "full"
-        _apply_grok_hub(kcli, _brain_root(brain))
+        kcli.mode = turn_mode
+        _goi_hub_co_mode(_apply_grok_hub, kcli, _brain_root(brain), mode=turn_mode)
         _plan_account_apply(kcli, "grok-cli")   # 0.353.0: the Grok account that should run now
         if not kcli.is_available():
             return ("⚠ Chưa cài Grok Build CLI trên máy chạy Javis. Cài một lần:\n"
                     f"`{grok_cli.lenh_cai()}`\n"
                     "Rồi đăng nhập ở thẻ Grok trên trang Models.")
-        _hoi = text
+        _hoi = _cli_do_sau_khac(kcli, grok_cli, reasoning, turn_text)
         if not getattr(kcli, "session_id", None):
             # Chưa có mạch native (phiên mới, hoặc vừa restart nên object engine dựng lại từ
             # đầu) thì mồi transcript đã lưu vào ĐÚNG MỘT lượt, y như dashboard vẫn làm. Có mạch
             # rồi thì engine tự nhớ, gửi lại là tốn token vô ích.
             _raw_cu, _tom_cu = _tg_lich_su_kho(store, conv_sid, text)
             _hoi = compaction.bootstrap_prompt(_raw_cu, _hoi, summary=_tom_cu)
-        out, loi = "", []
-        async for ev in kcli.query(_hoi):
-            et = ev.get("type")
-            if et == "tool_call":
-                await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
-            elif et == "final":
-                out = ev.get("content") or ""
-            elif et == "error":
-                loi.append(str(ev.get("content") or ""))
-        if not out and loi:
-            _noi = _subscription_limit_message(loi[0], "grok-cli")
-            return _noi or ("⚠ Grok Build CLI lỗi: " + loi[0][:400])
-        # Câu trả lời THẬT phải là dict (quy ước ở `_tg_answer`: chuỗi = thông báo lỗi). Trước 0.85.3
-        # nhánh này trả chuỗi, nên mọi câu trả lời qua Telegram/Zalo/Slack... bằng bộ não này bị lưu
-        # như một câu lỗi: không vào nhật ký bộ nhớ, không vào vòng tự học.
-        if not out:
-            return "(không có nội dung)"
-        return {"text": channel_context.strip_control_blocks(out), "files": []}
+        t0 = time.time()
+        written = []
+        out, _streamed, loi = "", "", []
+        _stalls, _tools, _stalled = 0, 0, False
+        for _lan in range(2):
+            _stalled = False
+            try:
+                async for ev in _consume_engine_stream(kcli.query(_hoi),
+                                                       first_timeout_s=_first_s, idle_timeout_s=_idle_s):
+                    et = ev.get("type")
+                    if et == "tool_call":
+                        _tools += 1
+                        try:
+                            written.extend(channel_context.candidate_paths_from_tool(
+                                ev.get("input") or ev.get("item") or {}))
+                        except Exception:
+                            pass
+                        await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
+                    elif et == "tool_result":
+                        await _p("✓ Nhận kết quả - đang phân tích…")
+                    elif et == "usage":
+                        usage_store.record(
+                            "grok-cli", actual_model or mcfg.get("grok_model") or "grok",
+                            ev.get("input_tokens", 0), ev.get("output_tokens", 0),
+                        )
+                        _CONTEXT_RUNTIME.record_usage(
+                            runtime_trace, ev.get("input_tokens", 0), ev.get("output_tokens", 0))
+                    elif et == "text":
+                        _streamed += ev.get("content") or ""
+                        await _p(_tg_nhap_preview(_streamed))
+                    elif et == "final":
+                        out = ev.get("content") or ""
+                    elif et == "error":
+                        loi.append(str(ev.get("content") or ""))
+                break
+            except _EngineStreamTimeout as _te:
+                _stalls += 1
+                if _te.kind == "first_output" and _lan == 0 and _tools == 0 and not (out or _streamed):
+                    await _p(localefmt.chu("↻ Grok không phản hồi, đang thử lại…", "↻ Grok stopped responding, retrying…"))
+                    loi.clear()
+                    continue
+                _stalled = True
+                loi.append(f"Grok Build CLI không phản hồi sau {int(_te.seconds)} giây ({_te.kind}).")
+                break
+        out = out or _streamed
+        return _tg_finish_turn(
+            out, brain=brain, written=written, t0=t0, sess=sess, loi=loi,
+            stalled=_stalled, bot_full=_bot_full, tools_count=_tools,
+            empty_msg="(không có nội dung)", error_prefix="⚠ Grok Build CLI lỗi: ",
+            subscription_limit_provider="grok-cli",
+        )
 
     if prov == "antigravity-cli":
         # Cùng khuôn nhánh Grok Build ngay trên: giữ object engine trong `sess` để mạch hội
         # thoại nối tiếp qua các tin nhắn mà không phải đụng SQLite.
         actual_model = api_model or None
+        _tg_mark_timing(meta, engine="antigravity", model=actual_model or "-")
         acli = sess.get("antigravity")
         if acli is None:
             acli = antigravity_cli.AntigravityCLI(cwd=_brain_root(brain), model=actual_model,
@@ -26994,37 +27641,73 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             acli.cwd = _brain_root(brain)
             acli.model = actual_model
             acli.instructions = sysprompt
-        acli.mode = "full"
-        _apply_antigravity_hub(acli, _brain_root(brain))
+        acli.mode = turn_mode
+        _goi_hub_co_mode(_apply_antigravity_hub, acli, _brain_root(brain), mode=turn_mode, bot=bool(bot))
+        _plan_account_apply(acli, "antigravity-cli", mcfg)
         if not acli.is_available():
             return ("⚠ Chưa cài Antigravity CLI trên máy chạy Javis. Cài một lần:\n"
                     f"`{antigravity_cli.lenh_cai()}`\n"
                     "Rồi gõ `agy` một lần để đăng nhập Google.")
-        _hoi = text
+        _hoi = _cli_do_sau_khac(acli, antigravity_cli, reasoning, turn_text)
         if not getattr(acli, "session_id", None):
             # Chưa có mạch native (phiên mới, hoặc vừa restart nên object engine dựng lại từ
             # đầu) thì mồi transcript đã lưu vào ĐÚNG MỘT lượt, y như dashboard vẫn làm. Có mạch
             # rồi thì engine tự nhớ, gửi lại là tốn token vô ích.
             _raw_cu, _tom_cu = _tg_lich_su_kho(store, conv_sid, text)
-            _hoi = compaction.bootstrap_prompt(_raw_cu, _hoi, summary=_tom_cu)
-        out, loi = "", []
-        async for ev in acli.query(_hoi):
-            et = ev.get("type")
-            if et == "tool_call":
-                await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
-            elif et == "final":
-                out = ev.get("content") or ""
-            elif et == "error":
-                loi.append(str(ev.get("content") or ""))
-        if not out and loi:
-            _noi = _subscription_limit_message(loi[0], "antigravity-cli")
-            return _noi or ("⚠ Antigravity CLI lỗi: " + loi[0][:400])
-        # Câu trả lời THẬT phải là dict (quy ước ở `_tg_answer`: chuỗi = thông báo lỗi). Trước 0.85.3
-        # nhánh này trả chuỗi, nên mọi câu trả lời qua Telegram/Zalo/Slack... bằng bộ não này bị lưu
-        # như một câu lỗi: không vào nhật ký bộ nhớ, không vào vòng tự học.
-        if not out:
-            return "(không có nội dung)"
-        return {"text": channel_context.strip_control_blocks(out), "files": []}
+            _moi_max_agy = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.AGY_BOOTSTRAP_MAX_CHARS
+            _hoi = compaction.bootstrap_prompt(_raw_cu, _hoi, max_chars=_moi_max_agy, summary=_tom_cu)
+        t0 = time.time()
+        written = []
+        out, _streamed, loi = "", "", []
+        _stalls, _tools, _stalled = 0, 0, False
+        for _lan in range(2):
+            _stalled = False
+            try:
+                async for ev in _consume_engine_stream(acli.query(_hoi),
+                                                       first_timeout_s=_first_s, idle_timeout_s=_idle_s):
+                    et = ev.get("type")
+                    if et == "tool_call":
+                        _tools += 1
+                        try:
+                            written.extend(channel_context.candidate_paths_from_tool(
+                                ev.get("input") or ev.get("item") or {}))
+                        except Exception:
+                            pass
+                        await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
+                    elif et == "tool_result":
+                        await _p("✓ Nhận kết quả - đang phân tích…")
+                    elif et == "usage":
+                        usage_store.record(
+                            "antigravity-cli", actual_model or mcfg.get("antigravity_model") or "antigravity",
+                            ev.get("input_tokens", 0), ev.get("output_tokens", 0),
+                        )
+                        _CONTEXT_RUNTIME.record_usage(
+                            runtime_trace, ev.get("input_tokens", 0), ev.get("output_tokens", 0))
+                    elif et == "text":
+                        _streamed += ev.get("content") or ""
+                        await _p(_tg_nhap_preview(_streamed))
+                    elif et == "final":
+                        out = ev.get("content") or ""
+                    elif et == "error":
+                        loi.append(str(ev.get("content") or ""))
+                break
+            except _EngineStreamTimeout as _te:
+                _stalls += 1
+                if _te.kind == "first_output" and _lan == 0 and _tools == 0 and not (out or _streamed):
+                    await _p(localefmt.chu("↻ Antigravity không phản hồi, đang thử lại…",
+                                           "↻ Antigravity stopped responding, retrying…"))
+                    loi.clear()
+                    continue
+                _stalled = True
+                loi.append(f"Antigravity CLI không phản hồi sau {int(_te.seconds)} giây ({_te.kind}).")
+                break
+        out = out or _streamed
+        return _tg_finish_turn(
+            out, brain=brain, written=written, t0=t0, sess=sess, loi=loi,
+            stalled=_stalled, bot_full=_bot_full, tools_count=_tools,
+            empty_msg="(không có nội dung)", error_prefix="⚠ Antigravity CLI lỗi: ",
+            subscription_limit_provider="antigravity-cli",
+        )
 
     if prov == "openai-oauth":
         # Telegram dùng cùng Codex CLI + MCP native như dashboard. Trước đây nhánh OAuth
@@ -27074,7 +27757,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             ccli.cwd = _brain_root(brain)
             ccli.model = actual_model
             ccli.instructions = sysprompt
-        _apply_codex_hub(ccli, _brain_root(brain))
+        _goi_hub_co_mode(_apply_codex_hub, ccli, _brain_root(brain), mode=turn_mode)
         _plan_account_apply(ccli, "openai-oauth")   # 0.353.0: the ChatGPT account that should run now
         ccli.steer = True   # 0.213.0: a channel turn takes messages mid-way when its gateway opened an inbox (codex_steer.py)
         # The owner's own Telegram turns keep the app-server warm like a dashboard chat (cold start was 20 to 130 s);
@@ -27091,18 +27774,12 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         written = []   # đường dẫn moi từ payload tool call (xem candidate_paths_from_tool)
         # Số đo của lượt (log "[tg timing]"): trước đây lượt Telegram không để lại số nào nên "bot chậm" không truy được.
         _do = {"warm": None, "first_ms": None, "tools": 0, "stalls": 0}
-        # Codex đã mở lượt mà im hẳn quá lâu (không chữ, không tool, không báo kết nối lại) là treo phía server/mạng:
-        # 12/11/2026 có lượt "Alo" chờ 255 s và lượt bị bỏ sau 900 s. Không có sự kiện nào nghĩa là chưa tool nào
-        # chạy, nên chạy lại cùng model là an toàn. 0 = tắt. 13/11: lượt "E yêu" im 73 s rồi mới trả lời (lượt thường 7-20 s),
-        # trần 120 s không kịp cứu nên hạ xuống 45 s.
-        try:
-            _treo_s = float(os.getenv("JAVIS_TG_CODEX_FIRST_OUTPUT_S", "45"))
-        except ValueError:
-            _treo_s = 45.0
+        _tg_mark_timing(meta, engine="codex", model=actual_model or "-")
+        _treo_s = _first_s
 
         async def _nuot_codex(prompt, bo_qua_loi_resume=False):
-            """Tiêu thụ một lượt Codex. Trả về: lượt này có chết vì resume hỏng không.
-            Treo trước sự kiện đầu tiên thì đánh dấu `_do["treo"]` và trả về sớm."""
+            """Tiêu thụ một lượt Codex qua `_consume_engine_stream`. Trả về: lượt này có chết vì resume hỏng không.
+            Treo trước sự kiện đầu tiên hoặc giữa chừng thì đánh dấu `_do["treo"]` và trả về sớm."""
             nonlocal out
             resume_hong = False
             _do["treo"] = False
@@ -27112,81 +27789,70 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                  {"role": "user", "content": prompt}],
                 provider="codex", model=actual_model,
             )
-            _gen = ccli.query(prompt).__aiter__()
-            _mo_luot = None     # lúc Codex báo đã mở lượt (sự kiện "session")
             _co_tieng = False
-            while True:
-                try:
-                    if _co_tieng or _mo_luot is None or _treo_s <= 0:
-                        ev = await _gen.__anext__()
-                    else:
-                        ev = await asyncio.wait_for(
-                            _gen.__anext__(), timeout=max(1.0, _treo_s - (time.monotonic() - _mo_luot)))
-                except StopAsyncIteration:
-                    break
-                except asyncio.TimeoutError:
-                    _do["treo"] = True
-                    _do["stalls"] += 1
-                    print(f"[tg timing] {str(conv_sid)[:12]} codex im {int(_treo_s)}s sau khi mở lượt, "
-                          f"huỷ tiến trình (lần {_do['stalls']})", file=sys.stderr)
-                    try:
-                        await _gen.aclose()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    return resume_hong
-                et = ev.get("type")
-                if et == "session":
-                    _mo_luot = time.monotonic()
-                    if _do["warm"] is None:
-                        _do["warm"] = bool(ev.get("warm"))
-                    continue
-                if not _co_tieng:
-                    _co_tieng = True
-                    if _do["first_ms"] is None:
-                        _do["first_ms"] = int((time.time() - t0) * 1000)
-                        try:
-                            _CONTEXT_RUNTIME.record_runtime_event(
-                                runtime_trace, "engine.first_output",
-                                {"engine": "codex", "ms": _do["first_ms"], "warm": bool(_do["warm"])})
-                        except Exception:  # noqa: BLE001
-                            pass
-                if et == "tool_call":
-                    _do["tools"] += 1
-                if et in ("tool_call", "item"):
+            try:
+                async for ev in _consume_engine_stream(ccli.query(prompt),
+                                                       first_timeout_s=_treo_s, idle_timeout_s=_idle_s,
+                                                       ignore_for_first=("session",)):
+                    et = ev.get("type")
+                    if et == "session":
+                        if _do["warm"] is None:
+                            _do["warm"] = bool(ev.get("warm"))
+                        continue
+                    if not _co_tieng:
+                        _co_tieng = True
+                        if _do["first_ms"] is None:
+                            _do["first_ms"] = int((time.time() - t0) * 1000)
+                            try:
+                                _CONTEXT_RUNTIME.record_runtime_event(
+                                    runtime_trace, "engine.first_output",
+                                    {"engine": "codex", "ms": _do["first_ms"], "warm": bool(_do["warm"])})
+                            except Exception:  # noqa: BLE001
+                                pass
                     if et == "tool_call":
-                        await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
-                    # Codex KHÔNG phát file_path có cấu trúc như Claude nên phải moi từ payload,
-                    # nếu không thì file nó ghi ra chỉ được gửi kèm khi tình cờ được nhắc tên.
-                    # 'item' = item lạ (vd bản vá file) - không in ra nhưng vẫn moi đường dẫn.
-                    try:
-                        written.extend(channel_context.candidate_paths_from_tool(ev.get("item")))
-                    except Exception:
-                        pass
-                elif et == "text":
-                    out += ev.get("content") or ""
-                    await _p("✍ Đang soạn câu trả lời…")
-                elif et == "retry":
-                    await _p("↻ " + claude_cli.cau_ket_noi_lai(ev.get("content")))
-                elif et == "final":
-                    out = ev.get("content") or out
-                    usage_store.record(
-                        "codex", actual_model,
-                        ev.get("tokens_in", 0), ev.get("tokens_out", 0),
-                    )
-                    _CONTEXT_RUNTIME.record_usage(
-                        runtime_trace, ev.get("tokens_in", 0), ev.get("tokens_out", 0))
-                    try:    # số đo cho quyết định xoay mạch của chatbot (compaction.nen_mach_bot)
-                        ccli._bot_last_in = int(ev.get("tokens_in") or 0)
-                        ccli._bot_turns = int(getattr(ccli, "_bot_turns", 0) or 0) + 1
-                    except (TypeError, ValueError):
-                        pass
-                elif et == "error":
-                    if ev.get("resume_failed"):
-                        resume_hong = True
-                        if bo_qua_loi_resume:
-                            continue    # còn cửa dựng lại, chưa phải lúc kêu lỗi với user
-                    loi.append(str(ev.get("content") or "Codex lỗi"))
-                    _CONTEXT_RUNTIME.note_error(runtime_trace, "codex_error_event")
+                        _do["tools"] += 1
+                    if et in ("tool_call", "item"):
+                        if et == "tool_call":
+                            await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
+                        # Codex KHÔNG phát file_path có cấu trúc như Claude nên phải moi từ payload,
+                        # nếu không thì file nó ghi ra chỉ được gửi kèm khi tình cờ được nhắc tên.
+                        # 'item' = item lạ (vd bản vá file) - không in ra nhưng vẫn moi đường dẫn.
+                        try:
+                            written.extend(channel_context.candidate_paths_from_tool(ev.get("item")))
+                        except Exception:
+                            pass
+                    elif et == "text":
+                        out += ev.get("content") or ""
+                        await _p(_tg_nhap_preview(out))
+                    elif et == "retry":
+                        await _p("↻ " + claude_cli.cau_ket_noi_lai(ev.get("content")))
+                    elif et == "final":
+                        out = ev.get("content") or out
+                        usage_store.record(
+                            "codex", actual_model,
+                            ev.get("tokens_in", 0), ev.get("tokens_out", 0),
+                        )
+                        _CONTEXT_RUNTIME.record_usage(
+                            runtime_trace, ev.get("tokens_in", 0), ev.get("tokens_out", 0))
+                        try:    # số đo cho quyết định xoay mạch của chatbot (compaction.nen_mach_bot)
+                            ccli._bot_last_in = int(ev.get("tokens_in") or 0)
+                            ccli._bot_turns = int(getattr(ccli, "_bot_turns", 0) or 0) + 1
+                        except (TypeError, ValueError):
+                            pass
+                    elif et == "error":
+                        if ev.get("resume_failed"):
+                            resume_hong = True
+                            if bo_qua_loi_resume:
+                                continue    # còn cửa dựng lại, chưa phải lúc kêu lỗi với user
+                        loi.append(str(ev.get("content") or "Codex lỗi"))
+                        _CONTEXT_RUNTIME.note_error(runtime_trace, "codex_error_event")
+            except _EngineStreamTimeout as _te:
+                _do["treo"] = True
+                _do["treo_kind"] = _te.kind
+                _do["stalls"] += 1
+                print(f"[tg timing] {str(conv_sid)[:12]} codex im {int(_te.seconds)}s ({_te.kind}), "
+                      f"huỷ tiến trình (lần {_do['stalls']})", file=sys.stderr)
+                return resume_hong
             return resume_hong
 
         # Lịch sử để dựng lại thread khi cần. Bỏ lượt cuối NẾU nó đúng là câu đang hỏi, chứ
@@ -27203,7 +27869,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                     _raw.pop()
             except Exception:
                 _raw = []
-        _hien_tai = _codex_do_sau(ccli, reasoning, text)
+        _hien_tai = _codex_do_sau(ccli, reasoning, turn_text)
         _codex_fast(ccli)
         # Chatbot: mạch trong RAM không qua kho phiên nên tự xoay ở đây khi đã phình (xem
         # compaction.BOT_CODEX_THREAD_MAX_TOKENS), mồi lại bằng vài lượt gần nhất.
@@ -27232,7 +27898,8 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             ccli.session_id = None
             loi.clear()
             await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
-        if _do.get("treo") and not out and _do["stalls"] == 1:
+        if (_do.get("treo") and not out and _do["stalls"] == 1
+                and _do.get("treo_kind") == "first_output" and _do.get("tools", 0) == 0):
             # Treo trước sự kiện đầu tiên: chạy lại ĐÚNG MỘT lần, cùng model, tiến trình mới (không đổi engine).
             await _p(localefmt.chu("↻ Codex không phản hồi, đang thử lại…", "↻ Codex stopped responding, retrying…"))
             loi.clear()
@@ -27241,20 +27908,18 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         print(f"[tg timing] {str(conv_sid)[:12]} engine=codex model={actual_model} warm={_do['warm']} "
               f"first_output_ms={_do['first_ms']} total_ms={int((time.time() - t0) * 1000)} "
               f"tools={_do['tools']} stalls={_do['stalls']}", file=sys.stderr)
-        if not out:
-            if _do.get("treo"):
-                return "⚠ " + localefmt.chu(
-                    f"Codex không phản hồi sau 2 lần chờ {int(_treo_s)} giây. Thử nhắn lại sau ít phút.",
-                    f"Codex did not respond after waiting {int(_treo_s)} s twice. Try again in a few minutes.")
-            return "⚠ " + (loi[0] if loi else "Codex không trả về nội dung nào.")
-        files = channel_context.collect_turn_files(
-            out, written, t0, cwd=_brain_root(brain), exclude=sess["sent"],
-            vault_root=_brain_root(brain),
+        _tg_mark_timing(meta, warm=_do['warm'])
+        _codex_timeout_msg = ("⚠ " + localefmt.chu(
+            f"Codex không phản hồi sau 2 lần chờ {int(_treo_s)} giây. Thử nhắn lại sau ít phút.",
+            f"Codex did not respond after waiting {int(_treo_s)} s twice. Try again in a few minutes.",
+        )) if _do.get("treo") else ""
+        return _tg_finish_turn(
+            out, brain=brain, written=written, t0=t0, sess=sess, loi=loi,
+            stalled=bool(_do.get("treo")), canh_bao=canh_bao, bot_full=_bot_full,
+            tools_count=int(_do.get("tools", 0)),
+            empty_msg="⚠ Codex không trả về nội dung nào.",
+            error_prefix="⚠ ", stalled_empty_msg=_codex_timeout_msg,
         )
-        clean_out = channel_context.strip_attached_media(
-            channel_context.strip_control_blocks(out), files, _brain_root(brain)
-        )
-        return _tg_ket(clean_out, files, canh_bao, loi, khach=_bot_full)
     if (kind == "api" and api_key) or kind == "oauth":
         label = _api_label(prov)
         ident = (f"\n\n[Sự thật hệ thống: bạn chạy qua {label}, model '{api_model}'. "
@@ -27278,59 +27943,82 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             if _tom:
                 sess["or"].append({"role": "system", "content": compaction.SUMMARY_HEADER + _tom})
             sess["or"] += _cu[-_TG_MOI_LAI_MAX:]
-        sess["or"].append({"role": "user", "content": text})
+        _api_anh = list(_owner_anh) if not bot else list((bot or {}).get("_anh") or [])
+        sess["or"].append({"role": "user", "content": turn_text})
+        _or_send = sess["or"]
+        if _api_anh and vision_input.supported(prov):
+            _parts = vision_input.user_parts(turn_text, _api_anh)
+            if _parts:
+                _or_send = sess["or"][:-1] + [{"role": "user", "content": _parts}]
         t0 = time.time()
         out = ""
         actual_model = api_model or "?"
+        _tg_mark_timing(meta, engine=prov, model=actual_model)
         loi = []
-        _pinged = False
+        written = []
+        _tools = 0
         # 0.259.0: Telegram của CHỦ có cùng hộp công cụ như dashboard (thư mục làm việc, terminal,
         # mốc khôi phục). Bot mức Toàn quyền cũng đi đường này nhưng KHÔNG nhận: terminal không
         # bao giờ thuộc về người lạ nhắn tới bot.
         _chu_tg = not bot
-        async for ev in (await _api_stream_mcp(
-                prov, api_key, api_model, sess["or"], reasoning, brain=brain,
-                mode=_muc_quyen_luot_chat(None, text) if _chu_tg else "full",
-                owner_sid=(str(conv_sid or f"{channel}-{chat_id}") if _chu_tg else ""),
-                owner_chat=(str(chat_id) if _chu_tg and channel == "telegram" else ""))):
-            if ev["type"] == "text":
-                if not _pinged:
-                    _pinged = True; await _p("✍ Đang soạn câu trả lời…")
-                out += ev["content"]
-            elif ev["type"] == "meta":
-                actual_model = ev.get("model") or actual_model   # model THẬT (OpenRouter tính tiền theo cái này)
-                _CONTEXT_RUNTIME.set_route(runtime_trace, prov, actual_model)
-            elif ev["type"] == "usage":
-                # Thiếu dòng này tới 0.9.244: mọi lượt Telegram không đi qua Codex đều không
-                # được tính vào bảng Mức dùng.
-                usage_store.record(prov, actual_model, ev.get("input", 0), ev.get("output", 0))
-                _CONTEXT_RUNTIME.record_usage(
-                    runtime_trace, ev.get("input", 0), ev.get("output", 0))
-            elif ev["type"] == "tool_call":
-                await _p(f"⚙ Đang gọi công cụ: {ev.get('name', '')}")
-            elif ev["type"] == "error":
-                # KHÔNG return ngay: một tool hỏng giữa chừng không có nghĩa là cả lượt hỏng,
-                # luồng thường chạy tiếp và vẫn ra câu trả lời. Dashboard vốn xử lý như vậy.
-                loi.append(str(ev.get("content") or "lỗi không rõ"))
-                _CONTEXT_RUNTIME.note_error(runtime_trace, "api_error_event")
-        if not out:
-            return "⚠ " + (loi[0] if loi else "Không nhận được nội dung nào.")
-        sess["or"].append({"role": "assistant", "content": out})
-        # Nén (KHÔNG cắt câm) phần cũ rơi khỏi cửa sổ, chạy NỀN. Phiên Telegram giữ lịch sử
-        # in-memory nên dùng compact_mem - bản in-memory của cơ chế nén dashboard: phần cũ vào
-        # tóm tắt thay vì bị trim cứng bỏ mất. Chạy nền vì đây là một request LLM nữa; await
-        # thẳng ở đây là bắt user ngồi chờ tóm tắt xong mới thấy câu trả lời của chính mình.
-        _tg_compact_bg(sess, prov, api_key, api_model)
-        # MCP đa-model có thể tạo ảnh/file dù engine không có tool Write native. Thu đường dẫn
-        # Markdown giống nhánh Codex/Claude để OpenRouter cũng gửi media thật qua Telegram.
-        files = channel_context.collect_turn_files(
-            out, [], t0, cwd=_brain_root(brain), exclude=sess["sent"],
-            vault_root=_brain_root(brain),
+        _stalled = False
+        for _lan in range(2):
+            _stalled = False
+            try:
+                _api_gen = await _api_stream_mcp(
+                    prov, api_key, api_model, _or_send, reasoning, brain=brain,
+                    mode=turn_mode if _chu_tg else "full",
+                    owner_sid=(str(conv_sid or f"{channel}-{chat_id}") if _chu_tg else ""),
+                    owner_chat=(str(chat_id) if _chu_tg and channel == "telegram" else ""))
+                async for ev in _consume_engine_stream(_api_gen,
+                                                       first_timeout_s=_first_s, idle_timeout_s=_idle_s):
+                    if ev["type"] == "text":
+                        out += ev["content"]
+                        await _p(_tg_nhap_preview(out))
+                    elif ev["type"] == "meta":
+                        actual_model = ev.get("model") or actual_model   # model THẬT (OpenRouter tính tiền theo cái này)
+                        _CONTEXT_RUNTIME.set_route(runtime_trace, prov, actual_model)
+                    elif ev["type"] == "usage":
+                        # Thiếu dòng này tới 0.9.244: mọi lượt Telegram không đi qua Codex đều không
+                        # được tính vào bảng Mức dùng.
+                        usage_store.record(prov, actual_model, ev.get("input", 0), ev.get("output", 0))
+                        _CONTEXT_RUNTIME.record_usage(
+                            runtime_trace, ev.get("input", 0), ev.get("output", 0))
+                    elif ev["type"] == "tool_call":
+                        _tools += 1
+                        try:
+                            written.extend(channel_context.candidate_paths_from_tool(
+                                ev.get("input") or ev.get("item") or {}))
+                        except Exception:
+                            pass
+                        await _p(f"⚙ Đang gọi công cụ: {ev.get('name', '')}")
+                    elif ev["type"] == "tool_result":
+                        await _p("✓ Nhận kết quả - đang phân tích…")
+                    elif ev["type"] == "error":
+                        # KHÔNG return ngay: một tool hỏng giữa chừng không có nghĩa là cả lượt hỏng,
+                        # luồng thường chạy tiếp và vẫn ra câu trả lời. Dashboard vốn xử lý như vậy.
+                        loi.append(str(ev.get("content") or "lỗi không rõ"))
+                        _CONTEXT_RUNTIME.note_error(runtime_trace, "api_error_event")
+                break
+            except _EngineStreamTimeout as _te:
+                if _te.kind == "first_output" and _lan == 0 and _tools == 0 and not out:
+                    await _p(localefmt.chu("↻ Kết nối không phản hồi, đang thử lại…",
+                                           "↻ Connection stopped responding, retrying…"))
+                    loi.clear()
+                    continue
+                _stalled = True
+                loi.append(f"{label} không phản hồi sau {int(_te.seconds)} giây ({_te.kind}).")
+                break
+        if out:
+            sess["or"].append({"role": "assistant", "content": out})
+            # Nén (KHÔNG cắt câm) phần cũ rơi khỏi cửa sổ, chạy NỀN.
+            _tg_compact_bg(sess, prov, api_key, api_model)
+        _tg_mark_timing(meta, model=actual_model)
+        return _tg_finish_turn(
+            out, brain=brain, written=written, t0=t0, sess=sess, loi=loi,
+            stalled=_stalled, bot_full=_bot_full, tools_count=_tools,
+            empty_msg="⚠ Không nhận được nội dung nào.", error_prefix="⚠ ",
         )
-        clean_out = channel_context.strip_attached_media(
-            channel_context.strip_control_blocks(out), files, _brain_root(brain)
-        )
-        return _tg_ket(clean_out, files, "", loi, khach=_bot_full)
     else:
         _goc = _brain_root(brain)
         if sess["cli"] is None or getattr(sess["cli"], "cwd", None) != _goc:
@@ -27344,16 +28032,20 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # Cùng luật với nhánh CLI của web: tên model nhà khác không đưa cho `claude`.
         cli.model = ((api_model if prov == "anthropic-cli" else "")
                      or mcfg.get("claude_model") or None)
-        _apply_mcp(cli, brain=brain)
+        cli.mode = turn_mode
+        _tg_mark_timing(meta, engine="claude", model=cli.model or "default")
+        _goi_hub_co_mode(_apply_mcp, cli, mode=turn_mode, brain=brain)
         _plan_account_apply(cli, "anthropic-cli", mcfg)   # 0.353.0: the Claude account that should run now
         t0 = time.time()
         written = []   # file agent ghi bằng tool Write trong lượt này (ứng viên auto-gửi)
         out = ""
         _streamed = ""   # phần đã stream - phương án dự phòng khi luồng đứt trước 'final'
         loi = []
-        _pinged = False
-        _cli_prompt = _gio_luot_noi_mach(cli, _cli_do_sau(cli, reasoning, text))
+        _tools = 0
+        _treo_kind = ""
+        _cli_prompt = _gio_luot_noi_mach(cli, _cli_do_sau(cli, reasoning, turn_text))
         _cli_fast(cli)
+        _claude_warm_key = str(conv_sid or f"telegram-{chat_id}")
         if not getattr(cli, "session_id", None):
             # Chưa có mạch native (phiên mới, hoặc vừa restart nên object engine dựng lại từ
             # đầu) thì mồi transcript đã lưu vào ĐÚNG MỘT lượt, y như dashboard vẫn làm. Có mạch
@@ -27367,47 +28059,56 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             provider="cli", model=cli.model or mcfg.get("claude_model") or "mặc định",
         )
         async def _chay_claude(prompt):
-            """Một lần gọi `claude`. Trả True nếu mạch cũ không còn (resume trượt)."""
-            nonlocal out, _streamed, _pinged
+            """Một lần gọi `claude` qua `_consume_engine_stream`. Trả True nếu mạch cũ không còn (resume trượt)."""
+            nonlocal out, _streamed, _tools, _treo_kind
             resume_failed = False
+            _treo_kind = ""
             # A command Claude Code leaves running in a Telegram turn is adopted and reported back (tien_trinh_nen).
             claude_warm.mark_background(cli, getattr(cli, "tag", ""))
-            async for ev in claude_warm.cold_query(cli, prompt):   # 07/11/2026: a lost thread by exit code too
-                et = ev["type"]
-                if et == "final":
-                    out = ev.get("content") or out
-                    # Thiếu dòng này tới 0.9.244 (xem nhánh API ngay trên): lượt Telegram qua
-                    # Claude Code không được tính vào bảng Mức dùng.
-                    usage_store.record("cli", cli.model or mcfg.get("claude_model") or "mặc định",
-                                       ev.get("tokens_in", 0), ev.get("tokens_out", 0),
-                                       ev.get("cost_usd") or 0)
-                    _CONTEXT_RUNTIME.record_usage(
-                        runtime_trace, ev.get("tokens_in", 0), ev.get("tokens_out", 0))
-                elif et == "tool_call":
-                    nm = ev.get("name", "")
-                    if nm in ("Write", "NotebookEdit"):
-                        fp = (ev.get("input") or {}).get("file_path") or (ev.get("input") or {}).get("notebook_path")
-                        if fp:
-                            written.append(str(fp))
-                    # Nhặt rộng cả đường dẫn lẫn trong lệnh Bash; tầng sau lọc "có thật + vừa đổi".
-                    try:
-                        written.extend(channel_context.candidate_paths_from_tool(ev.get("input") or {}))
-                    except Exception:
-                        pass
-                    await _p(f"⚙ Đang gọi: {nm}")
-                elif et == "tool_result":
-                    await _p("✓ Nhận kết quả - đang phân tích…")
-                elif et == "text":
-                    _streamed += ev.get("content") or ""
-                    if not _pinged:
-                        _pinged = True; await _p("✍ Đang soạn câu trả lời…")
-                elif et == "error":
-                    if ev.get("resume_failed"):
-                        resume_failed = True      # mồi lại ngay dưới, không tính là lỗi của lượt
+            try:
+                async for ev in _consume_engine_stream(claude_warm.query(cli, prompt, _claude_warm_key),
+                                                       first_timeout_s=_first_s, idle_timeout_s=_idle_s):
+                    et = ev["type"]
+                    if et == "warm":
+                        _tg_mark_timing(meta, warm=bool(ev.get("warm")))
                         continue
-                    # Xem nhánh API: lỗi giữa lượt không chí mạng, cứ chạy tiếp rồi báo ở cuối.
-                    loi.append(str(ev.get("content") or "lỗi không rõ"))
-                    _CONTEXT_RUNTIME.note_error(runtime_trace, "cli_error_event")
+                    if et == "final":
+                        out = ev.get("content") or out
+                        # Thiếu dòng này tới 0.9.244 (xem nhánh API ngay trên): lượt Telegram qua
+                        # Claude Code không được tính vào bảng Mức dùng.
+                        usage_store.record("cli", cli.model or mcfg.get("claude_model") or "mặc định",
+                                           ev.get("tokens_in", 0), ev.get("tokens_out", 0),
+                                           ev.get("cost_usd") or 0)
+                        _CONTEXT_RUNTIME.record_usage(
+                            runtime_trace, ev.get("tokens_in", 0), ev.get("tokens_out", 0))
+                    elif et == "tool_call":
+                        _tools += 1
+                        nm = ev.get("name", "")
+                        if nm in ("Write", "NotebookEdit"):
+                            fp = (ev.get("input") or {}).get("file_path") or (ev.get("input") or {}).get("notebook_path")
+                            if fp:
+                                written.append(str(fp))
+                        # Nhặt rộng cả đường dẫn lẫn trong lệnh Bash; tầng sau lọc "có thật + vừa đổi".
+                        try:
+                            written.extend(channel_context.candidate_paths_from_tool(ev.get("input") or {}))
+                        except Exception:
+                            pass
+                        await _p(f"⚙ Đang gọi: {nm}")
+                    elif et == "tool_result":
+                        await _p("✓ Nhận kết quả - đang phân tích…")
+                    elif et == "text":
+                        _streamed += ev.get("content") or ""
+                        await _p(_tg_nhap_preview(_streamed))
+                    elif et == "error":
+                        if ev.get("resume_failed"):
+                            resume_failed = True      # mồi lại ngay dưới, không tính là lỗi của lượt
+                            continue
+                        # Xem nhánh API: lỗi giữa lượt không chí mạng, cứ chạy tiếp rồi báo ở cuối.
+                        loi.append(str(ev.get("content") or "lỗi không rõ"))
+                        _CONTEXT_RUNTIME.note_error(runtime_trace, "cli_error_event")
+            except _EngineStreamTimeout as _te:
+                _treo_kind = _te.kind
+                loi.append(f"Claude Code không phản hồi sau {int(_te.seconds)} giây ({_te.kind}).")
             return resume_failed
 
         _co_mach = bool(getattr(cli, "session_id", None))
@@ -27419,50 +28120,29 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             cli.session_id = None
             _raw_cu2, _tom_cu2 = _tg_lich_su_kho(store, conv_sid, text)
             await _chay_claude(compaction.bootstrap_prompt(_raw_cu2, _cli_prompt, summary=_tom_cu2))
+        if _treo_kind == "first_output" and _tools == 0 and not (out or _streamed):
+            await _p(localefmt.chu("↻ Claude không phản hồi, đang thử lại…", "↻ Claude stopped responding, retrying…"))
+            loi.clear()
+            await _chay_claude(_cli_prompt)
         out = out or _streamed
-        if not out:
-            return "⚠ " + (loi[0] if loi else "Engine không trả về nội dung nào.")
-        # Link file → dạng khung chat/Telegram mở được, ưu tiên file vừa ghi trong lượt này.
-        try:
-            out = _chuan_hoa_link_file(_brain_root(brain), out,
-                                       _files_vua_ghi(_brain_root(brain), written, t0))
-        except Exception as _e:
-            print(f"[link file telegram] {type(_e).__name__}: {_e}", file=sys.stderr)
-        # File sinh ra trong lượt → bot gửi đính kèm SAU câu trả lời (xem telegram_bot._handle_turn).
-        # vault_root = brain phiên này: ảnh Javis tạo nhúng dạng ![](attachments/x.png) (path tương
-        # đối) được resolve về gốc vault để tự đính kèm về ĐÚNG người đang chat, khỏi phải curl.
-        files = channel_context.collect_turn_files(out, written, t0,
-                                                   cwd=_brain_root(brain), exclude=sess["sent"],
-                                                   vault_root=_brain_root(brain))
-        # Lọc SAU collect_turn_files: hàm đó dò đường dẫn file trong text gốc, lọc trước là mất dấu.
-        clean_out = channel_context.strip_attached_media(
-            channel_context.strip_control_blocks(out), files, _brain_root(brain)
+        return _tg_finish_turn(
+            out, brain=brain, written=written, t0=t0, sess=sess, loi=loi,
+            stalled=bool(_treo_kind), bot_full=_bot_full, tools_count=_tools,
+            empty_msg="⚠ Engine không trả về nội dung nào.", error_prefix="⚠ ",
         )
-        return _tg_ket(clean_out, files, "", loi, khach=_bot_full)
 
 
 async def _tg_help_text(brain):
     return (
         "🤖 Javis Telegram\n\n"
-        "Lệnh:\n"
-        "/status - engine, model, vault, trạng thái\n"
-        "/skills - liệt kê skill\n"
-        "/agents - liệt kê agent + việc đang chạy\n"
-        "/workflows - liệt kê workflow\n"
-        "/model - xem/đổi model: gõ /model để chọn bằng nút (mọi nhà cung cấp đã kết nối), hoặc /model <tên model>\n"
-        "/model ghim - khoá Telegram vào model đang dùng (web đổi không kéo theo) · /model theo - bỏ ghim\n"
-        "/brain - xem/đổi brain (vault) cho riêng phiên của bạn (vd /brain hoặc /brain <tên>)\n"
-        "/cli - engine Claude (có MCP/skill)\n"
-        "/or - engine OpenRouter (chat + MCP đa-model)\n"
-        "/retry - gửi lại câu gần nhất\n"
-        "/usage - token và chi phí Javis đã dùng\n"
-        "/tasks - việc nền đang chạy, xếp hàng, bị kẹt\n"
-        "/memory - mục lục bộ nhớ dài hạn của brain\n"
-        "/plan <việc> - chỉ lập kế hoạch, chưa làm gì ra ngoài\n"
-        "/reset - hội thoại mới · /stop - dừng\n\n"
-        "Gửi tin thường để hỏi Javis. ChatGPT/Codex và OpenRouter đều dùng được MCP của Javis.\n"
-        "Gõ /tên-skill để gọi skill (cần engine Claude CLI).\n"
-        "Gửi file/ảnh vào đây để Javis đọc. File Javis tạo ra sẽ tự gửi lại cho bạn ở đây."
+        "9 lệnh cốt lõi (/):\n"
+        "/menu - bảng điều khiển (Lịch, Cộng sự, Tệp, Trạng thái, Hệ thống)\n"
+        "/tabs · /work - chọn tab web & xem tiến độ việc tab\n"
+        "/tasks - việc nền đang chạy/chờ duyệt (/tasks all: mọi brain)\n"
+        "/model · /brain - đổi model (/model ghim) hoặc đổi brain\n"
+        "/stop · /reset · /restart - dừng lượt, phiên mới, khởi động lại\n\n"
+        "Mở /menu hoặc gõ tay khi cần: /loops · /agent · /files · /status\n"
+        "Nhắn tự nhiên để trò chuyện, gửi ảnh/tệp trực tiếp, hoặc gõ /tên-skill để gọi skill."
     )
 
 
@@ -27475,7 +28155,7 @@ async def _tg_skills_text(brain):
     if not sk:
         return "Vault chưa có skill nào trong skills/."
     lines = [f"/{s['slug']} - {(s.get('description') or '')[:60]}" for s in sk[:30]]
-    return "🧩 Skill có sẵn (gõ /slug để gọi, cần engine Claude CLI):\n" + "\n".join(lines)
+    return "🧩 Skill có sẵn (gõ /slug để gọi trên mọi bộ não):\n" + "\n".join(lines)
 
 
 # ---- Menu chọn model (inline keyboard Telegram) - kiểu Hermes: chọn provider
@@ -27684,11 +28364,793 @@ def _tg_brain_kb(brains, chat_key):
     return {"inline_keyboard": rows}
 
 
+def _tg_tasks_kb(view: dict, *, all_mode: bool = False):
+    """Dựng bàn phím inline cho `/tasks`: duyệt/cấp quyền, huỷ việc, bật tự vận hành, đổi phạm vi brain."""
+    if all_mode:
+        return {"inline_keyboard": [[{"text": "🧠 Chỉ brain này", "callback_data": "tk:cur"}]]}
+    if not isinstance(view, dict):
+        return None
+    cot = view.get("columns") or {}
+    blocked = (cot.get("blocked") or []) + (cot.get("review") or []) + (view.get("blocked") or [])
+    queued = (cot.get("ready") or []) + (cot.get("todo") or []) + (cot.get("triage") or []) + (view.get("queued") or [])
+    running = (cot.get("running") or []) + (view.get("in_progress") or [])
+    rows = []
+    seen_approve = set()
+    for t in blocked[:4]:
+        tid = str(t.get("id") or "")
+        if not tid or tid in seen_approve:
+            continue
+        seen_approve.add(tid)
+        title = str(t.get("title") or tid)[:24]
+        rows.append([{"text": f"✅ Cho phép & Chạy tiếp: {title}", "callback_data": f"tk:approve:{tid}"}])
+    seen_cancel = set()
+    for t in (blocked + queued + running)[:4]:
+        tid = str(t.get("id") or "")
+        if not tid or tid in seen_cancel:
+            continue
+        seen_cancel.add(tid)
+        title = str(t.get("title") or tid)[:28]
+        rows.append([{"text": f"⏹ Huỷ việc: {title}", "callback_data": f"tk:cancel:{tid}"}])
+    che_do = str(view.get("orchestration") or "").lower()
+    if che_do in ("off", "manual") and (blocked or queued):
+        rows.append([{"text": "▶ Bật AI tự vận hành", "callback_data": "tk:orch_on"}])
+    if blocked or queued or running:
+        rows.append([{"text": "⚠️ Huỷ toàn bộ việc đang chờ", "callback_data": "tk:bulk_ask"}])
+    rows.append([{"text": "🌐 Xem mọi brain", "callback_data": "tk:all"}])
+    return {"inline_keyboard": rows}
+
+
+def _tg_workflows_kb(wfs: list):
+    """Dựng bàn phím inline `[▶ Chạy: <Tên workflow>]` cho `/workflows`."""
+    rows = []
+    for w in (wfs or [])[:12]:
+        slug = str(w.get("slug") or w.get("name") or "").strip()
+        if not slug:
+            continue
+        name = str(w.get("name") or slug)[:32]
+        rows.append([{"text": f"▶ Chạy: {name}", "callback_data": f"wf:{slug}"[:64]}])
+    return {"inline_keyboard": rows} if rows else None
+
+
+async def _tg_enqueue_workflow(brain: str, slug_or_name: str, note: str, chat_key: str) -> dict:
+    """Xếp hàng và kích hoạt một workflow vào `tasks_feature` ngay từ Telegram."""
+    wfs = workflows_index(brain) or []
+    q = (slug_or_name or "").strip().lower()
+    hit = (next((w for w in wfs if str(w.get("slug") or "").lower() == q
+                 or str(w.get("name") or "").lower() == q), None)
+           or next((w for w in wfs if q in str(w.get("slug") or "").lower()
+                    or q in str(w.get("name") or "").lower()), None))
+    if not hit:
+        avail = ", ".join(str(w.get("slug") or w.get("name")) for w in wfs[:10])
+        return {"ok": False, "reply": f"⚠ Không tìm thấy workflow '{slug_or_name}'."
+                                      + (f" Có sẵn: {avail}" if avail else "")}
+    slug = str(hit.get("slug") or hit.get("name") or slug_or_name).strip()
+    wf_name = str(hit.get("name") or slug).strip()
+    title = f"Workflow: {wf_name}"
+    intent = (note or "").strip() or f"Thực thi workflow {wf_name} ({slug})"
+    try:
+        tid = await asyncio.to_thread(
+            tasks_feature.enqueue,
+            brain, title, intent, f"wf:{slug}", 1, None, False, "telegram", str(chat_key), "auto", "full",
+        )
+        # Bật tự vận hành cho brain nếu đang tắt để workflow chạy ngay không nằm kẹt ở hàng đợi.
+        try:
+            root = tasks_feature._ensure(brain)
+            if tasks_feature.store.board_mode(root) == "off":
+                await asyncio.to_thread(tasks_feature.store.set_orchestration, root, "auto")
+                await tasks_feature._asnapshot(root)
+            tasks_feature.wake()
+        except Exception:
+            pass
+    except Exception as exc:
+        return {"ok": False, "reply": f"⚠ Không xếp hàng được workflow '{wf_name}': {type(exc).__name__}: {exc}"}
+    return {"ok": True, "id": tid, "name": wf_name, "slug": slug,
+            "reply": f"🚀 Đã kích hoạt workflow '{wf_name}' (mã việc: {tid}). Kết quả sẽ gửi về khung chat này khi xong."}
+
+
+async def _tg_loops_view_and_kb(brain: str) -> tuple[str, dict | None]:
+    """Liệt kê các vòng lặp (`loop_feature`) và lịch nhắc hẹn (`reminders_feature`) kèm nút điều khiển thống nhất."""
+    try:
+        bname = brain_label.display(_brain_root(brain))
+    except Exception:
+        bname = str(brain or "brain")
+    lines = [f"🔁 Vòng lặp & Lịch nhắc hẹn ({bname})"]
+    rows = []
+    try:
+        loops = await asyncio.to_thread(loop_feature.list_loops, brain)
+    except Exception:
+        loops = []
+    if loops:
+        lines.append(f"\nVòng lặp tự động ({len(loops)}):")
+        for lp in loops[:8]:
+            slug = str(lp.get("slug") or "")
+            name = str(lp.get("name") or slug)[:40]
+            en = bool(lp.get("enabled"))
+            iv = int(lp.get("interval_min") or 60)
+            st_icon = "🟢 đang bật" if en else "⏸ đang tắt"
+            lines.append(f"  • {name} ({st_icon}, mỗi {iv} phút)")
+            if slug:
+                rows.append([
+                    {"text": f"{'⏸ Tắt' if en else '🟢 Bật'}: {name[:18]}", "callback_data": f"lp:toggle:{slug}"[:64]},
+                    {"text": f"▶ Chạy: {name[:16]}", "callback_data": f"lp:run:{slug}"[:64]},
+                ])
+    else:
+        lines.append("\nVòng lặp tự động: chưa có.")
+    try:
+        rems = await asyncio.to_thread(reminders_feature.live_views, brain)
+    except Exception:
+        rems = []
+    if rems:
+        lines.append(f"\nLịch nhắc & việc hẹn giờ ({len(rems)}):")
+        for rm in rems[:8]:
+            rid = str(rm.get("id") or "")
+            lbl = str(rm.get("label") or rm.get("text") or rid)[:40]
+            paused = (rm.get("status") == "paused")
+            when = str(rm.get("due_human") or rm.get("cron_human") or rm.get("cron") or "")
+            st_icon = "⏸ tạm dừng" if paused else "⏰ đang chờ"
+            lines.append(f"  • {lbl} ({st_icon}{', ' + when if when else ''})")
+            if rid:
+                p_cb = f"rm:pause:{rid}"
+                r_cb = f"rm:run:{rid}"
+                c_cb = f"rm:cancel:{rid}"
+                if max(len(p_cb.encode("utf-8")), len(r_cb.encode("utf-8")), len(c_cb.encode("utf-8"))) > 64:
+                    p_cb = _tg_put_ref("rmlp", rid)
+                    r_cb = _tg_put_ref("rmlr", rid)
+                    c_cb = _tg_put_ref("rmlc", rid)
+                rows.append([
+                    {"text": f"{'🟢 Tiếp' if paused else '⏸ Dừng'}: {lbl[:12]}", "callback_data": p_cb},
+                    {"text": "▶ Chạy", "callback_data": r_cb},
+                    {"text": "✕ Huỷ", "callback_data": c_cb},
+                ])
+    else:
+        lines.append("\nLịch nhắc & việc hẹn giờ: chưa có.")
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_doctor_text(brain: str) -> str:
+    """Kiểm tra nhanh 4 hạng mục sức khoẻ của Javis cho lệnh `/doctor` trên Telegram."""
+    lines = ["🩺 Chẩn đoán sức khoẻ Javis (/doctor)\n"]
+    # 1. Trạng thái kênh Telegram
+    tg_cfg = cfgmod.read_settings().get("telegram", {}) or {}
+    tg_running = bool(_TG_BOT and _TG_BOT._task and not _TG_BOT._task.done())
+    tg_st = getattr(_TG_BOT, "status", "off") if _TG_BOT else ("configured" if tg_cfg.get("token") else "off")
+    tg_err = getattr(_TG_BOT, "last_error", "") if _TG_BOT else ""
+    _tg_metrics = []
+    if _TG_BOT:
+        _lu = float(getattr(_TG_BOT, "last_update_at", 0.0) or 0.0)
+        _tg_metrics.append(f"tin cuối: {max(0, int(time.time() - _lu))}s trước" if _lu > 0 else "chưa có tin mới")
+        _errs_1h = _TG_BOT.errors_last_hour() if hasattr(_TG_BOT, "errors_last_hour") else 0
+        _tg_metrics.append(f"lỗi 1h: {_errs_1h}")
+        _tg_metrics.append(f"tự khởi động lại: {getattr(_TG_BOT, 'loop_restarts', 0)}")
+    lines.append(f"1. Kênh Telegram: {'🟢 đang chạy' if tg_running else '⚪ ' + str(tg_st)}"
+                 + (f" ({', '.join(_tg_metrics)})" if _tg_metrics else "")
+                 + (f" (lỗi gần nhất: {tg_err[:80]})" if tg_err else ""))
+    # 2. Máy chủ MCP đang bật
+    try:
+        conns = [c for c in mcp_store.list_connections() if c.get("enabled")]
+        if conns:
+            names = ", ".join(str(c.get("name") or c.get("id") or "?") for c in conns[:8])
+            lines.append(f"2. Kết nối MCP: 🟢 {len(conns)} kết nối đang bật ({names}).")
+        else:
+            lines.append("2. Kết nối MCP: ⚪ chưa bật kết nối MCP ngoài nào (công cụ nội bộ vẫn hoạt động).")
+    except Exception as exc:
+        lines.append(f"2. Kết nối MCP: ⚠ không kiểm tra được ({type(exc).__name__}).")
+    # 3. Trạng thái các bộ não / gói thuê bao
+    try:
+        m = cfgmod.read_settings().get("model", {}) or {}
+        prov_cur, mdl_cur = _model_current()
+        subs = []
+        for pid, lb in (("anthropic-cli", "Claude Code"), ("openai-oauth", "ChatGPT/Codex"),
+                        ("grok-cli", "Grok Build"), ("antigravity-cli", "Antigravity"),
+                        ("openrouter", "OpenRouter")):
+            ready = _tg_prov_ready(pid, m)
+            subs.append(f"{lb}: {'✓' if ready else '✗'}")
+        lines.append(f"3. Bộ não: đang dùng {_tg_prov_label(prov_cur)} ({mdl_cur}) · " + " | ".join(subs))
+    except Exception as exc:
+        lines.append(f"3. Bộ não: ⚠ lỗi kiểm tra ({type(exc).__name__}).")
+    # 4. Việc nền đang chạy / bị kẹt trên toàn hệ thống
+    try:
+        views = await asyncio.to_thread(tasks_feature.all_board_views)
+        n_run, n_blk, n_q = 0, 0, 0
+        for item in views or []:
+            v = (item or {}).get("view") if isinstance((item or {}).get("view"), dict) else (item or {})
+            cot = v.get("columns") or {}
+            n_run += len(cot.get("running") or []) + len(v.get("in_progress") or [])
+            n_blk += len(cot.get("blocked") or []) + len(cot.get("review") or []) + len(v.get("blocked") or [])
+            n_q += len(cot.get("ready") or []) + len(cot.get("todo") or []) + len(cot.get("triage") or []) + len(v.get("queued") or [])
+        if n_blk:
+            lines.append(f"4. Việc nền: ⚠ có {n_blk} việc đang chờ duyệt/bị chặn, {n_run} đang chạy, {n_q} chờ (gõ /tasks all để xử lý).")
+        else:
+            lines.append(f"4. Việc nền: 🟢 không có việc bị kẹt ({n_run} đang chạy, {n_q} trong hàng đợi).")
+    except Exception as exc:
+        lines.append(f"4. Việc nền: ⚠ không đọc được bảng việc ({type(exc).__name__}).")
+    return "\n".join(lines)
+
+
+# ---- Stage E (E3/E4/E5/E6): remote control views, 60s confirm, owner guard, audit ----
+_TG_CONFIRM_TTL_S = 60.0
+_TG_PENDING_CONFIRM: dict[str, dict] = {}
+_TG_REF_MAP: dict[str, str] = {}
+_TG_REF_MAX = 500
+_TG_FILE_PAGE = 8
+_TG_MAX_SEND_BYTES = 45 * 1024 * 1024
+_TG_KV_SECRET_RE = re.compile(
+    r"(?i)\b((?:token|bot_token|api[_-]?key|secret|password|passwd|auth)\s*[:=]\s*)([^\s,;'\"]{4,})"
+)
+_TG_BEARER_RE = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._-]{6,})")
+_TG_CONTROL_CMDS = {
+    "menu", "start",
+    "tabs", "work", "latency", "send",
+    "connections", "plugins", "reminders", "projects", "files",
+    "inbox", "logs", "settings", "restart",
+    "tasks", "viec", "workflows", "loops", "schedule",
+    "model", "brain", "vault",
+    "reset", "new", "clear", "stop", "doctor",
+}
+
+
+def _tg_sanitize_audit_text(text: str) -> str:
+    """Redact credentials, tokens, and API keys from Telegram logs and audits."""
+    s = _redact_secrets(str(text or ""))
+    s = _TG_BEARER_RE.sub(r"\1***", s)
+    s = _TG_KV_SECRET_RE.sub(r"\1***", s)
+    return s
+
+
+def _tg_put_ref(prefix: str, value: str) -> str:
+    """Store a compact callback reference token (8 hex chars) for long IDs or paths."""
+    import hashlib
+    key = f"{prefix}:{hashlib.sha1(value.encode('utf-8')).hexdigest()[:8]}"
+    if len(_TG_REF_MAP) >= _TG_REF_MAX:
+        for k in list(_TG_REF_MAP)[: _TG_REF_MAX // 4]:
+            _TG_REF_MAP.pop(k, None)
+    _TG_REF_MAP[key] = value
+    return key
+
+
+def _tg_record_control_audit(action: str, result: str, chat: str = "", user_id: str = "", detail: str = "") -> None:
+    """Append a sanitized control action entry to tg_control_audit.jsonl."""
+    try:
+        sd = Path(cfgmod.STATE_DIR)
+        sd.mkdir(parents=True, exist_ok=True)
+        path = sd / "tg_control_audit.jsonl"
+        rec = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "chat": str(chat or ""),
+            "user": str(user_id or ""),
+            "action": _tg_sanitize_audit_text(str(action or "")[:64]),
+            "result": str(result or "")[:32],
+            "detail": _tg_sanitize_audit_text(str(detail or "")[:160]),
+        }
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _tg_read_control_audit(limit: int = 12) -> list[dict]:
+    """Read newest sanitized Telegram control audit records."""
+    out: list[dict] = []
+    try:
+        path = Path(cfgmod.STATE_DIR) / "tg_control_audit.jsonl"
+        if not path.is_file():
+            return out
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return out
+    for raw in reversed(lines):
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        out.append({
+            "ts": str(rec.get("ts") or ""),
+            "chat": str(rec.get("chat") or ""),
+            "user": str(rec.get("user") or ""),
+            "action": _tg_sanitize_audit_text(str(rec.get("action") or "")),
+            "result": str(rec.get("result") or ""),
+            "detail": _tg_sanitize_audit_text(str(rec.get("detail") or "")),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _tg_owner_cmd_allowed(cmd: str, chat_key: str, meta: dict | None) -> bool:
+    """Enforce owner user IDs for Telegram control commands in groups and explicit owner lists."""
+    if not isinstance(meta, dict):
+        return True
+    plat = str(meta.get("platform") or "").strip().lower()
+    if plat and plat != "telegram":
+        return True
+    if cmd not in _TG_CONTROL_CMDS:
+        return True
+    frm_id = str(meta.get("user_id") or "").strip()
+    chat_type = str(meta.get("chat_type") or "").strip().lower()
+    is_group = str(chat_key).startswith("-") or chat_type in ("group", "supergroup")
+    if _TG_BOT is not None:
+        owners = _TG_BOT._owner_user_ids_set()
+        has_explicit = _TG_BOT._has_explicit_owners()
+    else:
+        tcfg = cfgmod.read_settings().get("telegram", {}) or {}
+        explicit = tg_parse_ids(tcfg.get("owner_user_ids"))
+        env_raw = os.getenv("JAVIS_TG_OWNER_IDS", "").strip()
+        if explicit:
+            owners, has_explicit = set(explicit), True
+        elif env_raw:
+            owners, has_explicit = {x.strip() for x in env_raw.split(",") if x.strip()}, True
+        else:
+            owners = {c for c in tg_parse_ids(tcfg.get("chat_id")) if not str(c).startswith("-")}
+            own_c = str(tcfg.get("owner_chat_id") or "").strip()
+            if own_c and not own_c.startswith("-"):
+                owners.add(own_c)
+            has_explicit = False
+    if is_group:
+        if not frm_id or frm_id not in owners:
+            _tg_record_control_audit(f"cmd:{cmd}", "denied", chat=chat_key, user_id=frm_id, detail="group non-owner")
+            return False
+    elif frm_id and owners and frm_id not in owners and (has_explicit or frm_id != str(chat_key)):
+        _tg_record_control_audit(f"cmd:{cmd}", "denied", chat=chat_key, user_id=frm_id, detail="dm non-owner")
+        return False
+    return True
+
+
+def _tg_purge_expired_confirms(now: float | None = None) -> None:
+    cur = time.monotonic() if now is None else now
+    for k in [k for k, v in _TG_PENDING_CONFIRM.items() if float(v.get("expires") or 0) <= cur]:
+        _TG_PENDING_CONFIRM.pop(k, None)
+
+
+def _tg_issue_confirm(kind: str, payload: dict, chat_key: str, prompt: str) -> dict:
+    """Create a 60-second two-step confirmation prompt and inline keyboard."""
+    _tg_purge_expired_confirms()
+    tok = secrets.token_hex(4)
+    _TG_PENDING_CONFIRM[tok] = {
+        "kind": kind,
+        "payload": payload,
+        "chat": str(chat_key),
+        "expires": time.monotonic() + _TG_CONFIRM_TTL_S,
+    }
+    kb = {"inline_keyboard": [[
+        {"text": "✅ Xác nhận (60s)", "callback_data": f"cf:ok:{tok}"},
+        {"text": "✕ Huỷ bỏ", "callback_data": f"cf:no:{tok}"},
+    ]]}
+    return {"text": prompt, "reply": prompt, "reply_markup": kb, "token": tok}
+
+
+def _tg_consume_confirm(tok: str, chat_key: str) -> tuple[dict | None, str]:
+    now = time.monotonic()
+    item = _TG_PENDING_CONFIRM.pop(tok, None)
+    _tg_purge_expired_confirms(now)
+    if not item:
+        return None, "missing_or_expired"
+    if float(item.get("expires") or 0) <= now:
+        return None, "expired"
+    if str(item.get("chat") or "") != str(chat_key):
+        _TG_PENDING_CONFIRM[tok] = item
+        return None, "wrong_chat"
+    return item, ""
+
+
+def _tg_trigger_server_restart() -> bool:
+    """Spawn a detached worker that restarts Javis Server cleanly after returning the reply."""
+    import subprocess
+    import updater as _updater
+    mode = _updater.service_mode()
+    port = str(os.getenv("JAVIS_PORT", "7777"))
+    pid = os.getpid()
+    srv_dir = str(Path(__file__).resolve().parent)
+    code = (
+        "import sys, time; "
+        f"sys.path.insert(0, {srv_dir!r}); "
+        "import updater; "
+        "time.sleep(0.8); "
+        f"updater.stop_server({mode!r}, server_pid={pid}, port={port!r}); "
+        f"updater.start_server({mode!r}, port={port!r})"
+    )
+    args = [sys.executable, "-c", code]
+    if os.name == "nt":
+        subprocess.Popen(args, cwd=str(PROJECT_ROOT), creationflags=0x00000008 | 0x00000200)
+    else:
+        subprocess.Popen(args, cwd=str(PROJECT_ROOT), start_new_session=True)
+    return True
+
+
+def _tg_collect_bulk_cancel_ids(view: dict) -> list[str]:
+    if not isinstance(view, dict):
+        return []
+    cot = view.get("columns") or {}
+    bucket = (
+        (cot.get("blocked") or [])
+        + (cot.get("review") or [])
+        + (view.get("blocked") or [])
+        + (cot.get("ready") or [])
+        + (cot.get("todo") or [])
+        + (cot.get("triage") or [])
+        + (view.get("queued") or [])
+        + (cot.get("running") or [])
+        + (view.get("in_progress") or [])
+    )
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in bucket:
+        tid = str((t or {}).get("id") or "").strip()
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+    return out
+
+
+async def _tg_cancel_one_task(brain: str, tid: str) -> None:
+    if hasattr(tasks_feature, "cancel"):
+        await asyncio.to_thread(tasks_feature.cancel, tid)
+        return
+    root = tasks_feature._ensure(brain)
+    t_obj = await asyncio.to_thread(tasks_feature.store.get_task, tid)
+    t_root = str((t_obj or {}).get("brain_root") or root)
+    worker = tasks_feature._workers.get(tid)
+    if worker and not worker.done():
+        cancel_all(f"dispatch:{tid}")
+        worker.cancel()
+    else:
+        await asyncio.to_thread(tasks_feature.store.move, tid, "cancelled", "telegram cancel")
+    await tasks_feature._asnapshot(t_root)
+
+
+async def _tg_connections_view_and_kb() -> tuple[str, dict | None]:
+    conns = await asyncio.to_thread(mcp_store.list_connections)
+    lines = ["🔌 Kết nối & MCP Servers:"]
+    rows = []
+    if conns:
+        lines.append(f"\nKết nối ({len(conns)}):")
+        for c in conns[:16]:
+            cid = str(c.get("id") or "")
+            name = str(c.get("label") or c.get("name") or cid)[:32]
+            en = bool(c.get("enabled"))
+            st = "🟢 bật" if en else "⚪ tắt"
+            lines.append(f"  • {name} ({st})")
+            if cid:
+                cb = f"cn:c:{cid}"
+                if len(cb.encode("utf-8")) > 64:
+                    cb = _tg_put_ref("cnc", cid)
+                rows.append([{"text": f"{'⏸ Tắt' if en else '🟢 Bật'}: {name[:24]}", "callback_data": cb}])
+    else:
+        lines.append("\nChưa có kết nối hay MCP server nào được cấu hình.")
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_plugins_view_and_kb(brain: str) -> tuple[str, dict | None]:
+    root = _brain_root(brain)
+    try:
+        items = await asyncio.to_thread(plugins_host.describe, root)
+    except Exception:
+        items = []
+    bname = brain_label.display(root)
+    lines = [f"🧩 Plugins ({bname}):"]
+    rows = []
+    visible = [p for p in (items or []) if not p.get("removed")]
+    if not visible:
+        lines.append("\nChưa có plugin nào.")
+        return "\n".join(lines), None
+    for p in visible[:12]:
+        slug = str(p.get("slug") or "")
+        name = str(p.get("name") or slug)[:30]
+        en = bool(p.get("enabled"))
+        tcnt = int(p.get("tools_count") or len(p.get("tools") or []))
+        lines.append(f"  • {name} ({'🟢 bật' if en else '⚪ tắt'}, {tcnt} tool)")
+        if slug:
+            t_cb = f"pl:t:{slug}"
+            r_cb = f"pl:r:{slug}"
+            if len(t_cb.encode("utf-8")) > 64 or len(r_cb.encode("utf-8")) > 64:
+                t_cb = _tg_put_ref("plt", slug)
+                r_cb = _tg_put_ref("plr", slug)
+            rows.append([
+                {"text": f"{'⏸ Tắt' if en else '🟢 Bật'}: {name[:20]}", "callback_data": t_cb},
+                {"text": f"🗑 Gỡ: {name[:14]}", "callback_data": r_cb},
+            ])
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_status_health_lines() -> list[str]:
+    """Return brief MCP and global task counts for /status without blocking the loop."""
+    extra: list[str] = []
+    try:
+        conns = await asyncio.to_thread(mcp_store.list_connections)
+        en = sum(1 for c in (conns or []) if c.get("enabled"))
+        extra.append(f"MCP bật: {en}/{len(conns or [])}")
+    except Exception:
+        pass
+    try:
+        views = await asyncio.to_thread(tasks_feature.all_board_views)
+        n_run = n_blk = n_q = 0
+        for item in views or []:
+            v = (item or {}).get("view") if isinstance((item or {}).get("view"), dict) else (item or {})
+            cot = v.get("columns") or {}
+            n_run += len(cot.get("running") or []) + len(v.get("in_progress") or [])
+            n_blk += len(cot.get("blocked") or []) + len(cot.get("review") or []) + len(v.get("blocked") or [])
+            n_q += len(cot.get("ready") or []) + len(cot.get("todo") or []) + len(cot.get("triage") or []) + len(v.get("queued") or [])
+        line = f"Việc nền toàn cục: {n_run} chạy · {n_q} chờ"
+        if n_blk:
+            line += f" · ⚠ {n_blk} cần duyệt/kẹt"
+        extra.append(line)
+    except Exception:
+        pass
+    return extra
+
+
+async def _tg_projects_view_and_kb(brain: str, query: str = "") -> tuple[str, dict | None]:
+    st = get_store()
+    bname = brain_label.display(_brain_root(brain))
+    projs = await asyncio.to_thread(st.list_projects, brain=brain)
+    q = (query or "").strip().lower()
+    if q and projs:
+        hit = next(
+            (p for p in projs if q in (str(p.get("id") or "").lower(), str(p.get("name") or "").lower())),
+            None,
+        ) or next((p for p in projs if q in str(p.get("name") or "").lower()), None)
+        if hit:
+            return await _tg_project_detail_view_and_kb(str(hit.get("id") or ""))
+    lines = [f"📁 Projects ({bname}):"]
+    rows = []
+    if not projs:
+        lines.append("\nBrain này chưa có project nào.")
+        return "\n".join(lines), None
+    for p in projs[:12]:
+        pid = str(p.get("id") or "")
+        name = str(p.get("name") or pid)[:32]
+        fcnt = int(p.get("file_count") or 0)
+        lcnt = int(p.get("link_count") or 0)
+        lines.append(f"  • {name} ({fcnt} tệp, {lcnt} liên kết)")
+        if pid:
+            cb = f"pj:v:{pid}"
+            if len(cb.encode("utf-8")) > 64:
+                cb = _tg_put_ref("pjv", pid)
+            rows.append([{"text": f"📖 Xem: {name[:28]}", "callback_data": cb}])
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_project_detail_view_and_kb(pid: str) -> tuple[str, dict]:
+    p = await asyncio.to_thread(get_store().get_project_full, pid)
+    if not p:
+        return "⚠ Không tìm thấy project này.", {"inline_keyboard": [[{"text": "‹ Danh sách", "callback_data": "pj:list"}]]}
+    name = str(p.get("name") or pid)
+    instr = str(p.get("instructions") or "").strip()
+    files = p.get("files") or []
+    links = p.get("links") or []
+    lines = [f"📁 Project: {name}"]
+    if instr:
+        lines.append(f"\nHướng dẫn:\n{instr[:600]}")
+    if files:
+        lines.append(f"\nTệp đính kèm ({len(files)}):")
+        for f in files[:10]:
+            lines.append(f"  • {f.get('name') or f.get('path') or '?'}")
+    if links:
+        lines.append(f"\nLiên kết ({len(links)}):")
+        for lk in links[:8]:
+            lines.append(f"  • {lk.get('title') or lk.get('url') or '?'}")
+    return "\n".join(lines), {"inline_keyboard": [[{"text": "‹ Danh sách projects", "callback_data": "pj:list"}]]}
+
+
+def _tg_safe_brain_rel(brain: str, rel_path: str = "") -> tuple[Path, Path, str]:
+    broot = Path(_brain_root(brain)).resolve()
+    clean = str(rel_path or "").replace("\\", "/").strip("/")
+    target = (broot / clean).resolve() if clean else broot
+    if target != broot and broot not in target.parents:
+        raise ValueError("Path escapes brain root")
+    norm_rel = "" if target == broot else str(target.relative_to(broot)).replace("\\", "/")
+    return broot, target, norm_rel
+
+
+def _tg_files_view_and_kb_sync(brain: str, rel_path: str = "", page: int = 0) -> tuple[str, dict | None]:
+    broot, target, norm_rel = _tg_safe_brain_rel(brain, rel_path)
+    if not target.exists():
+        return f"⚠ Không tìm thấy đường dẫn: `{norm_rel or '/'}`", None
+    if target.is_file():
+        return f"📄 {target.name} ({target.stat().st_size} bytes)", None
+    skip = {".git", "node_modules", "__pycache__", ".venv", ".obsidian", ".trash"}
+    entries = []
+    for item in sorted(target.iterdir(), key=lambda x: (x.is_file(), x.name.lower())):
+        if item.name.startswith(".") and item.name not in (".claude",):
+            continue
+        if item.name in skip:
+            continue
+        try:
+            r_item = str(item.resolve().relative_to(broot)).replace("\\", "/")
+        except ValueError:
+            continue
+        entries.append((item, r_item))
+    total = len(entries)
+    pages = max(1, (total + _TG_FILE_PAGE - 1) // _TG_FILE_PAGE)
+    page = max(0, min(page, pages - 1))
+    chunk = entries[page * _TG_FILE_PAGE : (page + 1) * _TG_FILE_PAGE]
+    bname = brain_label.display(broot)
+    lines = [f"🗂 Tệp trong {bname}: /{norm_rel or ''} (trang {page + 1}/{pages})"]
+    rows = []
+    if norm_rel:
+        parent_rel = str(Path(norm_rel).parent).replace("\\", "/")
+        if parent_rel == ".":
+            parent_rel = ""
+        rows.append([{"text": "⬆ Thư mục cha", "callback_data": f"{_tg_put_ref('fld', parent_rel)}:0"}])
+    if not chunk:
+        lines.append("\n(Thư mục trống)")
+    for item, r_item in chunk:
+        if item.is_dir():
+            lines.append(f"  📁 {item.name}/")
+            rows.append([{"text": f"📁 {item.name[:32]}/", "callback_data": f"{_tg_put_ref('fld', r_item)}:0"}])
+        else:
+            sz = item.stat().st_size
+            lines.append(f"  📄 {item.name} ({sz} B)")
+            rows.append([{"text": f"📥 Tải: {item.name[:28]}", "callback_data": _tg_put_ref("flf", r_item)}])
+    if pages > 1:
+        nav = []
+        cur_tok = _tg_put_ref("fld", norm_rel)
+        if page > 0:
+            nav.append({"text": "◀", "callback_data": f"{cur_tok}:{page - 1}"})
+        nav.append({"text": f"{page + 1}/{pages}", "callback_data": "noop"})
+        if page < pages - 1:
+            nav.append({"text": "▶", "callback_data": f"{cur_tok}:{page + 1}"})
+        rows.append(nav)
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_inbox_view_and_kb() -> tuple[str, dict | None]:
+    items = await asyncio.to_thread(inbox.danh_sach, 12)
+    unread = await asyncio.to_thread(inbox.so_chua_doc)
+    lines = [f"🔔 Hộp thư thông báo ({unread} chưa đọc):"]
+    rows = []
+    if not items:
+        lines.append("\nHộp thư đang trống.")
+        return "\n".join(lines), None
+    unread_btns = 0
+    for it in items[:10]:
+        iid = str(it.get("id") or "")
+        is_read = bool(it.get("read"))
+        title = _tg_sanitize_audit_text(str(it.get("title") or it.get("text") or "Thông báo")[:55])
+        lines.append(f"  {'⚪' if is_read else '🔵'} {title}")
+        if (not is_read) and iid and unread_btns < 4:
+            cb = f"in:r:{iid}"
+            if len(cb.encode("utf-8")) > 64:
+                cb = _tg_put_ref("inr", iid)
+            rows.append([{"text": f"✓ Đánh dấu đã đọc: {title[:20]}", "callback_data": cb}])
+            unread_btns += 1
+    if unread > 0:
+        rows.append([{"text": "✅ Đánh dấu đọc tất cả", "callback_data": "in:all"}])
+    return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
+
+
+async def _tg_logs_text() -> str:
+    ctrl = await asyncio.to_thread(_tg_read_control_audit, 10)
+    sec = await asyncio.to_thread(security_log.recent, 8)
+    hub = await asyncio.to_thread(mcp_hub.audit_tail, 8)
+    lines = ["📜 Nhật ký điều khiển & lỗi gần đây (đã che bí mật):"]
+    if ctrl:
+        lines.append(f"\nĐiều khiển Telegram ({len(ctrl)}):")
+        for c in ctrl[:8]:
+            d = f" ({c['detail']})" if c.get("detail") else ""
+            lines.append(f"  • [{c.get('ts', '')}] {c.get('action', '')} -> {c.get('result', '')}{d}")
+    if sec:
+        lines.append(f"\nBảo mật ({len(sec)}):")
+        for s in sec[:6]:
+            ev = _tg_sanitize_audit_text(str(s.get("event") or ""))
+            dt = _tg_sanitize_audit_text(str(s.get("detail") or s.get("reason") or ""))[:80]
+            lines.append(f"  • [{s.get('ts', '')}] {ev}" + (f": {dt}" if dt else ""))
+    if hub:
+        lines.append(f"\nMCP Hub ({len(hub)}):")
+        for h in hub[:6]:
+            tn = _tg_sanitize_audit_text(str(h.get("tool") or h.get("conn_id") or ""))
+            st = "ok" if h.get("ok", True) else _tg_sanitize_audit_text(str(h.get("error") or "err"))[:60]
+            lines.append(f"  • [{h.get('ts', '')}] {tn} ({st})")
+    if len(lines) == 1:
+        lines.append("\nChưa ghi nhận nhật ký hay lỗi nào.")
+    return _tg_sanitize_audit_text("\n".join(lines))
+
+
+def _tg_settings_view_and_kb() -> tuple[str, dict]:
+    t = cfgmod.read_settings().get("telegram", {}) or {}
+    trace = _tg_trace_mode(t)
+    voice = _tg_voice_reply_mode(t)
+    edit_on = (
+        bool(_TG_BOT.edit_in_place)
+        if (_TG_BOT is not None and getattr(_TG_BOT, "edit_in_place", None) is not None)
+        else (bool(t["edit_in_place"]) if ("edit_in_place" in t and t.get("edit_in_place") is not None)
+              else TelegramBot._edit_in_place_enabled())
+    )
+    owners = str(t.get("owner_user_ids") or os.getenv("JAVIS_TG_OWNER_IDS", "") or "(theo chat_id)").strip()
+    lines = [
+        "⚙️ Cài đặt nhanh Telegram:",
+        f"  • Trace bước chạy: {trace}",
+        f"  • Trả lời thoại (TTS): {voice}",
+        f"  • Sửa tin tại chỗ (edit-in-place): {'bật' if edit_on else 'tắt'}",
+        f"  • Catch-up lúc khởi động: {os.getenv('JAVIS_TG_CATCHUP_MIN', '15')} phút",
+        f"  • Owner user IDs: {owners}",
+    ]
+    kb = {"inline_keyboard": [
+        [{"text": f"🔄 Trace: {trace}", "callback_data": "sg:trace"}],
+        [{"text": f"🔊 Voice reply: {voice}", "callback_data": "sg:voice"}],
+        [{"text": f"✏️ Sửa tại chỗ: {'bật' if edit_on else 'tắt'}", "callback_data": "sg:edit"}],
+    ]}
+    return "\n".join(lines), kb
+
+
+def _tg_reset_agent_sessions(chat_key: str) -> None:
+    """Reset per-agent conversation sessions linked to `chat_key`."""
+    pre = str(chat_key) + "@"
+    for k in {k for k in list(_TG_SESS) + list(_TG_SID_MAP) if str(k).startswith(pre)}:
+        s = _tg_session(k)
+        _tg_ngat_mach(s)
+        s["or"] = None
+        s["last"] = None
+        s["sid"] = None
+        _tg_quen_sid(s)
+
+
+async def _tg_execute_confirmed(item: dict, chat_key: str) -> dict:
+    """Execute a 2-step confirmed destructive action and write audit entry."""
+    kind = str(item.get("kind") or "")
+    pl = item.get("payload") or {}
+    if kind == "chat_reset":
+        await _tg_command("reset", "", chat_key)
+        _tg_reset_agent_sessions(chat_key)
+        _tg_record_control_audit("confirm:chat_reset", "ok", chat=chat_key)
+        return {
+            "text": "🔄 Đã bắt đầu hội thoại mới (chỉ phiên của bạn).",
+            "reply_markup": {"inline_keyboard": [[{"text": "🏠 Menu", "callback_data": "mn:home"}]]},
+            "alert": "Đã reset hội thoại",
+        }
+    if kind == "server_restart":
+        await asyncio.to_thread(_tg_trigger_server_restart)
+        _tg_record_control_audit("confirm:server_restart", "ok", chat=chat_key)
+        return {
+            "text": "🔄 Đã xác nhận. Javis Server đang khởi động lại trong nền…",
+            "reply_markup": {"inline_keyboard": []},
+            "alert": "Đang khởi động lại",
+        }
+    if kind == "conn_toggle":
+        ctype = pl.get("type")
+        cid = str(pl.get("id") or "")
+        if ctype == "conn":
+            await asyncio.to_thread(mcp_store.toggle_connection, cid)
+        else:
+            await asyncio.to_thread(mcp_store.toggle_server, cid)
+        mcp_hub.invalidate_cache()
+        _tg_record_control_audit(f"confirm:conn_disable:{cid}", "ok", chat=chat_key)
+        txt, kb = await _tg_connections_view_and_kb()
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Đã tắt kết nối"}
+    if kind == "plugin_remove":
+        slug = str(pl.get("slug") or "")
+        brain = str(pl.get("brain") or "brain")
+        await asyncio.to_thread(plugins_host.set_removed, slug, True)
+        mcp_hub.invalidate_cache()
+        _tg_record_control_audit(f"confirm:plugin_remove:{slug}", "ok", chat=chat_key)
+        txt, kb = await _tg_plugins_view_and_kb(brain)
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": f"Đã gỡ plugin {slug}"}
+    if kind == "tasks_bulk_cancel":
+        brain = str(pl.get("brain") or "brain")
+        tids = list(pl.get("tids") or [])
+        for tid in tids:
+            try:
+                await _tg_cancel_one_task(brain, tid)
+            except Exception:
+                pass
+        _tg_record_control_audit("confirm:tasks_bulk_cancel", "ok", chat=chat_key, detail=f"count={len(tids)}")
+        view = await asyncio.to_thread(tasks_feature.board_view, brain)
+        kb = _tg_tasks_kb(view) or {"inline_keyboard": []}
+        return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": kb, "alert": f"Đã huỷ {len(tids)} việc"}
+    return {"text": "⚠ Hành động không hợp lệ.", "reply_markup": {"inline_keyboard": []}, "alert": "Lỗi"}
+
+
 async def _tg_callback(data, chat=None):
     """Xử lý khi user bấm nút inline. Trả {'text','reply_markup','alert'} hoặc None.
     chat = chat_id người bấm → nút brain chỉ đổi cho PHIÊN của họ (model vẫn đổi toàn cục)."""
     data = data or ""
     chat_key = str(chat or "default")
+    brain = _tg_brain(chat_key)
+    if data.startswith("tc:"):
+        return await telegram_control.callback(data, chat_key, brain)
+    if data.startswith("mn:"):
+        return await telegram_menu.callback(data, chat_key, brain)
     if data == "mx":
         return {"text": "Đã đóng bảng chọn model.", "alert": "Đã đóng"}
     # ---- nút chọn brain (bs:<idx> | bx) - tác động PHIÊN của người bấm ----
@@ -27709,6 +29171,359 @@ async def _tg_callback(data, chat=None):
                 "alert": "Đã đổi brain"}
     if data == "noop":
         return None   # nút chỉ-hiển-thị (số trang) - answer callback cho tắt spinner, không sửa tin
+    if data.startswith("ask:"):
+        item = _TG_ASK_MAP.pop(data, None)
+        if not item:
+            return {"alert": "Nút lựa chọn đã cũ, hãy nhắn trực tiếp câu trả lời"}
+        item_chat = str(item.get("chat") or "")
+        if item_chat and chat_key != "default" and item_chat != chat_key:
+            _TG_ASK_MAP[data] = item
+            return {"alert": "Nút lựa chọn thuộc cuộc chat khác"}
+        lbl = str(item.get("lbl") or item.get("val") or "")
+        val = str(item.get("val") or lbl)
+        _tg_record_control_audit("cb:ask", "ok", chat=chat_key, detail=lbl[:60])
+        return {
+            "text": f"✓ Đã chọn: {lbl}",
+            "reply_markup": {"inline_keyboard": []},
+            "ask": val,
+            "alert": f"Đã chọn: {lbl[:32]}",
+        }
+    # ---- nút điều khiển bảng việc (/tasks): tk:approve:<id>, tk:cancel:<id>, tk:orch_on ----
+    if data == "tk:orch_on":
+        try:
+            if hasattr(tasks_feature, "set_orchestration"):
+                await asyncio.to_thread(tasks_feature.set_orchestration, brain, "auto")
+            else:
+                root = tasks_feature._ensure(brain)
+                await asyncio.to_thread(tasks_feature.store.set_orchestration, root, "auto")
+                await tasks_feature._asnapshot(root)
+                tasks_feature.wake()
+            view = await asyncio.to_thread(tasks_feature.board_view, brain)
+            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+                    "alert": "Đã bật AI tự vận hành"}
+        except Exception as exc:
+            return {"alert": f"Lỗi bật tự vận hành: {type(exc).__name__}"}
+    if data.startswith("tk:approve:"):
+        tid = data.split(":", 2)[2].strip()
+        try:
+            if hasattr(tasks_feature, "approve"):
+                await asyncio.to_thread(tasks_feature.approve, tid)
+            else:
+                root = tasks_feature._ensure(brain)
+                t_obj = await asyncio.to_thread(tasks_feature.store.get_task, tid)
+                if not t_obj:
+                    return {"alert": "Không tìm thấy việc này"}
+                t_root = str(t_obj.get("brain_root") or root)
+                if str(t_obj.get("block_kind") or "") == "capability":
+                    await asyncio.to_thread(tasks_feature.store.grant_full, tid)
+                elif str(t_obj.get("status") or "") == "review":
+                    await asyncio.to_thread(tasks_feature.store.move, tid, "done", "telegram approve")
+                else:
+                    await asyncio.to_thread(tasks_feature.store.move, tid, "ready", "telegram approve")
+                if tasks_feature.store.board_mode(t_root) == "off":
+                    await asyncio.to_thread(tasks_feature.store.set_orchestration, t_root, "auto")
+                await tasks_feature._asnapshot(t_root)
+                tasks_feature.wake()
+            view = await asyncio.to_thread(tasks_feature.board_view, brain)
+            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+                    "alert": "Đã cấp quyền & cho chạy tiếp"}
+        except Exception as exc:
+            return {"alert": f"Lỗi duyệt việc: {type(exc).__name__}"}
+    if data.startswith("tk:cancel:"):
+        tid = data.split(":", 2)[2].strip()
+        try:
+            await _tg_cancel_one_task(brain, tid)
+            _tg_record_control_audit(f"cb:tk:cancel:{tid}", "ok", chat=chat_key)
+            view = await asyncio.to_thread(tasks_feature.board_view, brain)
+            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+                    "alert": "Đã huỷ việc"}
+        except Exception as exc:
+            return {"alert": f"Lỗi huỷ việc: {type(exc).__name__}"}
+    if data == "tk:all":
+        try:
+            _views = await asyncio.to_thread(tasks_feature.all_board_views)
+        except Exception as exc:
+            return {"alert": f"Lỗi đọc việc toàn cục: {type(exc).__name__}"}
+        return {"text": lenh_he_thong.dinh_dang_viec_all(_views),
+                "reply_markup": _tg_tasks_kb({}, all_mode=True),
+                "alert": "Đang xem mọi brain"}
+    if data == "tk:cur":
+        try:
+            view = await asyncio.to_thread(tasks_feature.board_view, brain)
+        except Exception as exc:
+            return {"alert": f"Lỗi đọc bảng việc: {type(exc).__name__}"}
+        return {"text": lenh_he_thong.dinh_dang_viec(view),
+                "reply_markup": _tg_tasks_kb(view) or {"inline_keyboard": []},
+                "alert": "Chỉ brain hiện tại"}
+    if data == "tk:bulk_ask":
+        view = await asyncio.to_thread(tasks_feature.board_view, brain)
+        tids = _tg_collect_bulk_cancel_ids(view)
+        if not tids:
+            return {"alert": "Không có việc đang chờ hoặc đang chạy"}
+        c = _tg_issue_confirm(
+            "tasks_bulk_cancel",
+            {"brain": brain, "tids": tids},
+            chat_key,
+            f"⚠️ Xác nhận huỷ toàn bộ {len(tids)} việc trong brain hiện tại? (hiệu lực 60s)",
+        )
+        return {"text": c["text"], "reply_markup": c["reply_markup"], "alert": "Cần xác nhận 2 bước"}
+    # ---- Stage E4: 2-step 60s confirmation callbacks (cf:ok:<tok>, cf:no:<tok>) ----
+    if data.startswith("cf:no:"):
+        tok = data.split(":", 2)[2].strip()
+        _TG_PENDING_CONFIRM.pop(tok, None)
+        _tg_record_control_audit("confirm:cancel", "cancelled", chat=chat_key)
+        return {"text": "❎ Đã huỷ thao tác.", "reply_markup": {"inline_keyboard": []}, "alert": "Đã huỷ"}
+    if data.startswith("cf:ok:"):
+        tok = data.split(":", 2)[2].strip()
+        item, err = _tg_consume_confirm(tok, chat_key)
+        if not item:
+            msg_exp = (
+                "⌛ Xác nhận đã hết hạn (60s). Gõ lại lệnh nếu vẫn muốn thực hiện."
+                if err in ("expired", "missing_or_expired")
+                else "⚠ Xác nhận này thuộc phiên chat khác."
+            )
+            _tg_record_control_audit("confirm:ok", f"rejected:{err}", chat=chat_key)
+            return {"text": msg_exp, "reply_markup": {"inline_keyboard": []}, "alert": "Không hợp lệ hoặc hết hạn"}
+        return await _tg_execute_confirmed(item, chat_key)
+    # ---- Stage E3: /connections callbacks (cn:c:<id>, cn:s:<id>, cnc:<hash>, cns:<hash>) ----
+    if data.startswith(("cn:c:", "cn:s:", "cnc:", "cns:")):
+        if data.startswith("cn:c:"):
+            ctype, cid = "conn", data.split(":", 2)[2].strip()
+        elif data.startswith("cn:s:"):
+            ctype, cid = "server", data.split(":", 2)[2].strip()
+        elif data.startswith("cnc:"):
+            ctype, cid = "conn", _TG_REF_MAP.get(data, "")
+        else:
+            ctype, cid = "server", _TG_REF_MAP.get(data, "")
+        if not cid:
+            return {"alert": "Danh sách đã cũ, hãy gõ /connections lại"}
+        items = await asyncio.to_thread(mcp_store.list_connections if ctype == "conn" else mcp_store.list_servers)
+        cur = next((x for x in (items or []) if str(x.get("id") or "") == cid), None)
+        if not cur:
+            return {"alert": "Không tìm thấy kết nối này"}
+        cur_en = bool(cur.get("enabled", True if ctype == "server" else False))
+        name = str(cur.get("name") or cid)
+        if cur_en:
+            c = _tg_issue_confirm(
+                "conn_toggle",
+                {"type": ctype, "id": cid},
+                chat_key,
+                f"⚠️ Kết nối '{name}' đang hoạt động. Xác nhận TẮT kết nối này? (60s)",
+            )
+            return {"text": c["text"], "reply_markup": c["reply_markup"], "alert": "Cần xác nhận tắt"}
+        if ctype == "conn":
+            await asyncio.to_thread(mcp_store.toggle_connection, cid)
+        else:
+            await asyncio.to_thread(mcp_store.toggle_server, cid)
+        mcp_hub.invalidate_cache()
+        _tg_record_control_audit(f"cb:conn_enable:{cid}", "ok", chat=chat_key)
+        txt, kb = await _tg_connections_view_and_kb()
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": f"Đã bật {name}"}
+    # ---- Stage E3: /plugins callbacks (pl:t:<slug>, pl:r:<slug>, plt:<hash>, plr:<hash>) ----
+    if data.startswith(("pl:t:", "pl:r:", "plt:", "plr:")):
+        is_remove = data.startswith(("pl:r:", "plr:"))
+        if data.startswith(("pl:t:", "pl:r:")):
+            slug = data.split(":", 2)[2].strip()
+        else:
+            slug = _TG_REF_MAP.get(data, "")
+        if not slug or not plugins_host.valid_slug(slug):
+            return {"alert": "Plugin không hợp lệ, hãy gõ /plugins lại"}
+        root = _brain_root(brain)
+        if is_remove:
+            c = _tg_issue_confirm(
+                "plugin_remove",
+                {"slug": slug, "brain": brain},
+                chat_key,
+                f"⚠️ Xác nhận GỠ plugin '{slug}'? Tool của plugin sẽ ngừng hoạt động (60s).",
+            )
+            return {"text": c["text"], "reply_markup": c["reply_markup"], "alert": "Cần xác nhận gỡ plugin"}
+        items = await asyncio.to_thread(plugins_host.describe, root)
+        cur = next((p for p in (items or []) if str(p.get("slug") or "") == slug), None)
+        if not cur:
+            return {"alert": f"Không tìm thấy plugin '{slug}'"}
+        want = not bool(cur.get("enabled"))
+        res_pl = await asyncio.to_thread(plugins_host.set_enabled, slug, want, root)
+        if not res_pl.get("ok"):
+            return {"alert": str(res_pl.get("note") or res_pl.get("error") or "Không đổi được plugin")}
+        mcp_hub.invalidate_cache()
+        _tg_record_control_audit(f"cb:plugin:{'enable' if want else 'disable'}:{slug}", "ok", chat=chat_key)
+        txt, kb = await _tg_plugins_view_and_kb(brain)
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []},
+                "alert": f"Đã {'bật' if want else 'tắt'} {slug}"}
+    # ---- Unified /loops & /reminders callbacks ----
+    if data.startswith(("rm2:p:", "rm2:r:", "rm2:c:", "rmp:", "rmr:", "rmc:", "rm:pause:", "rm:run:", "rm:cancel:", "rmlp:", "rmlr:", "rmlc:")):
+        if data.startswith("rm2:"):
+            parts = data.split(":", 2)
+            op = parts[1] if len(parts) > 2 else ""
+            rid = parts[2].strip() if len(parts) > 2 else ""
+        elif data.startswith("rm:"):
+            parts = data.split(":", 2)
+            op = {"pause": "p", "run": "r", "cancel": "c"}.get(parts[1] if len(parts) > 2 else "", "")
+            rid = parts[2].strip() if len(parts) > 2 else ""
+        else:
+            prefix, _ = data.split(":", 1)
+            op = {"rmp": "p", "rmr": "r", "rmc": "c", "rmlp": "p", "rmlr": "r", "rmlc": "c"}[prefix]
+            rid = _TG_REF_MAP.get(data, "")
+        if not rid or not op:
+            return {"alert": "Lịch nhắc đã cũ, hãy gõ /loops lại"}
+        try:
+            if op == "p":
+                rems = await asyncio.to_thread(reminders_feature.live_views, brain)
+                cur = next((r for r in (rems or []) if str(r.get("id") or "") == rid), None)
+                want_pause = not (cur and cur.get("status") == "paused")
+                res = await asyncio.to_thread(reminders_feature.pause, brain, rid, want_pause)
+                if not res.get("ok"):
+                    return {"alert": str(res.get("error") or "Không tìm thấy lịch nhắc")}
+                _tg_record_control_audit(f"cb:reminder:{'pause' if want_pause else 'resume'}:{rid}", "ok", chat=chat_key)
+                al = "Đã tạm dừng lịch nhắc" if want_pause else "Đã tiếp tục lịch nhắc"
+            elif op == "r":
+                res = await reminders_feature.run_now(brain, rid)
+                if isinstance(res, dict) and not res.get("ok", True):
+                    return {"alert": str(res.get("error") or "Không chạy được lịch nhắc")}
+                _tg_record_control_audit(f"cb:reminder:run:{rid}", "ok", chat=chat_key)
+                al = "Đã chạy ngay lịch nhắc"
+            else:
+                ok = await asyncio.to_thread(reminders_feature.cancel, brain, rid)
+                if not ok:
+                    return {"alert": "Không tìm thấy hoặc lịch nhắc đã kết thúc"}
+                _tg_record_control_audit(f"cb:reminder:cancel:{rid}", "ok", chat=chat_key)
+                al = "Đã huỷ lịch nhắc"
+            txt, kb = await _tg_loops_view_and_kb(brain)
+            return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": al}
+        except Exception as exc:
+            return {"alert": f"Lỗi lịch nhắc: {type(exc).__name__}"}
+    # ---- Stage E3: /projects callbacks (pj:list, pj:v:<id>, pjv:<hash>) ----
+    if data == "pj:list":
+        txt, kb = await _tg_projects_view_and_kb(brain)
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Danh sách projects"}
+    if data.startswith(("pj:v:", "pjv:")):
+        pid = data.split(":", 2)[2].strip() if data.startswith("pj:v:") else _TG_REF_MAP.get(data, "")
+        if not pid:
+            return {"alert": "Project đã cũ, hãy gõ /projects lại"}
+        txt, kb = await _tg_project_detail_view_and_kb(pid)
+        _tg_record_control_audit(f"cb:project:view:{pid}", "ok", chat=chat_key)
+        return {"text": txt, "reply_markup": kb, "alert": "Chi tiết project"}
+    # ---- Stage E3: /files callbacks (fld:<hash>:<page>, flf:<hash>) ----
+    if data.startswith("fld:"):
+        parts = data.split(":")
+        tok_key = ":".join(parts[:2])
+        rel = _TG_REF_MAP.get(tok_key)
+        if rel is None:
+            return {"alert": "Phiên duyệt tệp đã cũ, hãy gõ /files lại"}
+        try:
+            pg = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            pg = 0
+        try:
+            txt, kb = await asyncio.to_thread(_tg_files_view_and_kb_sync, brain, rel, pg)
+        except ValueError:
+            return {"alert": "Đường dẫn ngoài brain"}
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Đã mở thư mục"}
+    if data.startswith("flf:"):
+        rel = _TG_REF_MAP.get(data)
+        if rel is None:
+            return {"alert": "Tệp đã cũ, hãy gõ /files lại"}
+        try:
+            _, target, norm_rel = _tg_safe_brain_rel(brain, rel)
+        except ValueError:
+            return {"alert": "Đường dẫn ngoài brain"}
+        if not target.is_file():
+            return {"alert": "Tệp không còn tồn tại"}
+        if target.stat().st_size > _TG_MAX_SEND_BYTES:
+            return {"alert": "Tệp quá lớn để gửi qua Telegram (>45MB)"}
+        _tg_record_control_audit("cb:files:download", "ok", chat=chat_key, detail=norm_rel)
+        return {"alert": f"Đang gửi {target.name}", "send_file": str(target), "caption": f"📄 {norm_rel}"}
+    # ---- Stage E3: /inbox callbacks (in:all, in:r:<id>, inr:<hash>) ----
+    if data == "in:all":
+        changed = await asyncio.to_thread(inbox.doc_het)
+        _tg_record_control_audit("cb:inbox:read_all", "ok", chat=chat_key, detail=f"changed={changed}")
+        txt, kb = await _tg_inbox_view_and_kb()
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": f"Đã đánh dấu {changed} thư"}
+    if data.startswith(("in:r:", "inr:")):
+        iid = data.split(":", 2)[2].strip() if data.startswith("in:r:") else _TG_REF_MAP.get(data, "")
+        if not iid:
+            return {"alert": "Hộp thư đã cũ, hãy gõ /inbox lại"}
+        await asyncio.to_thread(inbox.danh_dau_doc, iid)
+        _tg_record_control_audit(f"cb:inbox:read:{iid}", "ok", chat=chat_key)
+        txt, kb = await _tg_inbox_view_and_kb()
+        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Đã đánh dấu đã đọc"}
+    # ---- Stage E3: /settings callbacks (sg:trace, sg:voice, sg:edit) ----
+    if data.startswith("sg:"):
+        s = cfgmod.read_settings()
+        t = s.setdefault("telegram", {})
+        act = data.split(":", 1)[1].strip()
+        if act == "trace":
+            order = ("off", "tools", "all")
+            cur = _tg_trace_mode(t)
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "tools"
+            t["trace"] = nxt
+            os.environ["JAVIS_TG_TRACE"] = nxt
+            if _TG_BOT is not None:
+                _TG_BOT.trace_mode = nxt
+            cfgmod.write_settings(s)
+            _tg_record_control_audit("cb:settings:trace", "ok", chat=chat_key, detail=nxt)
+            al = f"Trace -> {nxt}"
+        elif act == "voice":
+            cur = _tg_voice_reply_mode(t)
+            nxt = "auto" if cur == "off" else "off"
+            t["voice_reply"] = nxt
+            if _TG_BOT is not None:
+                _TG_BOT.voice_reply_mode = nxt
+            cfgmod.write_settings(s)
+            _tg_record_control_audit("cb:settings:voice_reply", "ok", chat=chat_key, detail=nxt)
+            al = f"Voice reply -> {nxt}"
+        elif act == "edit":
+            cur_on = (
+                bool(_TG_BOT.edit_in_place)
+                if (_TG_BOT is not None and getattr(_TG_BOT, "edit_in_place", None) is not None)
+                else (bool(t["edit_in_place"]) if ("edit_in_place" in t and t.get("edit_in_place") is not None)
+                      else TelegramBot._edit_in_place_enabled())
+            )
+            nxt_on = not cur_on
+            t["edit_in_place"] = nxt_on
+            os.environ["JAVIS_TG_EDIT_IN_PLACE"] = "1" if nxt_on else "0"
+            if _TG_BOT is not None:
+                _TG_BOT.edit_in_place = nxt_on
+            cfgmod.write_settings(s)
+            _tg_record_control_audit("cb:settings:edit_in_place", "ok", chat=chat_key, detail="on" if nxt_on else "off")
+            al = f"Sửa tại chỗ -> {'bật' if nxt_on else 'tắt'}"
+        else:
+            return {"alert": "Cài đặt không hợp lệ"}
+        txt, kb = _tg_settings_view_and_kb()
+        return {"text": txt, "reply_markup": kb, "alert": al}
+    # ---- nút chạy workflow (/workflows): wf:<slug> ----
+    if data.startswith("wf:"):
+        slug = data.split(":", 1)[1].strip()
+        res = await _tg_enqueue_workflow(brain, slug, "", chat_key)
+        return {"text": res["reply"], "alert": "Đã kích hoạt workflow" if res.get("ok") else "Lỗi chạy workflow"}
+    # ---- nút điều khiển vòng lặp (/loops): lp:toggle:<slug>, lp:run:<slug>, rm:pause:<id>, rm:run:<id> ----
+    if data.startswith("lp:toggle:"):
+        slug = data.split(":", 2)[2].strip()
+        try:
+            lp = await asyncio.to_thread(loop_feature.toggle, brain, slug)
+            if not lp:
+                return {"alert": "Không tìm thấy vòng lặp"}
+            txt, kb = await _tg_loops_view_and_kb(brain)
+            return {"text": txt, "reply_markup": kb,
+                    "alert": f"Đã {'bật' if lp.get('enabled') else 'tắt'} {lp.get('name') or slug}"}
+        except Exception as exc:
+            return {"alert": f"Lỗi đổi trạng thái: {type(exc).__name__}"}
+    if data.startswith("lp:run:"):
+        slug = data.split(":", 2)[2].strip()
+        try:
+            if hasattr(loop_feature, "run_now"):
+                await asyncio.to_thread(loop_feature.run_now, brain, slug)
+            else:
+                if loop_feature.lock.locked():
+                    return {"alert": "Đang chạy một vòng lặp khác, vui lòng đợi"}
+                if not loop_feature.get_loop(brain, slug):
+                    return {"alert": "Không tìm thấy vòng lặp"}
+                loop_feature.register_brain(brain)
+                asyncio.create_task(loop_feature.run_cycle(brain, slug, "manual"))
+            txt, kb = await _tg_loops_view_and_kb(brain)
+            return {"text": txt, "reply_markup": kb, "alert": f"Đang chạy vòng lặp {slug}"}
+        except Exception as exc:
+            return {"alert": f"Lỗi chạy vòng lặp: {type(exc).__name__}"}
     if data in ("mp:back", "model"):
         return {"text": _model_header(chat_key), "reply_markup": await _model_provider_kb()}
     if data.startswith("mp:"):
@@ -27759,10 +29574,24 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
     chat = chat_id của người gõ lệnh → reset/stop/retry/brain chỉ tác động PHIÊN của họ."""
     chat_key = str(chat or "default")
     brain = _tg_brain(chat_key)   # brain riêng của phiên (đổi bằng /brain)
+    if not _tg_owner_cmd_allowed(cmd, chat_key, meta):
+        return {"reply": localefmt.chu("Chỉ chủ mới dùng được lệnh điều khiển trong nhóm.", "Owner only for control commands.")}
+    if cmd in ("tabs", "work", "latency", "send"):
+        try:
+            if cmd == "tabs":
+                brains = (await asyncio.to_thread(_list_brains_sync)).get("brains") or []
+                return await telegram_control.tabs(chat_key, brain, arg, brains)
+            if cmd == "work":
+                return telegram_control.work(chat_key, brain)
+            if cmd == "latency":
+                return telegram_control.latency(chat_key)
+            return await telegram_control.send(chat_key, brain, arg, meta or {}) or {"reply": "Chọn tab bằng /tabs trước."}
+        except (ValueError, OSError, KeyError) as exc:
+            return {"reply": str(exc)}
     if cmd == "stop":
         # Chỉ giết subprocess Claude của CHÍNH chat này (tag telegram:<chat>), không đụng người khác.
         cancel_all(f"telegram:{chat_key}")
-        return {"reply": "⏹ Đã dừng lệnh đang chạy."}
+        return {"reply": "⏹ Đã dừng lượt Telegram. Việc đã chuyển sang tab khác: dùng /work → Dừng việc này."}
     if cmd in ("reset", "new", "clear"):
         # `_tg_session` chứ không `_TG_SESS.get`: sau restart phiên RAM chưa tồn tại nhưng liên
         # kết BỀN chat -> sid thì còn, và /reset phải cắt được đúng cái đó. Tạo phiên rỗng ở đây
@@ -27777,34 +29606,40 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
         sess["sid"] = None     # hội thoại mới → phiên mới trong kho, khỏi nối vào mạch cũ
         _tg_quen_sid(sess)
         return {"reply": "🔄 Đã reset hội thoại (chỉ phiên của bạn)."}
-    if cmd in ("cli", "claude"):
-        s = cfgmod.read_settings()
-        _tg_dat_model(s, "anthropic-cli", (s["model"].get("main") or {}).get("model") or s["model"].get("claude_model") or "opus", chat_key)
-        cfgmod.write_settings(s)
-        return {"reply": "✅ Provider: Anthropic (Claude Code) - đầy đủ MCP, hỏi POS/Ads/vault được."}
-    if cmd in ("or", "openrouter"):
-        s = cfgmod.read_settings()
-        if not s["model"].get("openrouter_key"):
-            return {"reply": "⚠ Chưa có OpenRouter key - đặt trong Models trên dashboard trước."}
-        _tg_dat_model(s, "openrouter", s["model"].get("openrouter_model"), chat_key); cfgmod.write_settings(s)
-        return {"reply": f"✅ Provider: OpenRouter ({s['model'].get('openrouter_model')}) - chat + MCP đa-model."}
-    if cmd in ("help", "menu", "start"):
-        return {"reply": await _tg_help_text(brain)}
+    if cmd in ("menu", "start"):
+        return await telegram_menu.menu(chat_key, brain, arg)
+    if cmd == "help":
+        return {
+            "reply": await _tg_help_text(brain),
+            "reply_markup": {"inline_keyboard": [[{"text": "🎛 Mở bảng điều khiển (/menu)", "callback_data": "mn:home"}]]},
+        }
     if cmd == "skills":
         return {"reply": await _tg_skills_text(brain)}
     if cmd == "status":
+        if telegram_control.pin(chat_key, brain):
+            try:
+                return {"reply": await telegram_control.header(chat_key, brain)}
+            except ValueError as exc:
+                return {"reply": str(exc)}
         prov, model, ghim = _tg_model_hieu_luc(chat_key)
         busy = _tg_chat_busy(chat_key)
         bname = brain_label.display(_brain_root(brain))
-        return {"reply": ("📊 Trạng thái Javis\n"
-                          f"Provider: {prov}\n"
-                          f"Model: {model}"
-                          + (localefmt.chu(" (📌 ghim riêng cho cuộc trò chuyện này)", " (📌 pinned to this chat)")
-                             if ghim else localefmt.chu(" (theo model chính)", " (follows the main model)")) + "\n"
-                          f"Brain: {bname} (đổi bằng /brain)\n"
-                          f"Phiên: {chat_key} (ngữ cảnh riêng)\n"
-                          f"Đang xử lý: {'có (gửi /stop để dừng)' if busy else 'rảnh'}")}
+        health = await _tg_status_health_lines()
+        text_lines = [
+            "📊 Trạng thái Javis",
+            f"Provider: {prov}",
+            f"Model: {model}"
+            + (localefmt.chu(" (📌 ghim riêng cho cuộc trò chuyện này)", " (📌 pinned to this chat)")
+               if ghim else localefmt.chu(" (theo model chính)", " (follows the main model)")),
+            f"Brain: {bname} (đổi bằng /brain)",
+            f"Đang xử lý: {'có (gửi /stop để dừng)' if busy else 'rảnh'}",
+            *health,
+        ]
+        return {"reply": "\n".join(text_lines)}
     if cmd == "model":
+        if telegram_control.pin(chat_key, brain):
+            return {"reply": "Đang ghim tab web. /model điều khiển model của chat Telegram, không đổi model tab đích. "
+                             "Dùng /tabs off trước nếu muốn đổi model Telegram; model tab đích chọn tại tab đó."}
         s = cfgmod.read_settings(); m = s["model"]
         a = arg.strip()
         # 0.350.0: every pin belongs to THIS chat only. /model ghim: pin the model this chat runs now, so web changes no
@@ -27840,38 +29675,58 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
                 _ten = ", ".join(_tg_prov_label(p) for p in _ung_vien)
                 return {"reply": f"⚠ '{a}' có ở nhiều nhà cung cấp ({_ten}) nên không đoán "
                                  f"được ý bạn. Gõ /model rồi chọn bằng nút cho chắc."}
-            # Không provider nào khai model này (danh sách hỏng, hoặc tên mới tinh) → về mấy
-            # luật đoán cũ: id chứa "/" = OpenRouter; gpt*/*-codex = ChatGPT; còn lại = Claude.
-            if "/" in a:
-                _tg_dat_model(s, "openrouter", a, chat_key); cfgmod.write_settings(s)
-                return {"reply": f"✅ OpenRouter model: {a}."}
-            if _is_codex_model(a):
-                if not _tg_prov_ready("openai-oauth", m):
-                    return {"reply": "⚠ Chưa kết nối ChatGPT (OpenAI OAuth) - nối ở dashboard trang Models trước."}
-                _tg_dat_model(s, "openai-oauth", a, chat_key); cfgmod.write_settings(s)
-                return {"reply": f"✅ ChatGPT (Codex) model: {a}."}
-            _tg_dat_model(s, "anthropic-cli", a.lower(), chat_key); cfgmod.write_settings(s)
-            return {"reply": f"✅ Model Claude: {a.lower()}. Nếu CLI chưa hỗ trợ tên này, query sẽ báo lỗi."}
+            return {"reply": f"Không tìm thấy model '{a}' trong danh mục đã kết nối. Cấu hình chưa đổi. Chọn model bằng nút:",
+                    "reply_markup": await _model_provider_kb()}
         # Không tham số → mở menu nút bấm (chọn provider → chọn model, phân trang)
         return {"reply": _model_header(chat_key), "reply_markup": await _model_provider_kb()}
     if cmd == "usage":
         try:
-            _or = await _openrouter_credits(cfgmod.read_settings().get("model", {}) or {})
+            _or = await asyncio.wait_for(
+                _openrouter_credits(cfgmod.read_settings().get("model", {}) or {}),
+                timeout=3.0,
+            )
         except Exception:
-            _or = None    # số dư là phần thêm: hỏng thì vẫn in số Javis tự đo
+            _or = None    # số dư là phần thêm: hỏng hoặc chậm thì vẫn in số Javis tự đo
         return {"reply": lenh_he_thong.dinh_dang_muc_dung(usage_store.summary(), _or)}
     if cmd in ("tasks", "viec"):
+        a_task = (arg or "").strip().lower()
+        if a_task in ("clear", "huy-het", "cancel-all", "clear-all"):
+            try:
+                _view = await asyncio.to_thread(tasks_feature.board_view, brain)
+            except Exception as _e:
+                return {"reply": f"⚠ Không đọc được bảng việc: {type(_e).__name__}."}
+            tids = _tg_collect_bulk_cancel_ids(_view)
+            if not tids:
+                return {"reply": "Không có việc nào đang chờ hoặc đang chạy để huỷ."}
+            c = _tg_issue_confirm(
+                "tasks_bulk_cancel",
+                {"brain": brain, "tids": tids},
+                chat_key,
+                f"⚠️ Xác nhận huỷ toàn bộ {len(tids)} việc trong brain hiện tại? (hiệu lực 60s)",
+            )
+            return {"reply": c["reply"], "reply_markup": c["reply_markup"]}
+        if a_task in ("all", "tat-ca", "tất cả", "*"):
+            try:
+                _views = await asyncio.to_thread(tasks_feature.all_board_views)
+            except Exception as _e:
+                return {"reply": f"⚠ Không đọc được bảng việc toàn cục: {type(_e).__name__}."}
+            return {"reply": lenh_he_thong.dinh_dang_viec_all(_views),
+                    "reply_markup": _tg_tasks_kb({}, all_mode=True)}
         try:
             _view = await asyncio.to_thread(tasks_feature.board_view, brain)
         except Exception as _e:
             return {"reply": f"⚠ Không đọc được bảng việc: {type(_e).__name__}."}
-        return {"reply": lenh_he_thong.dinh_dang_viec(_view)}
+        _kb = _tg_tasks_kb(_view)
+        res = {"reply": lenh_he_thong.dinh_dang_viec(_view)}
+        if _kb:
+            res["reply_markup"] = _kb
+        return res
     if cmd == "memory":
         _bn = await asyncio.to_thread(_doc_muc_luc_bo_nho, brain, 3000)
         return {"reply": lenh_he_thong.dinh_dang_bo_nho(_bn["text"])}
     if cmd == "plan":
-        # Cùng khối chỉ dẫn với web (lenh_he_thong.khoi_ke_hoach). Ở Telegram chỉ có lời dặn, chưa
-        # có cổng chặn ở hub: lượt Telegram chưa mang mức quyền riêng từng lượt.
+        # Cùng khối chỉ dẫn với web (lenh_he_thong.khoi_ke_hoach). Lượt Telegram mang `turn_mode="suggest"`
+        # cho mọi nhánh engine (Claude, Codex, Grok, Antigravity, API MCP).
         if not arg.strip():
             return {"reply": "Gõ /plan kèm việc cần lên kế hoạch, ví dụ: /plan dọn lại kho hàng "
                              "cuối tháng. Javis chỉ đọc và đề xuất, chưa làm gì ra ngoài."}
@@ -27884,11 +29739,100 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
         lines = [f"• {a.get('name')} - {(a.get('role') or '')[:50]}" for a in ags[:20]]
         return {"reply": f"🤖 Agents ({len(ags)}):\n" + "\n".join(lines) + f"\n\nĐang chạy lượt: {'có' if busy else 'không'}"}
     if cmd == "workflows":
+        a_wf = (arg or "").strip()
+        if a_wf:
+            parts = a_wf.split(maxsplit=1)
+            wf_slug = parts[0]
+            wf_note = parts[1] if len(parts) > 1 else ""
+            enq = await _tg_enqueue_workflow(brain, wf_slug, wf_note, chat_key)
+            return {"reply": enq["reply"]}
         wfs = workflows_index(brain)
         if not wfs:
             return {"reply": "Chưa có workflow (tạo trong Studio trên dashboard)."}
-        lines = [f"• {w.get('name')} ({w.get('status')})" for w in wfs[:20]]
-        return {"reply": "⚡ Workflows:\n" + "\n".join(lines) + "\n\n(Hiện chạy trên dashboard; chạy qua Telegram sẽ thêm sau.)"}
+        lines = [f"• {w.get('name')} (/{w.get('slug') or w.get('name')} · {w.get('status')})" for w in wfs[:20]]
+        res = {"reply": "⚡ Workflows:\n" + "\n".join(lines) + "\n\nBấm nút bên dưới hoặc gõ `/workflows <slug> [ghi chú]` để chạy ngay:"}
+        _kb = _tg_workflows_kb(wfs)
+        if _kb:
+            res["reply_markup"] = _kb
+        return res
+    if cmd in ("loops", "schedule", "reminders"):
+        if cmd == "reminders":
+            _tg_record_control_audit("cmd:reminders", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = await _tg_loops_view_and_kb(brain)
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "doctor":
+        return {"reply": await _tg_doctor_text(brain)}
+    if cmd == "connections":
+        _tg_record_control_audit("cmd:connections", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = await _tg_connections_view_and_kb()
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "plugins":
+        _tg_record_control_audit("cmd:plugins", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = await _tg_plugins_view_and_kb(brain)
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "projects":
+        _tg_record_control_audit("cmd:projects", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = await _tg_projects_view_and_kb(brain, arg)
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "files":
+        rel_arg = (arg or "").strip()
+        want_send = False
+        if rel_arg.lower().startswith("send "):
+            want_send = True
+            rel_arg = rel_arg[5:].strip()
+        try:
+            _, target, norm_rel = _tg_safe_brain_rel(brain, rel_arg)
+        except ValueError:
+            _tg_record_control_audit("cmd:files", "denied", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""), detail="path_escape")
+            return {"reply": "⚠ Đường dẫn không hợp lệ (ngoài phạm vi brain)."}
+        if target.is_file() or want_send:
+            if not target.is_file():
+                return {"reply": f"⚠ Không thấy tệp `{norm_rel}` trong brain."}
+            if target.stat().st_size > _TG_MAX_SEND_BYTES:
+                return {"reply": f"⚠ Tệp `{target.name}` vượt quá 45MB, không gửi qua Telegram được."}
+            _tg_record_control_audit("cmd:files:send", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""), detail=norm_rel)
+            return {"reply": f"📎 Đang gửi `{norm_rel}`…", "send_file": str(target), "caption": f"📄 {norm_rel}"}
+        _tg_record_control_audit("cmd:files:list", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""), detail=norm_rel or "/")
+        txt, kb = await asyncio.to_thread(_tg_files_view_and_kb_sync, brain, rel_arg, 0)
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "inbox":
+        _tg_record_control_audit("cmd:inbox", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = await _tg_inbox_view_and_kb()
+        res = {"reply": txt}
+        if kb:
+            res["reply_markup"] = kb
+        return res
+    if cmd == "logs":
+        _tg_record_control_audit("cmd:logs", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        return {"reply": await _tg_logs_text()}
+    if cmd == "settings":
+        _tg_record_control_audit("cmd:settings", "ok", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        txt, kb = _tg_settings_view_and_kb()
+        return {"reply": txt, "reply_markup": kb}
+    if cmd == "restart":
+        _tg_record_control_audit("cmd:restart:ask", "pending", chat=chat_key, user_id=str((meta or {}).get("user_id") or ""))
+        c = _tg_issue_confirm(
+            "server_restart",
+            {},
+            chat_key,
+            "⚠️ Bạn có chắc muốn khởi động lại Javis Server?\nCác lượt đang chạy sẽ tạm ngắt. Bấm xác nhận trong 60s.",
+        )
+        return {"reply": c["reply"], "reply_markup": c["reply_markup"]}
     if cmd == "retry":
         last = (_TG_SESS.get(chat_key) or {}).get("last")
         if not last:
@@ -27914,9 +29858,7 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
                              "(hội thoại reset để nạp đúng bộ nhớ/skill của brain mới)"}
         # Không tham số → menu nút bấm chọn brain
         return {"reply": _tg_brain_header(chat_key), "reply_markup": _tg_brain_kb(brains, chat_key)}
-    # /<slug> khác → coi là gọi skill (cần CLI)
-    if cfgmod.read_settings().get("model", {}).get("engine") == "openrouter":
-        return {"reply": f"⚠ Skill cần engine Claude CLI. Gửi /cli để đổi, rồi /{cmd} lại."}
+    # /<slug> khác → coi là gọi skill (mọi bộ não đều đọc được khối [SKILL: ...] hoặc đọc file SKILL.md).
     # KHỐI NGỮ CẢNH đặt trước câu người dùng, KHÔNG viết lại câu đó. Phải khớp đúng mẫu của
     # dashboard (chat-slash.js: buildSkillInvocation) để hai kênh nói cùng một thứ - chuỗi cũ
     # nhồi câu của người dùng vào giữa một câu của máy rồi lưu nguyên thế làm tin của họ, nên
@@ -28119,6 +30061,11 @@ def _tg_owner_precheck(text, meta):
     """Owner bot precheck: a mention that names no agent, or several, is answered with the list
     BEFORE a turn starts (no "Javis is working" message, no turn spent on a guess)."""
     m = meta or {}
+    chat = str(m.get("chat_id") or "")
+    if telegram_control.pin(chat, _tg_brain(chat)):
+        if not _tg_owner_cmd_allowed("send", chat, m):
+            return {"reply": "Chỉ chủ mới gửi việc tới tab đã ghim."}
+        return None
     r = _tg_agent_route(m.get("chat_id"), text, m.get("bot_username") or "")
     return {"reply": r["reply"]} if r["reply"] else None
 
@@ -28129,6 +30076,14 @@ async def _tg_owner_answer(text, meta=None, progress=None, channel="telegram"):
     2026-11-08: also the owner's Zalo bot (`_zalo_answer`, channel "zalo", chat id already prefixed)."""
     m = meta or {}
     chat = str(m.get("chat_id") or "")
+    if channel == "telegram" and telegram_control.pin(chat, _tg_brain(chat)):
+        if not _tg_owner_cmd_allowed("send", chat, m):
+            return {"text": "Chỉ chủ mới gửi việc tới tab đã ghim.", "files": []}
+        try:
+            out = await telegram_control.send(chat, _tg_brain(chat), text, m)
+            return {"text": out["reply"], "reply_markup": out.get("reply_markup"), "files": []}
+        except (ValueError, OSError, KeyError) as exc:
+            return {"text": str(exc), "files": []}
     r = _tg_agent_route(chat, text, m.get("bot_username") or "")
     if r["reply"]:
         return {"text": r["reply"], "files": []}
@@ -28158,7 +30113,7 @@ async def _tg_owner_command(cmd, arg, chat=None, meta=None):
     `_tg_command` because the owner channels share it and have no agent routing. The owner's Zalo
     bot uses this one too since 2026-11-08 (`_zalo_command`)."""
     chat_key = str(chat or "default")
-    if cmd == "agent":
+    if cmd in ("agent", "agents"):
         if not _tg_owner_chat(chat_key):
             return {"reply": localefmt.chu(
                 "Chỉ chat nằm trong danh sách cho phép của bot (trang Kênh) mới chọn được cộng sự.",
@@ -28179,7 +30134,11 @@ async def _tg_owner_command(cmd, arg, chat=None, meta=None):
             cur, notice = _tg_agent_pinned(chat_key, root, rows)
             head = (localefmt.chu(f"Đang trả lời chat này: {cur['name']}.", f"Answering this chat: {cur['name']}.")
                     if cur else localefmt.chu("Đang trả lời chat này: Javis.", "Answering this chat: Javis."))
-            return {"reply": _tg_agent_list_text(rows, "\n".join(x for x in (notice, head) if x))}
+            view = await telegram_menu._agent_view(chat_key, _tg_brain(chat_key))
+            return {
+                "reply": _tg_agent_list_text(rows, "\n".join(x for x in (notice, head) if x)),
+                "reply_markup": view.get("reply_markup"),
+            }
         hits = _tg_agent_find(rows, a)
         if len(hits) != 1:
             return {"reply": _tg_agent_list_text(hits or rows, localefmt.chu(
@@ -28197,25 +30156,38 @@ async def _tg_owner_command(cmd, arg, chat=None, meta=None):
     if cmd in ("reset", "new", "clear"):
         # The chat's agent conversations live in their own sessions (`_agent_sess_key`): /reset
         # starts those over too, not only Javis's.
-        pre = chat_key + "@"
-        for k in {k for k in list(_TG_SESS) + list(_TG_SID_MAP) if str(k).startswith(pre)}:
-            s = _tg_session(k)
-            _tg_ngat_mach(s)
-            s["or"] = None
-            s["last"] = None
-            s["sid"] = None
-            _tg_quen_sid(s)
-    elif cmd in ("agents", "help", "menu", "start") and isinstance(res, dict) and "reply" in res:
-        res["reply"] += "\n\n" + localefmt.chu(
-            "/agent <tên> - chọn cộng sự trả lời chat này (/agent off: về Javis) · @<tên> <câu hỏi> - hỏi cộng sự một câu",
-            "/agent <name> - pick the partner that answers this chat (/agent off: back to Javis) · "
-            "@<name> <question> - ask a partner once")
+        _tg_reset_agent_sessions(chat_key)
     elif cmd == "status" and isinstance(res, dict) and "reply" in res:
         pin = _TG_AGENT_MAP.get(chat_key)
         if pin:
             res["reply"] += "\n" + localefmt.chu(f"Cộng sự: {pin.get('slug')} (/agent off để về Javis)",
                                                  f"Partner: {pin.get('slug')} (/agent off to go back to Javis)")
     return res
+
+
+def _tg_menu_set_agent(chat_key: str, root: str | Path, slug: str) -> None:
+    if slug:
+        _TG_AGENT_MAP[str(chat_key)] = {"brain": str(root), "slug": slug}
+    else:
+        _TG_AGENT_MAP.pop(str(chat_key), None)
+    _tg_save_agent_map()
+
+
+telegram_menu.register_host({
+    "brain_root": _brain_root,
+    "model_info": _tg_model_hieu_luc,
+    "agent_rows": _tg_agent_rows,
+    "agent_pinned": _tg_agent_pinned,
+    "set_agent": _tg_menu_set_agent,
+    "owner_chat": _tg_owner_chat,
+    "issue_confirm": _tg_issue_confirm,
+    "run_command": _tg_command,
+    "board_view": lambda b: tasks_feature.board_view(b),
+    "list_connections": lambda: mcp_store.list_connections(),
+    "audit": lambda act, res_str, chat_key, detail: _tg_record_control_audit(
+        act, res_str, chat=chat_key, detail=detail
+    ),
+})
 
 
 def _tg_inbox_dir(chat=None):
@@ -29537,6 +31509,38 @@ async def wechat_webhook(request: Request):
     return PlainTextResponse(body, status_code=status)
 
 
+def _tg_trace_mode(tcfg: dict | None = None) -> str:
+    env_raw = os.getenv("JAVIS_TG_TRACE", "").strip().lower()
+    if env_raw in ("off", "tools", "all"):
+        return env_raw
+    raw = str((tcfg or {}).get("trace") or "tools").strip().lower()
+    return raw if raw in ("off", "tools", "all") else "tools"
+
+
+def _tg_voice_reply_mode(tcfg: dict | None = None) -> str:
+    raw = str((tcfg or {}).get("voice_reply") or "off").strip().lower()
+    return "auto" if raw == "auto" else "off"
+
+
+def _tg_status_delay_s() -> float:
+    raw = os.getenv("JAVIS_TG_TRACE_DELAY_S", "3.0").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 3.0
+
+
+async def _tg_tts_bytes(text: str) -> bytes:
+    """Synthesize short spoken voice note reusing Javis's voice_note TTS engines (Stage D8)."""
+    import voice_note
+    words = voice_note.spoken(text)
+    if not words or len(words) > voice_note.MAX_CHARS:
+        return b""
+    voice = voice_note.pick_voice(words, "", voice_note._chosen_edge_voice())
+    synth = voice_note._chosen_synth()
+    return await synth(words, voice) or b""
+
+
 def restart_telegram():
     """Bật lại bot theo cấu hình settings.telegram (tắt bot cũ nếu có)."""
     global _TG_BOT
@@ -29548,13 +31552,36 @@ def restart_telegram():
     if t.get("enabled") and t.get("token"):
         # `_tg_owner_*`: the shared turn and commands, plus talking to an agent (`@<agent>`, /agent).
         _TG_BOT = TelegramBot(t["token"], t.get("chat_id", ""), _tg_owner_answer, _tg_owner_command, _tg_callback,
-                              download_dir=_tg_inbox_dir, stt_fn=_stt_nghe, precheck_fn=_tg_owner_precheck)
+                              download_dir=_tg_inbox_dir, stt_fn=_stt_nghe, precheck_fn=_tg_owner_precheck,
+                              owner_user_ids=(t.get("owner_user_ids") or t.get("owner_chat_id") or None))
+        # Nạp sẵn OWNER_KEYS từ _TG_SID_MAP cho các chat_id trong whitelist ngay khi khởi động để
+        # tin nhắn đầu tiên sau khi bật máy vẫn được _tg_prewarm dựng sẵn tiến trình.
+        _allowed_chats = set(tg_parse_ids(t.get("chat_id")))
+        for _cid, _sid in list(_TG_SID_MAP.items()):
+            if _sid and (not _allowed_chats or str(_cid) in _allowed_chats):
+                warm_pool.OWNER_KEYS.add(_sid)
+
         def _tg_prewarm(chat):
-            sid = (_TG_SESS.get(str(chat)) or {}).get("sid") or _TG_SID_MAP.get(str(chat))
+            chat_s = str(chat)
+            if telegram_control.pin(chat_s, _tg_brain(chat_s)):
+                return
+            sid = (_TG_SESS.get(chat_s) or {}).get("sid") or _TG_SID_MAP.get(chat_s)
+            if sid and (not _allowed_chats or chat_s in _allowed_chats):
+                warm_pool.OWNER_KEYS.add(sid)
             if sid and sid in warm_pool.OWNER_KEYS:
                 warm_pool.POOL.prewarm(sid)
 
+        _TG_BOT.state_dir = cfgmod.STATE_DIR
+        _TG_BOT.notify_fn = lambda txt, dedup="": inbox.add(txt, kind="system", dedup=dedup)
         _TG_BOT.prewarm_fn = _tg_prewarm
+        _TG_BOT.trace_mode = _tg_trace_mode(t)
+        _TG_BOT.status_delay_s = _tg_status_delay_s()
+        _TG_BOT.voice_reply_mode = _tg_voice_reply_mode(t)
+        if "edit_in_place" in t and t.get("edit_in_place") is not None:
+            _eip = bool(t.get("edit_in_place"))
+            _TG_BOT.edit_in_place = _eip
+            os.environ["JAVIS_TG_EDIT_IN_PLACE"] = "1" if _eip else "0"
+        _TG_BOT.tts_fn = _tg_tts_bytes
         _TG_BOT.start()
         try:
             chatbot_runtime.release_admin_token("telegram")   # same as the Zalo admin bot (`restart_zalo_bot`)
@@ -29568,14 +31595,23 @@ def restart_telegram():
 async def telegram_status():
     t = cfgmod.read_settings().get("telegram", {})
     running = bool(_TG_BOT and _TG_BOT._task and not _TG_BOT._task.done())
-    return {"enabled": bool(t.get("enabled")), "token_set": bool(t.get("token")),
+    return {"tab_controls": {"version": 1, "commands": ["tabs", "work", "latency"]},
+            "enabled": bool(t.get("enabled")), "token_set": bool(t.get("token")),
             "chat_id": t.get("chat_id", ""), "chat_ids": tg_parse_ids(t.get("chat_id")),
+            "owner_user_ids": t.get("owner_user_ids", ""),
+            "trace": _tg_trace_mode(t),
+            "voice_reply": _tg_voice_reply_mode(t),
+            "edit_in_place": (bool(t["edit_in_place"]) if ("edit_in_place" in t and t.get("edit_in_place") is not None)
+                              else TelegramBot._edit_in_place_enabled()),
             "running": running,
             "status": (_TG_BOT.status if _TG_BOT else "off"),
             "last_error": (_TG_BOT.last_error if _TG_BOT else ""),
             # Menu lệnh "/" đặt hụt: bot vẫn chạy, chỉ là gõ "/" không sổ ra danh sách. Tách
             # khỏi last_error vì vòng poll xoá last_error sau mỗi lượt thành công.
-            "loi_menu_lenh": (getattr(_TG_BOT, "loi_menu_lenh", "") if _TG_BOT else "")}
+            "loi_menu_lenh": (getattr(_TG_BOT, "loi_menu_lenh", "") if _TG_BOT else ""),
+            "last_update_at": (float(getattr(_TG_BOT, "last_update_at", 0.0) or 0.0) if _TG_BOT else 0.0),
+            "errors_1h": (_TG_BOT.errors_last_hour() if (_TG_BOT and hasattr(_TG_BOT, "errors_last_hour")) else 0),
+            "loop_restarts": (int(getattr(_TG_BOT, "loop_restarts", 0) or 0) if _TG_BOT else 0)}
 
 
 @app.post("/telegram/restart")

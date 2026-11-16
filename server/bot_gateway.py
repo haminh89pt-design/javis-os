@@ -39,33 +39,64 @@ _NHAN_LOAI = (
 # Thứ trông như CÂU LỆNH chứ không phải tên công cụ: có khoảng trắng, hoặc là đường dẫn.
 _GIONG_LENH = re.compile(r"\s|^[/\\~.]")
 
+# Human-readable progress labels shown in mid-turn status bubbles when `human=True` (Stage D1).
+_NHAN_THAN_THIEN = (
+    (re.compile(r"^(pos_order|.*_order.*|order_.*)$"), ("Đang tra đơn hàng", "Checking orders")),
+    (re.compile(r"^(pos_statistics|.*_stats.*|.*_analytics.*)$"), ("Đang xem thống kê", "Checking statistics")),
+    (re.compile(r"^(pos_product|.*_product.*)$"), ("Đang tra sản phẩm", "Checking products")),
+    (re.compile(r"^(pos_customer|.*_customer.*)$"), ("Đang tra khách hàng", "Checking customers")),
+    (re.compile(r"^(javis_schedule)$"), ("Đang xử lý lịch hẹn", "Managing schedule")),
+    (re.compile(r"^(javis_task)$"), ("Đang cập nhật việc", "Updating tasks")),
+    (re.compile(r"^(javis_memory)$"), ("Đang đọc bộ nhớ", "Checking memory")),
+    (re.compile(r"^(javis_workflow)$"), ("Đang chạy workflow", "Running workflow")),
+    (re.compile(r"^(javis_watch)$"), ("Đang kiểm tra theo dõi", "Checking watch rules")),
+    (re.compile(r"^(javis_search_tools|javis_run_tool)$"), ("Đang mở công cụ Javis", "Using Javis tool")),
+    (re.compile(r"^(javis_add_mcp|javis_connections)$"), ("Đang kiểm tra kết nối", "Checking connections")),
+    (re.compile(r"^(read|javis_read_file|view_file)$"), ("Đang đọc tệp", "Reading file")),
+    (re.compile(r"^(write|edit|javis_write_file|javis_edit_file)$"), ("Đang ghi tệp", "Writing file")),
+    (re.compile(r"^(grep|glob|javis_search_files|javis_list_dir)$"), ("Đang tìm tệp", "Searching files")),
+    (re.compile(r"^(chạy lệnh|run command)$"), ("Đang chạy lệnh", "Running command")),
+    (re.compile(r"^(tìm trên web|web search)$"), ("Đang tìm trên web", "Searching the web")),
+    (re.compile(r"^(đọc web|fetch url)$"), ("Đang đọc trang web", "Reading web page")),
+)
 
-def nhan_ngan(ten) -> str:
-    """Tên công cụ → nhãn ngắn cho dòng trạng thái/dòng vết của bot.
+
+def nhan_ngan(ten, human: bool = False) -> str:
+    """Tên công cụ -> nhãn ngắn cho dòng trạng thái/dòng vết của bot.
 
     Bug 2026-09-28 (Telegram, engine Codex): dòng vết in nguyên
     `/bin/sh -lc "sed -n '1,260p' skills/..."` vì Codex lấy câu lệnh làm tên. Dòng vết nằm lại
     vĩnh viễn trong chat nên chỉ được chứa TÊN việc; lệnh cụ thể không phải việc của nó.
-    Tên thường (pos_statistics, Read) giữ nguyên, tên MCP bỏ tiền tố máy chủ."""
+    Tên thường (pos_statistics, Read) giữ nguyên, tên MCP bỏ tiền tố máy chủ.
+    When `human=True` (Stage D1 live status bubble), returns a natural-language phrase.
+    """
     t = str(ten or "").strip().strip("`").strip()
     if not t:
         return ""
     m = re.match(r"^mcp__.+?__(.+)$", t)
     if m:
         t = m.group(1)
+    matched = ""
     for mau, nhan in _NHAN_LOAI:
         if mau.match(t.lower()):
-            return nhan
-    if _GIONG_LENH.search(t):
-        return "Chạy lệnh"
-    return t if len(t) <= MAX_TEN_TOOL else t[:MAX_TEN_TOOL - 1] + "…"
+            matched = nhan
+            break
+    if not matched and _GIONG_LENH.search(t):
+        matched = "Chạy lệnh"
+    short = matched or (t if len(t) <= MAX_TEN_TOOL else t[:MAX_TEN_TOOL - 1] + "…")
+    if human:
+        low = short.lower()
+        for rx, (vi_lbl, en_lbl) in _NHAN_THAN_THIEN:
+            if rx.match(low):
+                return localefmt.chu(vi_lbl, en_lbl)
+    return short
 
 
-def ten_tool(txt) -> str:
+def ten_tool(txt, human: bool = False) -> str:
     """Bóc tên công cụ từ một chuỗi tiến trình, đã rút thành nhãn ngắn (`nhan_ngan`).
     "" nếu chuỗi đó không nói về công cụ nào."""
     m = RE_TEN_TOOL.match(str(txt or "").strip())
-    return nhan_ngan(m.group(1)) if m else ""
+    return nhan_ngan(m.group(1), human=human) if m else ""
 
 
 def dong_vet(tools, giay) -> str:
@@ -135,6 +166,14 @@ class HangLuot:
             d = self.__dict__["_steer_meta_d"] = {}
         return d
 
+    @property
+    def _ingest_tasks(self):
+        """chat -> set of background attachment/voice ingest tasks started while chat was busy."""
+        d = self.__dict__.get("_ingest_tasks_d")
+        if d is None:
+            d = self.__dict__["_ingest_tasks_d"] = {}
+        return d
+
     def _busy(self, chat):
         t = self._current.get(chat)
         return bool(t and not t.done())
@@ -150,6 +189,9 @@ class HangLuot:
                 t = self._current.get(chat)
                 if t and not t.done():
                     t.cancel()
+                for it in list(self._ingest_tasks.pop(chat, ())):
+                    if it and not it.done():
+                        it.cancel()
                 # Bảo dừng là dừng hẳn: bỏ luôn phần đang xếp hàng. Không xoá ở đây thì lượt
                 # bị huỷ vẫn chạy tiếp mấy câu chờ - `_handle_turn` NUỐT CancelledError (nó
                 # cần nuốt để khỏi gửi trùng câu báo dừng) nên task kết thúc "bình thường" và
@@ -162,10 +204,12 @@ class HangLuot:
                 mac_dinh = "" if self.giau_trang_thai else "⏹ Đã dừng."
                 await self._send(client, chat, (res or {}).get("reply", mac_dinh))
                 return
-            if self.command_fn:
+            if self.command_fn and not (meta or {}).get("_ingest_fn"):
                 res = await self.command_fn(cmd, arg, chat, meta)
                 if res and "reply" in res:
                     await self._send(client, chat, res["reply"], res.get("reply_markup"))
+                    if res.get("send_file") and hasattr(self, "send_file"):
+                        await self.send_file(res["send_file"], res.get("caption", ""), chat=chat)
                     return
                 if res and "ask" in res:
                     text = res["ask"]   # chuyển thành câu hỏi cho Javis
@@ -190,6 +234,26 @@ class HangLuot:
                 if loi_nhan:
                     await self._send(client, chat, loi_nhan)
                 return
+        # Tin có đính kèm/thoại đang chờ tải mà chat đang bận: tải ở task riêng ngoài vòng _loop
+        # rồi mới đưa vào steer/hàng chờ để không giữ chân getUpdates.
+        if self._busy(chat) and (meta or {}).get("_ingest_fn"):
+            ingest_fn = meta.pop("_ingest_fn")
+
+            async def _bg_ingest():
+                try:
+                    resolved = (await ingest_fn()) or ""
+                    if resolved and not self._stop:
+                        await self._dispatch(client, chat, resolved, meta)
+                except asyncio.CancelledError:
+                    return
+                except Exception as e:
+                    print(f"[bot ingest bg] {type(e).__name__}: {e}", file=sys.stderr)
+
+            bg_task = asyncio.create_task(_bg_ingest())
+            bucket = self._ingest_tasks.setdefault(chat, set())
+            bucket.add(bg_task)
+            bg_task.add_done_callback(bucket.discard)
+            return
         # Tin thường → chạy nền. Tuần tự THEO CHAT: chỉ chặn nếu chính chat này đang bận.
         if self._busy(chat):
             if self.giau_trang_thai:
@@ -209,7 +273,10 @@ class HangLuot:
         luôn nằm ở đó, phần đuôi thường là sốt ruột nhắn thêm.
         """
         o = self._cho.setdefault(chat, {"texts": [], "meta": meta})
-        o["meta"] = meta or o.get("meta")
+        merged_meta = dict(meta or o.get("meta") or {})
+        if len(o["texts"]) >= 1:
+            merged_meta["_burst"] = True
+        o["meta"] = merged_meta
         if len(o["texts"]) >= MAX_CHO_TIN:
             return
         if sum(len(x) for x in o["texts"]) + len(text or "") > MAX_CHO_KY_TU:
@@ -220,6 +287,14 @@ class HangLuot:
     def _steer_sid(self, chat):
         """The steer_inbox key of one chat on THIS bot: two bots (or two channels) can share a chat id."""
         return f"kenh:{id(self)}:{chat}"
+
+    async def _ack_steer(self, client, chat, text, meta, live: bool):
+        """Send mid-turn acknowledgement (channels can override to use emoji reactions)."""
+        await self._send(client, chat, localefmt.chu(
+            "↪ Đã nhận, Javis đọc tin này ngay ở bước kế tiếp của việc đang làm.",
+            "↪ Got it, Javis reads this at the next step of the current work.") if live else localefmt.chu(
+            "📥 Đã nhận, Javis làm tin này ngay sau câu đang trả lời.",
+            "📥 Got it, Javis handles this right after the current answer."))
 
     async def _steer(self, client, chat, text, meta=None):
         """The owner wrote again while their turn runs. Before 0.213.0 the bot answered "busy, send /stop" and the
@@ -233,11 +308,7 @@ class HangLuot:
         else:
             self._xep_hang(chat, text, meta)   # the turn has not opened its inbox yet, or too many are waiting
             live = False
-        await self._send(client, chat, localefmt.chu(
-            "↪ Đã nhận, Javis đọc tin này ngay ở bước kế tiếp của việc đang làm.",
-            "↪ Got it, Javis reads this at the next step of the current work.") if live else localefmt.chu(
-            "📥 Đã nhận, Javis làm tin này ngay sau câu đang trả lời.",
-            "📥 Got it, Javis handles this right after the current answer."))
+        await self._ack_steer(client, chat, text, meta, live)
 
     async def _turn(self, client, chat, text, meta=None):
         if self.giau_trang_thai:
@@ -251,7 +322,12 @@ class HangLuot:
             left = steer_inbox.INBOX.close(sid, token=token)
             meta_moi = self._steer_meta.pop(chat, None)
             if left:
-                o = self._cho.setdefault(chat, {"texts": [], "meta": meta_moi or meta})
+                q_meta = dict(meta_moi or meta or {})
+                if len(left) >= 2:
+                    q_meta["_burst"] = True
+                o = self._cho.setdefault(chat, {"texts": [], "meta": q_meta})
+                if len(left) >= 2 and isinstance(o.get("meta"), dict):
+                    o["meta"]["_burst"] = True
                 o["texts"][:0] = [i["text"] for i in left]
 
     def _chay_luot(self, client, chat, text, meta=None):

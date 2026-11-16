@@ -251,7 +251,9 @@ main.cfgmod.write_settings(_s)
 check("empty whitelist (answers anyone): no agent routing", not main._tg_owner_chat(OWNER)
       and main._tg_agent_route(OWNER, "@Writer hi")["agent"] is None)
 
-check("menu has /agent", "agent" in {c["command"] for c in telegram_bot.BOT_COMMANDS})
+_menu_out = asyncio.run(main._tg_command("menu", "", chat=OWNER))
+_menu_cbs = {b.get("callback_data") for r in (_menu_out.get("reply_markup") or {}).get("inline_keyboard", []) for b in r}
+check("menu panel has /agent button", "mn:go:main:agent" in _menu_cbs)
 _src = (Path(SERVER) / "main.py").read_text(encoding="utf-8")
 _rt = _src[_src.index("def restart_telegram():"):]
 _rt = _rt[:_rt.index("\n\n\n")]

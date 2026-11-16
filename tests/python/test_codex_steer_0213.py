@@ -332,9 +332,26 @@ check("a thread from before 0.382.0 (rules only in its first message) still gets
 check("a thread opened with developerInstructions is on record", codex_steer.carries_instructions("th1")
       and not codex_steer.carries_instructions("old-thread"))
 
-(r1, r2), st = asyncio.run(turns({"warm_key": "conv-m"}, {"warm_key": "conv-m", "model": "gpt-5.4"}))
+import io  # noqa: E402
+from contextlib import redirect_stderr  # noqa: E402
+
+err_model = io.StringIO()
+with redirect_stderr(err_model):
+    (r1, r2), st = asyncio.run(turns({"warm_key": "conv-m"}, {"warm_key": "conv-m", "model": "gpt-5.4"}))
 spawns = [r for r in argv_log() if isinstance(r, list) and r[-1:] == ["app-server"]]
-check("warm: another model is another fingerprint, so the turn opens a new process", len(spawns) == 2)
+check("warm: another model is another fingerprint, so the turn opens a new process",
+      len(spawns) == 2 and "cold_miss (config_changed)" in err_model.getvalue())
+
+err_effort = io.StringIO()
+with redirect_stderr(err_effort):
+    (r1, r2), st = asyncio.run(turns(
+        {"warm_key": "conv-effort", "extra_config": ["model_reasoning_effort=low"]},
+        {"warm_key": "conv-effort", "extra_config": ["model_reasoning_effort=high"]},
+    ))
+spawns = [r for r in argv_log() if isinstance(r, list) and r[-1:] == ["app-server"]]
+check("warm: changed effort logs cold_miss (config_changed) and opens a new process",
+      len(spawns) == 2 and "cold_miss (config_changed)" in err_effort.getvalue()
+      and any(e.get("content") == "DONE" for e in r2 if e["type"] == "final"))
 
 del os.environ["FAKE_NO_CMD"]
 (r1,), st = asyncio.run(turns({"warm_key": "conv-c"}))

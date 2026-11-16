@@ -42,9 +42,12 @@ check("customer bot, clean turn: no canh_bao at all", "canh_bao" not in main._tg
 
 # ---- 2. wiring in the engine core ----
 src = (SERVER / "main.py").read_text(encoding="utf-8")
+fin = src[src.index("def _tg_finish_turn("):src.index("async def _tg_answer_engine(")]
 core = src[src.index("async def _tg_answer_engine("):src.index("async def _tg_help_text(")]
 check("every reply of the engine core marks a full-access bot as a customer turn",
-      core.count("_tg_ket(") == 3 and core.count("khach=_bot_full)") == 3, core.count("khach=_bot_full)"))
+      "khach=bot_full" in fin and "_tg_ket(" in fin
+      and core.count("_tg_finish_turn(") == 5 and core.count("bot_full=_bot_full") == 5,
+      (core.count("_tg_finish_turn("), core.count("bot_full=_bot_full")))
 i = core.index('_set_main_model(_fix, "openai-oauth", actual_model)')
 check("the Codex model self-heal never writes the owner's main model for a bot (nor an agent turn)",
       "if not _bot_full and not agent:" in core[i - 400:i], core[i - 400:i])

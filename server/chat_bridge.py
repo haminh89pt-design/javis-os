@@ -264,7 +264,7 @@ def _ma_cuoi(st, sid: str) -> int:
     return max((int(m.get("id") or 0) for m in st.get_messages(sid)), default=0)
 
 
-async def gui(sid: str, text: str, nguon: str) -> dict:
+async def gui(sid: str, text: str, nguon: str, *, idle_only: bool = False) -> dict:
     """Đưa một tin vào hội thoại như chủ gõ. Phiên đang trả lời thì tin thành tin GÕ THÊM (lượt đang
     chạy đọc nó, hoặc nó chạy ngay sau lượt đó), y như chủ gõ thêm trong lúc Javis đang làm."""
     if "chay" not in _HOST:
@@ -284,22 +284,37 @@ async def gui(sid: str, text: str, nguon: str) -> dict:
     noi_dung = khoi(nguon) + text
     truoc = _ma_cuoi(st, row["id"])
     dang_chay = _dang_chay(row["id"])
+    if idle_only and dang_chay:
+        return {"ok": False, "error": "target chat is busy", "busy": True}
     if dang_chay:
         goi = {"action": "steer", "session_id": row["id"], "message": noi_dung, "client_id": "gate"}
     else:
         goi = {"message": noi_dung, "brain": row.get("brain") or "brain", "session_id": row["id"]}
     # Báo các tab đang mở TRƯỚC khi lượt chạy: tab nào đang xem hội thoại này vẽ bong bóng tin
     # (kèm nhãn nguồn) ngay, rồi mới tới chữ trả lời chạy dần.
-    try:
-        await _rt().publish({"type": "external_message", "session_id": row["id"],
-                             "content": noi_dung, "source": ten_nguon(nguon)})
-    except Exception:
-        pass
+    if not idle_only:
+        try:
+            await _rt().publish({"type": "external_message", "session_id": row["id"],
+                                 "content": noi_dung, "source": ten_nguon(nguon)})
+        except Exception:
+            pass
     ws = _KetNoiAo(goi)
     await _HOST["chay"](ws)
     loi = next((e for e in ws.nhan if e.get("type") == "error" and e.get("session_id") == row["id"]), None)
     if loi:
         return {"ok": False, "error": str(loi.get("content") or "rejected")}
+    # Capture the exact runtime job before any further await, for scoped cancellation.
+    job = _rt().get_job(row["id"])
+    if idle_only:
+        # The receiver stores the user message before starting this job.
+        user_id = next((int(m["id"]) for m in reversed(st.get_messages(sid))
+                        if m.get("role") == "user" and int(m["id"]) > truoc
+                        and m.get("content") == noi_dung), 0)
+        if user_id:
+            asyncio.create_task(_rt().publish({"type": "external_message", "session_id": sid,
+                                               "content": noi_dung, "source": ten_nguon(nguon)}))
+        return {"ok": bool(user_id), "id": row["id"], "after_id": user_id or truoc,
+                "job": job, "error": "Javis did not take the message" if not user_id else ""}
     if not dang_chay and not _dang_chay(row["id"]) and _ma_cuoi(st, row["id"]) <= truoc:
         return {"ok": False, "error": "Javis did not take the message"}
     return {"ok": True, "id": row["id"], "title": row.get("title") or "",

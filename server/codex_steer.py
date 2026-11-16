@@ -511,6 +511,25 @@ def _turn_input(cli, prompt: str) -> list:
     items += [{"type": "localImage", "path": p} for p in paths]
     return items
 
+def _cold_miss_reason(held: Optional[warm_pool.Slot], kind: str, fp: str, loop: asyncio.AbstractEventLoop) -> str:
+    """Return why `warm_pool.Pool.take()` could not reuse `held`."""
+    if held is None:
+        return "no_slot"
+    if held.busy:
+        return "busy"
+    if held.kind != kind:
+        return "engine_changed"
+    if held.fingerprint != fp:
+        return "config_changed"
+    if held.loop is not loop:
+        return "loop_changed"
+    try:
+        alive = held.handle.alive()
+    except Exception:  # noqa: BLE001
+        alive = False
+    return "miss" if alive else "dead"
+
+
 async def run(cli, prompt: str) -> AsyncIterator[dict]:
     """One chat turn on `codex app-server`, yielding CodexCLI's event dicts. Raises Fallback before anything is yielded
     when the turn cannot start there."""
@@ -544,7 +563,12 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
     resume_requested = bool(cli.session_id)
     t_start = time.time()
     loop = asyncio.get_running_loop()
-    slot = warm_pool.POOL.take(warm_key, "codex", fp) if (warm_key and cli.session_id) else None
+    check_warm = bool(warm_key and cli.session_id)
+    held = warm_pool.POOL.peek(warm_key) if check_warm else None
+    slot = warm_pool.POOL.take(warm_key, "codex", fp) if check_warm else None
+    if slot is None and check_warm and warm_pool.budget_mb() > 0:
+        _reason = _cold_miss_reason(held, "codex", fp, loop)
+        print(f"[codex warm] {str(warm_key)[:12]}: cold_miss ({_reason})", file=sys.stderr)
     proc = rpc = None
     seen: list = []
     started = False

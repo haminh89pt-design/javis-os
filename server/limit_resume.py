@@ -100,9 +100,10 @@ class LimitResumeRegistry:
         item = PendingResume(session_id=session_id, resume_at=float(resume_at or 0),
                              engine=engine, notice=notice, runner=runner,
                              attempt=int(attempt or 0), scope=scope, auto=bool(auto_default))
-        if partial:
-            # 0.354.0: out of quota halfway through an answer. Never runs by itself (a tool may already have acted);
-            # the card only offers "Run again", which goes to the route that has quota now.
+        if partial and not item.resume_at:
+            # 0.354.0: out of quota halfway through an answer. Without a reset time it never runs by itself; the
+            # card only offers "Run again". 2026-11-15: with a known reset time it reruns like any other limit
+            # (owner's call: the work is mostly code edits, so a rerun re-reads the files and carries on).
             item.auto, item.reason = False, "partial"
         elif not item.resume_at:
             item.auto, item.reason = False, "no_reset"

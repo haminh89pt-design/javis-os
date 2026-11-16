@@ -285,6 +285,41 @@ def dinh_dang_viec(view: dict, moi_cot: int = 5) -> str:
     return "\n".join(dong)
 
 
+def dinh_dang_viec_all(views: list, moi_brain: int = 4) -> str:
+    """Kết quả `all_board_views` của Kanban -> chữ cho Telegram: tổng quan việc trên mọi brain."""
+    import brain_label
+    views = views or []
+    dong = [localefmt.chu("🌐 Việc nền trên toàn bộ các brain", "🌐 Background work across all brains")]
+    co_viec = False
+    tong_xong = 0
+    for item in views:
+        root = str((item or {}).get("brain_root") or "")
+        view = (item or {}).get("view") or {}
+        ten_brain = brain_label.display(root) if root else "?"
+        cot = view.get("columns") or {}
+        che_do = str(view.get("orchestration") or "off")
+        tong_xong += int(view.get("completed_24h") or 0)
+        muc_brain = []
+        for khoa, nhan in _NHAN_COT:
+            ds = cot.get(khoa) or []
+            if not ds:
+                continue
+            for t in ds[:moi_brain]:
+                tieu_de = str(t.get("title") or t.get("id") or "?")[:55]
+                muc_brain.append(f"  • [{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))}] {tieu_de}")
+        if muc_brain:
+            co_viec = True
+            dong.append(f"\n🧠 {ten_brain} (tự vận hành: {che_do}):")
+            dong.extend(muc_brain[:moi_brain])
+    if not co_viec:
+        dong.append(localefmt.chu("Không có việc nào đang chạy hay chờ trên tất cả các brain.",
+                                  "Nothing is running or waiting across all brains."))
+    if tong_xong:
+        dong.append(localefmt.chu(f"\nTổng việc xong trong 24 giờ qua: {tong_xong}.",
+                                  f"\nTotal done in the last 24 hours: {tong_xong}."))
+    return "\n".join(dong)
+
+
 def dinh_dang_bo_nho(noi_dung: str, toi_da: int = 3000) -> str:
     """Mục lục bộ nhớ (memory/MEMORY.md) -> chữ cho Telegram, cắt cho vừa một tin nhắn."""
     s = str(noi_dung or "").strip()

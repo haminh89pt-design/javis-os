@@ -1098,14 +1098,21 @@ def _build_antigravity(spec, claude_cli_obj, mode, tag):
                            instructions=getattr(claude_cli_obj, "system_prompt", None))
     ac.mode = muc
     vault = getattr(claude_cli_obj, "javis_vault", None) or getattr(claude_cli_obj, "cwd", None)
+    ac.javis_mode = muc
+    ac.javis_vault = vault
+    ac.for_bot = False
     if vault:
         try:
             import mcp_hub
             hub = None
             if bool(cfgmod.read_settings().get("mcp", {}).get("hub", True)):
-                hub = _a.hub_entry(mcp_hub.hub_url(),
-                                   {"Authorization": f"Bearer {mcp_hub.hub_token()}",
-                                    "X-Javis-Mode": muc, "X-Javis-Vault": str(vault)})
+                headers = {"Authorization": f"Bearer {mcp_hub.hub_token()}",
+                           "X-Javis-Mode": muc, "X-Javis-Vault": str(vault)}
+                stdio = (os.environ.get("JAVIS_AGY_MCP_STDIO", "1").strip().lower() not in ("0", "false", "no"))
+                hub = _a.hub_entry(mcp_hub.hub_url(), headers, stdio=stdio)
+                ac.hub_auth = headers["Authorization"]
+                ac.hub_url = mcp_hub.hub_url()
+                ac.hub_turn = True
             _a.ghi_mcp_settings(vault, hub)
         except Exception as e:
             print(f"[aux antigravity mcp] {e}", file=sys.stderr)

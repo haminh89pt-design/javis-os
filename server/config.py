@@ -212,7 +212,8 @@ _DEFAULT = {
     # mặc định của Javis. Xem docs/dev/pack-store-index.md.
     "packs": {"store_url": "", "tokens": {}},
     "media": {"enabled": True, "max_age_days": 30, "max_mb": 300, "staging_days": 3},
-    "telegram": {"enabled": False, "token": "", "chat_id": ""},
+    "telegram": {"enabled": False, "token": "", "chat_id": "", "owner_user_ids": "",
+                 "trace": "tools", "voice_reply": "off"},
     # Kênh Zalo Bot của CHỦ (API chính thức bot.zaloplatforms.com). Cùng hình dạng với telegram
     # để trang Kênh và mọi chỗ định tuyến thông báo chỉ phải học một khuôn.
     #

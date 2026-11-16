@@ -1225,7 +1225,7 @@ def login_huong_dan() -> dict:
 _MCP_DUONG_BO = (".antigravity/mcp.json", ".antigravity/settings.json")
 
 
-def hub_entry(url: str, headers: Optional[dict] = None) -> dict:
+def hub_entry(url: str, headers: Optional[dict] = None, *, stdio: bool = False) -> dict:
     """Một entry `mcpServers` theo ĐÚNG schema của `agy` (không phải của Gemini CLI).
 
     `serverUrl` là khoá chính chủ: tài liệu hiện hành dùng nó, và issue #71 của
@@ -1240,7 +1240,29 @@ def hub_entry(url: str, headers: Optional[dict] = None) -> dict:
     có khoá lạ. Đây là chỗ KHÔNG đo được trên máy dựng bản này (mạng bị chặn không tải nổi
     binary), nên phải có một cái lẫy thay vì bắt người dùng chờ bản sau - file cấu hình bị Javis
     ghi đè mỗi lượt chat, sửa tay không giữ được.
+
+    When ``stdio=True``, emit a stdio bridge entry backed by ``antigravity_hub_stdio.py`` so each
+    ``agy`` subprocess carries its own per-turn env (``X-Javis-Turn``, ``X-Javis-Vault``,
+    ``X-Javis-Mode``, ``X-Javis-Bot``) without colliding across concurrent brains or bots.
     """
+    if stdio:
+        script = str(Path(__file__).resolve().with_name("antigravity_hub_stdio.py"))
+        h = headers or {}
+        fallback_env: dict[str, str] = {}
+        if h.get("Authorization"):
+            fallback_env["JAVIS_AGY_DEFAULT_HUB_AUTH"] = str(h["Authorization"])
+        if h.get("X-Javis-Mode"):
+            fallback_env["JAVIS_AGY_DEFAULT_MODE"] = str(h["X-Javis-Mode"])
+        if h.get("X-Javis-Vault"):
+            fallback_env["JAVIS_AGY_DEFAULT_VAULT"] = str(h["X-Javis-Vault"])
+        entry: dict = {
+            "command": sys.executable,
+            "args": ["-u", script, url],
+            "disabled": False,
+        }
+        if fallback_env:
+            entry["env"] = fallback_env
+        return entry
     khoa = (os.environ.get("JAVIS_AGY_MCP_KEY") or "").strip()
     if khoa == "serverUrl":
         e: dict = {"serverUrl": url}
@@ -1252,6 +1274,22 @@ def hub_entry(url: str, headers: Optional[dict] = None) -> dict:
         e["headers"] = dict(headers)
     e["disabled"] = False
     return e
+
+
+def _hub_entry_url(entry: dict) -> str:
+    """Extract the target hub URL from either an HTTP or stdio `javis` mcp_config entry."""
+    if not isinstance(entry, dict):
+        return ""
+    url = str(entry.get("serverUrl") or entry.get("url") or "").strip()
+    if url:
+        return url
+    args = entry.get("args")
+    if isinstance(args, list) and any("antigravity_hub_stdio.py" in str(a) for a in args):
+        for item in args:
+            val = str(item or "").strip()
+            if val.startswith(("http://", "https://")):
+                return val
+    return ""
 
 
 def _duong_mcp_home() -> list[Path]:
@@ -1366,9 +1404,8 @@ def trang_thai_mcp(vault_root=None) -> dict:
         except Exception:
             doc = {}
         e = ((doc or {}).get("mcpServers") or {}).get("javis") or {}
-        # Nhận cả hai tên khoá: JAVIS_AGY_MCP_KEY=url thì entry chỉ có `url`, soi mỗi
-        # `serverUrl` là báo "chưa đấu" cho một cấu hình hoàn toàn đúng.
-        dia_chi = str(e.get("serverUrl") or e.get("url") or "")
+        # Nhận cả hai tên khoá HTTP lẫn bridge stdio của hub Javis.
+        dia_chi = _hub_entry_url(e)
         ds.append({"path": str(p), "co_javis": bool(dia_chi), "url": dia_chi})
         co = bool(dia_chi)
         if not co:
@@ -1398,6 +1435,13 @@ class AntigravityCLI:
         # lúc ghi đè header X-Javis-Vault của nhau trong file HOME dùng chung.
         self.mcp_config: Optional[str] = None
         self.extra_args: list[str] = []
+        # Per-process hub bridge context passed to `antigravity_hub_stdio.py` via child env.
+        self.hub_turn: bool = False
+        self.hub_url: Optional[str] = None
+        self.hub_auth: Optional[str] = None
+        self.javis_mode: str = "full"
+        self.javis_vault: Optional[str] = None
+        self.for_bot: bool = False
         # Độ sâu suy nghĩ (`main._cli_do_sau_khac` đặt). None = không truyền cờ nào.
         # Chỉ tới được dòng lệnh khi `co_effort` thấy bản CLI này khai đủ cờ lẫn giá trị.
         self.effort = None
@@ -1405,6 +1449,23 @@ class AntigravityCLI:
         # Time cap for one turn in seconds, 0 = none (the default since 2026-11-07, see `turn_cap_seconds`). The old
         # 900s default stopped heavy tool work half way. Read it through `turn_cap()`, which adds the suggest-mode net.
         self.timeout = turn_cap_seconds()
+
+    def _build_turn_env(self, base_env: Optional[dict], turn_key: Optional[str]) -> Optional[dict]:
+        """Inject per-turn hub headers into the CLI subprocess env so concurrent brains/bots stay isolated."""
+        has_hub_env = bool(self.hub_turn or self.hub_auth or self.javis_vault or self.for_bot)
+        if not has_hub_env:
+            return base_env
+        env = dict(base_env if base_env is not None else os.environ)
+        if self.hub_auth:
+            env["JAVIS_AGY_HUB_AUTH"] = str(self.hub_auth)
+        env["JAVIS_AGY_MODE"] = str(self.javis_mode or self.mode or "full")
+        vault = self.javis_vault or self.cwd
+        if vault:
+            env["JAVIS_AGY_VAULT"] = str(vault)
+        env["JAVIS_AGY_BOT"] = "1" if self.for_bot else "0"
+        # Always overwrite any inherited turn key so turnless spawns cannot borrow a parent turn.
+        env["JAVIS_AGY_TURN_KEY"] = str(turn_key or "")
+        return env
 
     def turn_cap(self) -> float:
         """The cap this turn really runs under, in seconds; 0 = none.
@@ -1698,6 +1759,15 @@ class AntigravityCLI:
             except RuntimeError:
                 pass
 
+        # Capture the per-turn gateway key on the asyncio task before spawning the worker thread.
+        turn_key = None
+        if self.hub_turn:
+            try:
+                import turn_context
+                turn_key = turn_context.issue_key()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[antigravity] turn key error: {type(exc).__name__}: {exc}", file=sys.stderr)
+
         def doc_luong():
             proc = None
             try:
@@ -1712,6 +1782,7 @@ class AntigravityCLI:
                     _env = dict(_env if _env is not None else os.environ)
                     _env["HOME"] = self.agy_home
                     _env["GEMINI_FORCE_FILE_STORAGE"] = "true"
+                _env = self._build_turn_env(_env, turn_key)
                 proc = subprocess.Popen(
                     args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     cwd=self.cwd, text=True, encoding="utf-8", errors="replace", bufsize=1,

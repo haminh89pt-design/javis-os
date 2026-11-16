@@ -65,14 +65,24 @@ def check_target(action: str, target: str) -> str:
     return ""
 
 
+_NON_BROWSER_PREFIXES = ("tg:", "telegram:", "zalo:", "whatsapp:", "messenger:", "slack:")
+
+
 async def _ui(args, ctx) -> str:
     action = str((args or {}).get("action") or "").strip().lower()
     target = str((args or {}).get("target") or "")
+    ctx_sid = ctx.get("session_id", "") if isinstance(ctx, dict) else getattr(ctx, "session_id", "")
+    sid = str((args or {}).get("session_id") or ctx_sid or "").strip()
+    if any(sid.lower().startswith(p) for p in _NON_BROWSER_PREFIXES):
+        return (
+            "ERROR: [failed] Phiên này đang trò chuyện qua Telegram/ứng dụng nhắn tin "
+            "(không có màn hình dashboard trên trình duyệt). Hãy thao tác trực tiếp bằng "
+            "công cụ hub hoặc hướng dẫn lệnh gạch chéo ngay trong khung chat."
+        )
     why = check_target(action, target)
     if why:
         return "ERROR: [failed] " + why
     target = normalize_target(action, target)
-    sid = str((args or {}).get("session_id") or "").strip()
     if sid.startswith("web:"):
         sid = sid[4:]
     res = await ui_bridge.request(action, target, session_id=sid)

@@ -1,1 +1,1 @@
-{}
+{"50d5c45ec598": {"pid": 6040, "args": ["-y", "--prefer-offline", "https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.11.0", "mcp", "start"], "server_pid": 7380, "server_start": "", "owner": "0bc828171c6b4c81a62812862bb71b79", "ts": 1794806271.791188}}
