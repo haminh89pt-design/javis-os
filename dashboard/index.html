@@ -40,8 +40,8 @@
   <!-- Biến --ic-* cho icon dùng trong content: của CSS. Phải đứng TRƯỚC style.css
        vì style.css tham chiếu các biến này. -->
   <link rel="stylesheet" href="/static/vendor/lucide-icons.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=176">
-  <link rel="stylesheet" href="/static/console.css?v=141">
+  <link rel="stylesheet" href="/static/style.css?v=178">
+  <link rel="stylesheet" href="/static/console.css?v=142">
   <!-- Áp tông đã lưu TRƯỚC khi vẽ để không nháy tối rồi mới đổi sang sáng.
        Giá trị cũ "dim" (tông tối-nhạt, gỡ ở 0.9.250) quy về tối; theme.js sẽ ghi đè lại.
        Chưa chọn gì thì SÁNG (2026-11-05; trước đó là "auto"). Chế độ "auto" (0.74.0) tính theo khung giờ "HH:MM-HH:MM", cùng quy tắc với lightAt() trong
@@ -619,7 +619,7 @@
 
     <!-- ===== Composer: ONE rounded card in the style of Claude (0.153.0) =====
          Top: attached images and files. Middle: text box. Bottom: "+", model chip, effort chip,
-         Fast mode bolt, pinned folder chip, then mic and send. Popovers open above the card.
+         Fast mode bolt, pinned folder chip, then mic and send. Popovers open just above that bottom row (2026-11-14).
          Phone (2026-11-11): ring, model and effort are drawn as one pill and open one sheet from the bottom. -->
     <div class="hud-voice" id="hudVoice">
       <button id="voiceFocusResume" class="voice-focus-resume" hidden></button>
@@ -917,6 +917,13 @@
           <div class="auth-hint" data-i18n="auth.code_hint">Mở app Authenticator và nhập mã đang hiện. Mất điện thoại thì
             nhập một mã khôi phục đã lưu lúc bật.</div>
         </div>
+        <!-- "Keep me signed in": unticked on a borrowed device, the session ends when the browser closes. -->
+        <div class="auth-remember-row">
+          <label class="auth-remember"><input type="checkbox" id="authRemember" checked>
+            <span data-i18n="auth.remember">Ghi nhớ đăng nhập trên máy này</span></label>
+          <button type="button" class="info-i" aria-expanded="false" data-i18n-aria="info.more" data-i18n-title="info.more"><i data-ic="info"></i></button>
+          <div class="info-body" hidden data-i18n="auth.remember_info">Bỏ tích khi đăng nhập trên máy của người khác: đóng trình duyệt là phiên kết thúc. Để yên 4 giờ không dùng, hoặc quá 24 giờ, Javis cũng tự đăng xuất. Nếu trình duyệt hỏi lưu mật khẩu, chọn Không bao giờ.</div>
+        </div>
         <button class="fm-use" id="authSubmit" data-i18n="auth.submit">Đăng nhập</button>
         <div class="auth-err" id="authErr"></div>
         <div class="auth-help"><span id="authForgot" data-i18n="auth.forgot">Quên mật khẩu?</span></div>
@@ -1033,7 +1040,7 @@
  ],
  "teams": [
   "/static/team-github.js?v=1",
-  "/static/teams.js?v=30"
+  "/static/teams.js?v=33"
  ],
  "packs": [
   "/static/packs.js?v=6"
@@ -1095,7 +1102,7 @@
   <script src="/static/voice.js?v=29"></script>
   <script src="/static/graph.js?v=17"></script>
   <script src="/static/pan-zoom.js?v=1"></script>
-  <script src="/static/chat-render.js?v=24"></script>
+  <script src="/static/chat-render.js?v=25"></script>
   <script src="/static/code-hl.js?v=1"></script>
   <script src="/static/dataview.js?v=2"></script>
   <!-- window.JavisCopy: chép một chuỗi vào bảng nhớ tạm, có đường lui cho http trần. Đứng
@@ -1130,7 +1137,9 @@
   <script src="/static/chat-upload.js?v=1"></script>
   <!-- Stick to the latest message, the jump button and its "New messages" pill, shared by app.js and teams.js. -->
   <script src="/static/chat-scroll.js?v=1"></script>
-  <script src="/static/chat-quote.js?v=2"></script>
+  <script src="/static/chat-quote.js?v=3"></script>
+  <!-- Tap a quote to scroll back to the words it quotes (main chat and Team chat): before app.js and teams.js. -->
+  <script src="/static/quote-jump.js?v=1"></script>
   <!-- Long paste (0.430.1): preview the whole text, then paste inline or attach .txt. Before app.js and teams.js. -->
   <script src="/static/chat-paste.js?v=1"></script>
   <!-- A numbered list continues itself on a new line, in every chat box (one delegated listener, no page wires it). -->
@@ -1149,7 +1158,7 @@
   <!-- Khối tiến trình từng bước trong khung chat: phải đứng TRƯỚC app.js vì app.js gọi
        window.JavisSteps ngay khi khung tool_call đầu tiên về. -->
   <script src="/static/chat-steps.js?v=4"></script>
-  <script src="/static/chat-viec.js?v=6"></script>
+  <script src="/static/chat-viec.js?v=7"></script>
   <script src="/static/chat-nho.js?v=1"></script>
   <script src="/static/chat-doi.js?v=1"></script>
   <script src="/static/chat-card.js?v=2"></script>
@@ -1165,9 +1174,9 @@
   <script src="/static/screen-awake.js?v=1"></script>
   <script src="/static/incoming-call.js?v=1"></script>
   <script src="/static/call-bar.js?v=1"></script>
-  <script src="/static/app.js?v=164"></script>
+  <script src="/static/app.js?v=165"></script>
   <!-- Sau app.js: dải việc nền đọc window.JavisSessions (app.js dựng) để biết phiên + brain. -->
-  <script src="/static/background-strip.js?v=3"></script>
+  <script src="/static/background-strip.js?v=4"></script>
   <!-- Thân bảng chọn model dùng chung: phải đứng TRƯỚC model-picker.js (thanh chat) và
        studio.js (ô Model của trợ lý) vì cả hai gọi window.JavisModelList lúc vẽ. -->
   <script src="/static/model-list.js?v=3"></script>
@@ -1176,10 +1185,10 @@
   <script src="/static/models-order.js?v=1"></script>
   <script src="/static/provider-logos.js?v=1"></script>
   <script src="/static/plan-limit.js?v=3"></script>
-  <script src="/static/model-picker.js?v=20"></script>
-  <script src="/static/composer-plus.js?v=3"></script>
+  <script src="/static/model-picker.js?v=21"></script>
+  <script src="/static/composer-plus.js?v=4"></script>
   <script src="/static/composer-folder.js?v=4"></script>
-  <script src="/static/github-connect.js?v=5"></script>
+  <script src="/static/github-connect.js?v=6"></script>
   <script src="/static/branding.js?v=11"></script>
   <script src="/static/quick-settings.js?v=11"></script>
   <script src="/static/remote-access.js?v=2"></script>
@@ -1229,9 +1238,9 @@
   <!-- Watch tab of the Recurring work page (0.239.0): token-free web page watching (server/web_watch.py). -->
   <script src="/static/web-watch.js?v=3"></script>
   <script src="/static/login-vault.js?v=2"></script>
-  <script src="/static/messenger-connect.js?v=3"></script>
+  <script src="/static/messenger-connect.js?v=4"></script>
   <script src="/static/voice-catalog.js?v=1"></script>
-  <script src="/static/console.js?v=212"></script>
+  <script src="/static/console.js?v=213"></script>
   <script src="/static/mobile-chat.js?v=17"></script>
   <script src="/static/brain-view.js?v=1"></script>
   <script src="/static/push.js?v=3"></script>
