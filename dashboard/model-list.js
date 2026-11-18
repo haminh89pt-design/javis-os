@@ -116,6 +116,65 @@
   //   expanded = ""), để OpenRouter hơn 300 model không chắn lối sang nhà khác.
   // - Có chữ tìm thì tìm TRÊN MỌI nhà đã kết nối, không chỉ nhà đang mở. Chữ trùng tên nhà thì
   //   hiện cả danh sách của nhà đó.
+  // 2026-11-17 (owner): "tick the models I use". The list a provider shows can be narrowed to the models the user ticked.
+  // A provider with no ticks shows everything as before (a new key must not open onto an empty list). Stored in this
+  // browser only; the selected model is always shown so the current choice never disappears.
+  const PICK_KEY = "javis.modelPicks";
+  let EDIT = "";                        // provider id whose rows currently carry tick boxes
+  function readPicks() {
+    try { const o = JSON.parse(localStorage.getItem(PICK_KEY) || "{}"); return o && typeof o === "object" ? o : {}; }
+    catch (e) { return {}; }
+  }
+  function getPicks(pid) {
+    const a = readPicks()[pid];
+    return Array.isArray(a) && a.length ? new Set(a) : null;
+  }
+  function flipPick(pid, id) {
+    const all = readPicks();
+    const set = new Set(Array.isArray(all[pid]) ? all[pid] : []);
+    if (set.has(id)) set.delete(id); else set.add(id);
+    if (set.size) all[pid] = Array.from(set); else delete all[pid];
+    try { localStorage.setItem(PICK_KEY, JSON.stringify(all)); } catch (e) {}
+  }
+  function pickLabel(pid, total) {
+    if (EDIT === pid) return T("mpick.pick_done");
+    const g = getPicks(pid);
+    return g ? T("mpick.pick_n").replace("{n}", String(g.size)).replace("{m}", String(total)) : T("mpick.pick_set");
+  }
+  // Redraw hide/tick state in place (no re-render, so a half-typed search or an open provider is left alone).
+  function syncPicks(root) {
+    root.querySelectorAll(".mb-item[data-model]").forEach((it) => {
+      const pid = it.getAttribute("data-prov");
+      const picks = getPicks(pid);
+      const on = !!picks && picks.has(it.getAttribute("data-model"));
+      it.classList.toggle("on", on);
+      it.classList.toggle("mb-edit", EDIT === pid);
+      const keep = it.classList.contains("cur");
+      it.classList.toggle("mb-hid", !keep && (!!picks && !on));
+    });
+    root.querySelectorAll("[data-mbpick]").forEach((b) => {
+      b.textContent = pickLabel(b.getAttribute("data-mbpick"), b.getAttribute("data-total"));
+    });
+  }
+  if (typeof document !== "undefined") document.addEventListener("click", (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const bar = t.closest("[data-mbpick]");
+    if (bar) {
+      e.stopImmediatePropagation(); e.preventDefault();
+      const pid = bar.getAttribute("data-mbpick");
+      EDIT = EDIT === pid ? "" : pid;
+      syncPicks(bar.parentNode);
+      return;
+    }
+    const it = t.closest(".mb-item.mb-edit");
+    if (it) {
+      e.stopImmediatePropagation(); e.preventDefault();
+      flipPick(it.getAttribute("data-prov"), it.getAttribute("data-model"));
+      syncPicks(it.parentNode);
+    }
+  }, true);
+
   function nhaDaXep(provs) {
     return provs.map((p, i) => [p, i])
       .sort((x, y) => (Number(!!y[0].configured) - Number(!!x[0].configured)) || (x[1] - y[1]))
@@ -144,15 +203,23 @@
                       : IC("lock", { cls: "ic-dim" })}</span></div>`
         + (on ? "" : `<div class="mb-link" data-goto="models">+ ${esc(T("mpick.add_key"))}</div>`);
     };
-    const hangModel = (p, ids) => {
-      let h = "";
-      for (const id of ids.slice(0, limit)) {
+    const hangModel = (p, ids, bar) => {
+      const picks = getPicks(p.id);
+      const editing = EDIT === p.id;
+      let h = bar && ids.length > 1
+        ? `<div class="mb-pickbar" data-mbpick="${esc(p.id)}" data-total="${ids.length}">`
+          + `${esc(pickLabel(p.id, ids.length))}</div>` : "";
+      // Ticked list: every row is drawn (the unticked ones hidden) so the tick boxes can reach them; otherwise the usual cap.
+      (picks ? ids : ids.slice(0, limit)).forEach((id) => {
         const cur = p.id === sel.provider && id === sel.model;
-        h += `<div class="mb-item ${cur ? "cur" : ""}" data-prov="${esc(p.id)}" `
-          + `data-model="${esc(id)}"><span class="tick">`
+        const on = !!picks && picks.has(id);
+        const hid = !cur && !!picks && !on;
+        h += `<div class="mb-item ${cur ? "cur" : ""}${hid ? " mb-hid" : ""}${editing ? " mb-edit" : ""}${on ? " on" : ""}" `
+          + `data-prov="${esc(p.id)}" data-model="${esc(id)}">`
+          + `<span class="mb-chk"></span><span class="tick">`
           + `${cur ? IC("check", { cls: "ic-ok" }) : ""}</span><span>${esc(short(id))}</span></div>`;
-      }
-      if (ids.length > limit) {
+      });
+      if (!picks && ids.length > limit) {
         h += `<div class="mb-empty">${esc(T("mpick.more").replace("{n}", String(ids.length - limit)))}</div>`;
       }
       return h;
@@ -191,7 +258,7 @@
         if (Date.now() - (CACHE[p.id].ts || 0) >= CACHE_MS) models(p.id);   // làm mới ngầm
         const ids = trungTen ? ds : ds.filter((id) => id.toLowerCase().includes(q));
         if (!ids.length) continue;
-        html += dauNha(p, true) + hangModel(p, ids);
+        html += dauNha(p, true) + hangModel(p, ids, false);
         thay++;
       }
       if (!thay) html += `<div class="mb-empty">${esc(T("mpick.no_match"))}</div>`;
@@ -210,7 +277,7 @@
       }
       const ids = await models(p.id);
       if (!ids.length) html += khongCoDanhSach(p);
-      html += hangModel(p, ids);
+      html += hangModel(p, ids, true);
     }
     return html;
   }

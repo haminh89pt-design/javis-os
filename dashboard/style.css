@@ -5354,3 +5354,13 @@ a.cp-mi.gh-more-conn { text-decoration: none; color: inherit; }
   .rail.collapsed .rail-foot .rf-install { flex: 0 0 auto; width: 32px; padding: 0; }
   .rail.collapsed .rail-foot .rf-install .rf-install-short { display: none; }
 }
+
+/* Tick-to-show model list (model-list.js, 2026-11-17) */
+.mb-item.mb-hid { display: none; }
+.mb-item.mb-edit.mb-hid { display: flex; opacity: .55; }
+.mb-item.mb-edit.on { opacity: 1; }
+.mb-item .mb-chk { display: none; width: 14px; height: 14px; flex: none; border: 1.5px solid var(--text3); border-radius: 4px; }
+.mb-item.mb-edit .mb-chk { display: inline-block; }
+.mb-item.mb-edit.on .mb-chk { background: var(--accent); border-color: var(--accent); }
+.mb-pickbar { font-size: 12px; color: var(--accent); padding: 4px 10px 6px; cursor: pointer; }
+.mb-pickbar:hover { text-decoration: underline; }

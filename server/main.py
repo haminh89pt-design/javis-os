@@ -4822,7 +4822,8 @@ def _coding_ctx_luot(row, brain=None, sid="", chat_id=""):
 
 
 async def _api_stream_mcp(prov, key, model, messages, reasoning="off", brain=None,
-                          force_lazy=False, mode="full", coding_row=None, owner_sid="", owner_chat=""):
+                          force_lazy=False, mode="full", coding_row=None, owner_sid="", owner_chat="",
+                          user_objective=None):
     """Model API/OAuth dùng MCP của Javis qua HUB: đa tài khoản + quyền + audit + builtin tools
     (file vault, use_skill) → engine API cũng là agent thực thụ. anthropic-api giờ CÓ tool loop.
     ChatGPT OAuth ở các kênh tương tác đi qua Codex CLI native MCP, không dùng fallback này.
@@ -4891,7 +4892,8 @@ async def _api_stream_mcp(prov, key, model, messages, reasoning="off", brain=Non
     def _boc(gen):
         # Phiên Coding (0.256.0): mọi vòng bên trong chạy với trần vòng và trần kết quả tool của
         # Coding. Generator chưa chạy dòng nào cho tới khi được lặp, nên bọc sau khi tạo vẫn đúng.
-        return engine.chay_trong_phien_coding(lambda: gen) if _cctx is not None else gen
+        wrapped = engine.chay_trong_phien_coding(lambda: gen) if _cctx is not None else gen
+        return engine.with_user_objective(wrapped, user_objective) if user_objective is not None else wrapped
 
     if tools:
         # Vòng tool cũng được chạy lại khi gãy tạm thời, nhưng chỉ tới khi nó chạy tool ĐẦU
@@ -5380,7 +5382,12 @@ async def _fast_path_core(plan, provider: str, api_key: str, model: str, reasoni
         "reserved_output_tokens": plan.reserved_output_tokens,
         "policy_version": plan.policy_version,
     })
-    gen = _api_stream(provider, api_key, model, list(plan.messages), reasoning)
+    _fp_msgs = list(plan.messages)
+    if (channel == "telegram" and provider in _TG_HUMAN_STYLE_PROVIDERS and _fp_msgs
+            and _fp_msgs[0].get("role") == "system" and isinstance(_fp_msgs[0].get("content"), str)):
+        # Small talk is where a stiff AI voice stands out (17/11/2026): the lean capsule gets the texting style too.
+        _fp_msgs[0] = {**_fp_msgs[0], "content": _fp_msgs[0]["content"] + "\n".join(channel_context.HUMAN_TEXTING_STYLE)}
+    gen = _api_stream(provider, api_key, model, _fp_msgs, reasoning)
     async for ev in gen:
         if ev["type"] == "meta":
             actual_model = ev.get("model") or actual_model
@@ -22710,7 +22717,7 @@ async def _chat_socket(ws):
             else:
                 return
             turn_tag = f"chat:{conv_sid[:12]}:{uuid.uuid4().hex[:8]}"
-            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, brain, "dashboard")
+            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, _brain_root(brain), "dashboard")
             task = asyncio.create_task(run_turn(
                 conv_sid, steer_inbox.followup_prompt(texts), brain, turn_tag, runtime_trace, False,
                 user_text="\n\n".join(texts)))
@@ -22743,7 +22750,7 @@ async def _chat_socket(ws):
             store.append_message(conv_sid, "user", text)
             turn_tag = f"chat:{conv_sid[:12]}:{uuid.uuid4().hex[:8]}"
             _DO_SAU_NOI_TIEP[conv_sid] = int(do_sau or 0)
-            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, brain, "dashboard")
+            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, _brain_root(brain), "dashboard")
             task = asyncio.create_task(run_turn(
                 conv_sid, text, brain, turn_tag, runtime_trace, False))
             _CHAT_RUNTIME.register_job(
@@ -22768,7 +22775,7 @@ async def _chat_socket(ws):
             except Exception as _e:
                 print(f"[limit resume] {type(_e).__name__}: {_e}", file=sys.stderr)
             turn_tag = f"chat:{conv_sid[:12]}:{uuid.uuid4().hex[:8]}"
-            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, brain, "dashboard")
+            runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, _brain_root(brain), "dashboard")
             await send_raw({"type": "resume", "session_id": conv_sid, "state": "running",
                             "attempt": int(attempt or 0)})
             # Cùng id tin gốc: chạy lại không tạo mục tiêu thứ hai (khoá chống trùng theo tin).
@@ -23060,7 +23067,7 @@ async def _chat_socket(ws):
                                     "raw": _nghe_tho,
                                     "voice_turn_id": str(payload.get("voice_turn_id") or "")})
                 turn_tag = f"chat:{conv_sid[:12]}:{uuid.uuid4().hex[:8]}"
-                runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, brain, "dashboard")
+                runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, _brain_root(brain), "dashboard")
                 # Để lại cách mở lượt nối tiếp cho phiên này: việc chạy nền mà lượt này bỏ lại xong
                 # thì tien_trinh_nen gọi tới đây để làm nốt (ghép tiếng, kiểm tra, gửi file...).
                 _NOI_TIEP_WEB[conv_sid] = (lambda _t, _d, _s=conv_sid, _b=brain:
@@ -26537,7 +26544,7 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
         print(f"[{channel} session] {e}", file=__import__('sys').stderr)
 
     runtime_trace = _CONTEXT_RUNTIME.start_turn(
-        conv_sid or f"{channel}:{chat_id}", brain, channel)
+        conv_sid or f"{channel}:{chat_id}", _brain_root(brain), channel)
     _CONTEXT_RUNTIME.set_route(runtime_trace, engine_label,
                                api_model or mcfg.get("claude_model") or "mặc định")
     _trace_token = context_runtime.bind_trace(runtime_trace)
@@ -27622,6 +27629,8 @@ class _EngineStreamTimeout(Exception):
         self.seconds = seconds
 
 
+_TG_HUMAN_STYLE_PROVIDERS = ("openai-compat", "deepseek")
+
 _TG_ENGINE_FIRST_TIMEOUT_S = {
     "openai": 30.0,
     "gemini": 30.0,
@@ -27811,6 +27820,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     fast_mode.use(mcfg.get("fast") is True and not bot)
     runtime_trace = context_runtime.current_trace()
     _ad_fired = False
+    _ad_reason = ""
     if not bot and not agent:
         # Owner turns on Telegram: an own effort setting (`model.telegram.reasoning`), then adaptive effort
         # (lower for short plain questions, higher for /plan and complex analysis).
@@ -27825,6 +27835,11 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                 runtime_trace, "effort.adaptive", {"from": reasoning, "to": _r_ad, "reason": _ad_reason})
             reasoning = _r_ad
             _ad_fired = True
+        # DeepSeek thinks at high/low CoT whenever level != "off" (10-35s + 400 on multi-turn history without
+        # reasoning_content). Short plain chat and small talk need direct text ("off"), while medium/high keep CoT.
+        if (prov == "deepseek" or (prov == "openai-compat" and engine.is_deepseek_model(api_model))):
+            if fast_path_runtime.is_small_talk(text) or (_ad_fired and _ad_reason == "short_plain_question"):
+                reasoning = "off"
     _tg_mark_timing(meta, reset=True, engine=prov, effort=reasoning or "-", fast_path=False)
 
     # NGÔN NGỮ cho lượt này. Dính theo TỪNG CUỘC CHAT (chat_id), không theo tiến trình: một
@@ -27984,6 +27999,76 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     except Exception:
         _pid = ""
 
+    # The plain-words schedule cancel gateway is the owner's shortcut; a full-access bot and an agent
+    # turn still cancel through the javis_schedule tool. Run BEFORE fast-path so schedule commands are
+    # never swallowed by a mock/canary fast-path and skip prompt compilation altogether.
+    schedule_action = None if (_bot_full or agent) else await _schedule_cancel_action(text, brain)
+    if schedule_action:
+        for call in schedule_action.get("calls") or []:
+            await _p(f"⚙ Lịch: {call.split(':')[-1]}")
+        return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_schedule_cancel_reply(schedule_action))),
+                "files": []}
+
+    # Admit a no-tool turn BEFORE adaptive sources pin this task to the sources path.
+    # Otherwise a greeting is rejected as task_already_pinned and reaches the tool loop.
+    _has_att = bool(meta and meta.get("has_attachments"))
+    _has_quote = bool(meta and (meta.get("reply_to_message_id") or meta.get("reply_to_text")))
+    _is_st = fast_path_runtime.is_small_talk(text)
+    # Pure small talk ignores the previous turn's tools: after "E đang làm gì thế" ran the queue check,
+    # "Đang nói chuyện thôi e" still went full path and DeepSeek Flash opened javis_search_tools (17/11/2026).
+    _prior_tools = bool(sess.get("last_used_tools")) and not _is_st
+    if (_FAST_PATH is not None and not _bot_full and not agent and not _project_has_rules(_pid)
+            and not _has_att and not _has_quote and not _prior_tools):
+        try:
+            _fp = await asyncio.to_thread(
+                _FAST_PATH.prepare, runtime_trace, text, _brain_root(brain), channel, prov,
+                api_model or mcfg.get("claude_model") or "mặc định", kind, _has_att,
+                _lang_gate, _lang_qd.capsule_lang)
+        except Exception as _e:
+            _fp = None
+            _CONTEXT_RUNTIME.record_runtime_event(
+                runtime_trace, "fast_path.prepare_error",
+                {"error_type": type(_e).__name__, "channel": channel})
+        if _fp is not None:
+            _CONTEXT_RUNTIME.record_runtime_event(
+                runtime_trace, "fast_path.decision",
+                {"action": _fp.action, "reason": getattr(_fp, "reason", ""), "channel": channel})
+        # CHỈ nhận "execute". "reject" của đường tắt dựa trên trần TỰ KHAI, không phải hạn mức
+        # nhà cung cấp nói ra - lấy nó chặn lượt chat là vượt quyền (cùng lý do với dashboard).
+        if _fp is not None and _fp.action == "execute":
+            steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)   # 0.213.0: one model call, no step to read at
+            if not _is_st:
+                await _p("⚡ Đường tắt…")
+            _fp_effort = ("low" if prov == "openai-oauth"
+                          else ("off" if (_is_st or reasoning in ("off", "", "low")) else "low"))
+            _fp_buf = []
+
+            async def _fp_stream(chunk: str):
+                if chunk:
+                    _fp_buf.append(chunk)
+                    await _p(_tg_nhap_preview("".join(_fp_buf)))
+
+            # One no-tool model call: greetings/short chat run with thinking off ("low" on Codex).
+            _txt, _mdl, _ = await _fast_path_core(
+                _fp, prov, api_key, api_model or mcfg.get("claude_model") or "mặc định",
+                _fp_effort, runtime_trace, text, im_lang_khi_loi=True, channel=channel,
+                gui_stream=None if _is_st else _fp_stream)
+            if _is_st:
+                try:
+                    if not _CAPABILITY_REGISTRY.inventory_status(_brain_root(brain)).get("ready"):
+                        _schedule_registry_discovery_shadow(
+                            runtime_trace, brain, text, prov,
+                            api_model or mcfg.get("claude_model") or "mặc định", kind,
+                            actor_mode=turn_mode)
+                except Exception:
+                    pass
+            # Rỗng = đường tắt hụt (token gói thuê bao hết hạn, model không trả gì). Rơi
+            # xuống engine đầy đủ bên dưới, người dùng vẫn có câu trả lời.
+            if _txt.strip():
+                sess["last_used_tools"] = False
+                _tg_mark_timing(meta, fast_path=True, model=_mdl or "-", effort=_fp_effort or "-")
+                return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_txt)), "files": []}
+
     def _nen_goc(include_memory: bool, include_skills: bool) -> str:
         # HƯỚNG DẪN project đi cả vào đường tiết kiệm; danh sách tài liệu thì không.
         # Hướng dẫn là hợp đồng hành xử ("luôn trả lời bằng tiếng Anh"), vài trăm ký tự, và bỏ
@@ -28050,7 +28135,10 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         sysprompt += channel_context.build_channel_block(
             channel, meta, telegram_running=(channel == "telegram"), port=_javis_port(),
             brain_root=_brain_root(brain), session_in_turn=_tg_owner_stable,
-            global_summary="" if _tg_owner_stable else _glob_sum)
+            global_summary="" if _tg_owner_stable else _glob_sum,
+            # 17/11/2026: API engines have no Bash, so no curl recipes; flash models get the human texting style.
+            lean=(channel == "telegram" and kind == "api"),
+            human_style=(channel == "telegram" and prov in _TG_HUMAN_STYLE_PROVIDERS))
         if _tg_owner_stable:
             _pref_parts = []
             _facts_hdr = _turn_facts_header(brain, "", _lang_qd.lang, first=not sess.get("_facts_sent"))
@@ -28077,53 +28165,6 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             api_model or mcfg.get("claude_model") or "mặc định", kind,
             actor_mode=turn_mode,
         )
-    # The plain-words schedule cancel gateway is the owner's shortcut; a full-access bot and an agent
-    # turn still cancel through the javis_schedule tool. The shortcut answers in Javis's voice, not
-    # in the agent's role.
-    schedule_action = None if (_bot_full or agent) else await _schedule_cancel_action(text, brain)
-    if schedule_action:
-        for call in schedule_action.get("calls") or []:
-            await _p(f"⚙ Lịch: {call.split(':')[-1]}")
-        # dict (không phải chuỗi): đây là câu trả lời THẬT nên vỏ phải lưu nó lại.
-        return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_schedule_cancel_reply(schedule_action))),
-                "files": []}
-
-    _has_att = bool(meta and meta.get("has_attachments"))
-    _has_quote = bool(meta and (meta.get("reply_to_message_id") or meta.get("reply_to_text")))
-    _prior_tools = bool(sess.get("last_used_tools"))
-    if (_FAST_PATH is not None and not _bot_full and not agent and not _project_has_rules(_pid)
-            and not _has_att and not _has_quote and not _prior_tools):
-        try:
-            _fp = await asyncio.to_thread(
-                _FAST_PATH.prepare, runtime_trace, text, _brain_root(brain), channel, prov,
-                api_model or mcfg.get("claude_model") or "mặc định", kind, _has_att,
-                _lang_gate, _lang_qd.capsule_lang)
-        except Exception as _e:
-            _fp = None
-            _CONTEXT_RUNTIME.record_runtime_event(
-                runtime_trace, "fast_path.prepare_error",
-                {"error_type": type(_e).__name__, "channel": channel})
-        if _fp is not None:
-            _CONTEXT_RUNTIME.record_runtime_event(
-                runtime_trace, "fast_path.decision",
-                {"action": _fp.action, "reason": getattr(_fp, "reason", ""), "channel": channel})
-        # CHỈ nhận "execute". "reject" của đường tắt dựa trên trần TỰ KHAI, không phải hạn mức
-        # nhà cung cấp nói ra - lấy nó chặn lượt chat là vượt quyền (cùng lý do với dashboard).
-        if _fp is not None and _fp.action == "execute":
-            steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)   # 0.213.0: one model call, no step to read at
-            await _p("⚡ Đường tắt…")
-            # One no-tool model call: a greeting needs no deep thinking, so run it at the lowest effort.
-            _txt, _mdl, _ = await _fast_path_core(
-                _fp, prov, api_key, api_model or mcfg.get("claude_model") or "mặc định",
-                "low" if prov == "openai-oauth" else reasoning,
-                runtime_trace, text, im_lang_khi_loi=True, channel=channel)
-            # Rỗng = đường tắt hụt (token gói thuê bao hết hạn, model không trả gì). Rơi
-            # xuống engine đầy đủ bên dưới, người dùng vẫn có câu trả lời.
-            if _txt.strip():
-                sess["last_used_tools"] = False
-                _tg_mark_timing(meta, fast_path=True, model=_mdl or "-",
-                                effort=("low" if prov == "openai-oauth" else reasoning) or "-")
-                return {"text": _tg_normalize_reply(channel_context.strip_control_blocks(_txt)), "files": []}
 
     _first_s, _idle_s = _tg_stream_timeouts(prov)
     if prov == "grok-cli":
@@ -28572,11 +28613,13 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # bao giờ thuộc về người lạ nhắn tới bot.
         _chu_tg = not bot
         _stalled = False
+        _xem_truoc = ""
         for _lan in range(2):
             _stalled = False
             try:
                 _api_gen = await _api_stream_mcp(
                     prov, api_key, api_model, _or_send, reasoning, brain=brain,
+                    user_objective=text,
                     mode=turn_mode if _chu_tg else "full",
                     owner_sid=(str(conv_sid or f"{channel}-{chat_id}") if _chu_tg else ""),
                     owner_chat=(str(chat_id) if _chu_tg and channel == "telegram" else ""))
@@ -28584,7 +28627,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                                                        first_timeout_s=_first_s, idle_timeout_s=_idle_s):
                     if ev["type"] == "text":
                         out += ev["content"]
+                        _xem_truoc = ""
                         await _p(_tg_nhap_preview(out))
+                    elif ev["type"] == "delta":
+                        # Chữ xem trước của vòng tool đang stream (17/11/2026): trước đây bị bỏ qua nên
+                        # Telegram đứng im tới khi model trả xong cả câu. Chỉ dựng nháp, KHÔNG cộng vào
+                        # `out`: câu trả lời thật vẫn đến ở sự kiện `text` cuối vòng.
+                        if ev.get("content"):
+                            _xem_truoc += ev["content"]
+                            await _p(_tg_nhap_preview(out + _xem_truoc))
                     elif ev["type"] == "meta":
                         actual_model = ev.get("model") or actual_model   # model THẬT (OpenRouter tính tiền theo cái này)
                         _CONTEXT_RUNTIME.set_route(runtime_trace, prov, actual_model)
@@ -28892,7 +28943,8 @@ def _model_current():
 # Lối tắt ở màn đầu /model (key, nhãn, provider). Key cũng là mảnh tên để tìm model trong danh sách của nhà đó:
 # KHÔNG ghi cứng id model, model nào nhà đang đưa ra là model đó (chủ repo chọn 2026-11-16).
 _TG_SHORTCUTS = (("opus", "Opus 5.5", "anthropic-cli"), ("sonnet", "Sonnet 5.5", "anthropic-cli"),
-                 ("astra", "Astra 6", "openai-oauth"), ("terra", "Terra 6.1", "openai-oauth"))
+                 ("astra", "Astra 6", "openai-oauth"), ("terra", "Terra 6.1", "openai-oauth"),
+                 ("deepseek-v4.1-flash-1017-uncensored", "DeepSeek V4.1 Flash", "openai-compat"))
 _TG_HYDROGEN = ("hydrogen", "Hydrogen", "antigravity-cli")
 
 
@@ -29489,7 +29541,10 @@ def _tg_collect_bulk_cancel_ids(view: dict) -> list[str]:
 
 async def _tg_cancel_one_task(brain: str, tid: str) -> None:
     if hasattr(tasks_feature, "cancel"):
-        await asyncio.to_thread(tasks_feature.cancel, tid)
+        if asyncio.iscoroutinefunction(tasks_feature.cancel):
+            await tasks_feature.cancel(tid, reason="telegram cancel", by="telegram")
+        else:
+            await asyncio.to_thread(tasks_feature.cancel, tid)
         return
     root = tasks_feature._ensure(brain)
     t_obj = await asyncio.to_thread(tasks_feature.store.get_task, tid)

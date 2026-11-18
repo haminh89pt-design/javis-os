@@ -32,6 +32,26 @@ import steer_inbox   # 0.206.0: messages the owner sends while a turn runs
 
 
 TEAM_REQUEST_OBSERVER = contextvars.ContextVar("team_request_observer", default=None)
+_USER_OBJECTIVE = contextvars.ContextVar("tool_user_objective", default=None)
+
+
+async def with_user_objective(stream, objective):
+    """Host-supplied user words for intent gates, excluding retrieved context. Task-local."""
+    token = _USER_OBJECTIVE.set(objective)
+    try:
+        async for event in stream:
+            yield event
+    finally:
+        _USER_OBJECTIVE.reset(token)
+
+
+def _intent_user_text(messages):
+    objective = _USER_OBJECTIVE.get()
+    if objective is not None:
+        return str(objective)
+    last = next((m.get("content") or "" for m in reversed(messages or [])
+                 if m.get("role") == "user"), "")
+    return vision_input.content_text(last)
 
 
 def _observe_team_request(event):
@@ -1097,6 +1117,11 @@ _DEEPSEEK_EFFORT = {"low": "low", "medium": "high", "high": "high", "xhigh": "ma
 _DEEPSEEK_THINKING_OFF = {"thinking": {"type": "disabled"}}
 
 
+def is_deepseek_model(model) -> bool:
+    """True when an OpenAI-compatible model identifier belongs to the DeepSeek family."""
+    return "deepseek" in str(model or "").lower()
+
+
 def _deepseek_thinking(reasoning):
     """Payload fields that switch DeepSeek thinking on or off for this request.
 
@@ -1111,12 +1136,13 @@ def _deepseek_thinking(reasoning):
 
 
 def _thinking_rejected(status, body_text):
-    """A 400 that is about thinking mode itself (missing `reasoning_content` in history, or a
-    forced tool_choice), not about the user's request. Retrying with thinking off fixes it."""
-    if status != 400:
+    """A 400/422 that is about thinking mode or reasoning fields (missing `reasoning_content`
+    in history, a forced tool_choice, or an OpenAI-compatible proxy that rejects `thinking`),
+    not about the user's request. Retrying with thinking off or stripped fixes it."""
+    if status not in (400, 422):
         return False
     low = (body_text or "").lower()
-    return "reasoning_content" in low or "thinking" in low
+    return "reasoning_content" in low or "thinking" in low or "reasoning_effort" in low
 
 
 # "gemini-2.5-flash" -> ("2", "5"), "gemini-4-argon" -> ("4", None).
@@ -1315,15 +1341,35 @@ async def ollama_local_stream(api_key, model, messages, reasoning="off"):
 async def openai_compat_stream(api_key, model, messages, reasoning="off"):
     """Endpoint OpenAI-compatible tự khai (provider 'openai-compat') - nhánh KHÔNG tool.
 
-    reasoning bỏ qua như Ollama: không biết model phía sau có nhận `reasoning_effort` không,
-    mà gửi thừa thì có server trả 400 cho cả lượt."""
+    DeepSeek models think at 'high' by default when `thinking` is omitted, costing 10-35s even
+    on Flash models; pass the explicit DeepSeek switch and retry once with {} if a custom proxy
+    rejects the `thinking` field."""
     url = openai_compat_url()
     if not url:
         yield {"type": "error", "content": _c("Chưa đặt Base URL cho OpenAI Compatible trong trang Models.", "No Base URL set for OpenAI Compatible on the Models page.")}
         return
-    async for ev in _openai_compat_stream(url, "OpenAI Compatible", api_key or "none", model,
-                                          messages, reasoning, False):
-        yield ev
+    if not is_deepseek_model(model):
+        async for ev in _openai_compat_stream(url, "OpenAI Compatible", api_key or "none", model,
+                                              messages, reasoning, False):
+            yield ev
+        return
+    extra = _deepseek_thinking(reasoning)
+    while True:
+        retry = False
+        got_text = False
+        async for ev in _openai_compat_stream(url, "OpenAI Compatible", api_key or "none", model,
+                                              messages, "off", False, extra):
+            if ev.get("type") == "text":
+                got_text = True
+            if (not got_text and ev.get("type") == "error" and extra
+                    and (" 400:" in str(ev.get("content") or "") or " 422:" in str(ev.get("content") or ""))
+                    and _thinking_rejected(400, str(ev.get("content") or ""))):
+                retry = True
+                break
+            yield ev
+        if not retry:
+            return
+        extra = {}
 
 
 async def openai_compat_chat_with_mcp(api_key, model, messages, reasoning, mcp_tools, mcp_route):
@@ -1333,9 +1379,13 @@ async def openai_compat_chat_with_mcp(api_key, model, messages, reasoning, mcp_t
         yield {"type": "error", "content": _c("Chưa đặt Base URL cho OpenAI Compatible trong trang Models.", "No Base URL set for OpenAI Compatible on the Models page.")}
         return
     headers = {"Authorization": f"Bearer {api_key or 'none'}", "Content-Type": "application/json"}
+    extra = _deepseek_thinking(reasoning) if is_deepseek_model(model) else {}
+    fallback = (None if not extra or extra == _DEEPSEEK_THINKING_OFF
+                else dict(_DEEPSEEK_THINKING_OFF))
     yield {"type": "meta", "model": model}
     async for ev in _cc_tool_loop(url, headers, model, messages,
-                                  mcp_tools, mcp_route, {}, "OpenAI Compatible"):
+                                  mcp_tools, mcp_route, extra, "OpenAI Compatible",
+                                  thinking_fallback=fallback):
         yield ev
 
 
@@ -2094,9 +2144,7 @@ def _schedule_intent_text(messages, max_chars=600):
     ngắn, trực tiếp; bài viết/prompt dài có thể tình cờ chứa cả "dùng", "tất cả", "nhắc",
     "lịch"... nhưng không phải lệnh thao tác lịch.
     """
-    last = next((m.get("content") or "" for m in reversed(messages or [])
-                 if m.get("role") == "user"), "")
-    text = vision_input.content_text(last).strip()
+    text = _intent_user_text(messages).strip()
 
     # Dashboard đặt marker file nhiều dòng trước caption; Telegram đặt marker tải file ở
     # dòng đầu. Control text không phải lời user và không được tham gia nhận diện mutation.
@@ -2150,17 +2198,66 @@ def _direct_schedule_cancel_request(messages):
     return text, match
 
 
+_VN_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+_LIVE_ACTION_DIACRITIC_RE = re.compile(
+    r"\b(?:kiểm\s+tra|check|xem|đọc|liệt\s+kê|tra\s+cứu|tìm\s+kiếm|lấy|đang\s+chạy|"
+    r"hiện\s+có|hiện\s+tại|tạo|đặt|thêm|hủy|huỷ|xóa|xoá|gỡ|tắt|dừng|bật|sửa|cập\s+nhật|đổi|báo\s+cáo)\b"
+    r"|\b(?:doanh\s+thu|đơn\s+hàng|tồn\s+kho)\b.*?\b(?:hôm\s+nay|hiện\s+tại|tháng\s+này|tuần\s+này|còn|bao\s+nhiêu)\b",
+    re.IGNORECASE,
+)
+_LIVE_ACTION_ASCII_COLLISIONS_RE = re.compile(
+    r"\b(?:noi\s+dung|ung\s+dung|su\s+dung|ap\s+dung|tat\s+ca|tat\s+nhien|bat\s+dau|bat\s+ky|"
+    r"sang\s+tao|dao\s+tao|trai\s+tim|giam\s+doc|co\s+doc|doc\s+lap|theo\s+doi|"
+    r"con\s+(?:gai|trai|bot|meo|cho|nguoi))\b",
+    re.IGNORECASE,
+)
+_LIVE_ACTION_PLAIN_RE = re.compile(
+    r"\b(?:kiem\s+tra|check|xem|doc|liet\s+ke|tra\s+cuu|tim\s+kiem|lay|dang\s+chay|"
+    r"hien\s+co|hien\s+tai|tao|dat|them|huy|xoa|go\s+bo|tat|dung|bat|sua|cap\s+nhat|doi|bao\s+cao)\b"
+    r"|\b(?:doanh\s+thu|don\s+hang|ton\s+kho)\b.*?\b(?:hom\s+nay|hien\s+tai|thang\s+nay|tuan\s+nay|con|bao\s+nhieu)\b",
+    re.IGNORECASE,
+)
+_LIVE_SOURCE_RE = re.compile(
+    r"\b(?:google\s+(?:tasks?|keep|drive|calendar|docs?|sheets?)|gmail|google\s*calendar|"
+    r"mcp|pos|don\s+hang|doanh\s+thu|ton\s+kho|lich\s+dang\s+chay|du\s+lieu\s+hien\s+tai)\b",
+    re.IGNORECASE,
+)
+_LIVE_CONCEPTUAL_RE = re.compile(
+    r"\b(?:la\s+gi|nhu\s+the\s+nao|cach\s+tang|lam\s+sao\s+de|co\s+nen|co\s+ok\s+khong|"
+    r"co\s+on\s+khong|hop\s+ly\s+khong|y\s+kien|phuong\s+an|viet\s+bai|viet\s+noi\s+dung|"
+    r"soan\s+bai|brainstorm|thiet\s+ke|kien\s+truc|sua\s+loi|fix\s+bug|viet\s+code)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_input_markers(raw_text: str) -> str:
+    text = str(raw_text or "").strip()
+    if text.startswith("[File đính kèm"):
+        marker_end = text.find("]\n\n")
+        if marker_end >= 0:
+            text = text[marker_end + 3:].strip()
+    elif text.startswith("[Người dùng gửi"):
+        marker_end = text.find("]\n")
+        if marker_end >= 0:
+            text = text[marker_end + 2:].strip()
+    return text
+
+
+def _has_live_data_action(raw_text: str, plain_text: str) -> bool:
+    if _VN_DIACRITIC_RE.search(raw_text):
+        return bool(_LIVE_ACTION_DIACRITIC_RE.search(raw_text))
+    scrubbed = _LIVE_ACTION_ASCII_COLLISIONS_RE.sub(" ", plain_text)
+    return bool(_LIVE_ACTION_PLAIN_RE.search(scrubbed))
+
+
 def _tool_requirement(messages, mcp_tools):
     """Tool phải gọi ở vòng đầu cho câu hỏi cần dữ liệu sống; None nếu chat kiến thức thuần."""
     names = {t.get("fn") for t in (mcp_tools or [])}
-    last = next((m.get("content") or "" for m in reversed(messages or [])
-                 if m.get("role") == "user"), "")
-    q = _plain_vn(last)
-    action = any(x in q for x in (
-        "kiem tra", "check", "xem", "doc", "liet ke", "tim", "lay", "dang chay",
-        "hien co", "hom nay", "con ", "tao", "dat", "them", "huy", "xoa", "go ",
-        "tat", "dung", "bat", "sua", "doi",
-    ))
+    raw_user = _strip_input_markers(_intent_user_text(messages))
+    q = _plain_vn(raw_user)
     schedule_text = _schedule_intent_text(messages)
     if schedule_text is not None:
         schedule_q = _plain_vn(schedule_text)
@@ -2183,11 +2280,9 @@ def _tool_requirement(messages, mcp_tools):
             ):
                 return "javis_schedule"
 
-    live_source = any(x in q for x in (
-        "google", "gmail", "drive", "calendar", "keep", "task", "mcp", "pos",
-        "don hang", "doanh thu", "ton kho", "lich dang chay", "du lieu hien tai",
-    ))
-    if action and live_source and names:
+    if not raw_user or len(raw_user) > 800 or _LIVE_CONCEPTUAL_RE.search(q):
+        return None
+    if _has_live_data_action(raw_user, q) and _LIVE_SOURCE_RE.search(q) and names:
         return "required"
     return None
 
@@ -2649,6 +2744,10 @@ async def _cc_tool_loop(url, headers, model, messages, mcp_tools, mcp_route, rea
                     yield {"type": "tool_call", "name": "javis_thinking_off",
                            "content": _c(f"⚙ {label} không nhận chế độ suy nghĩ cho cuộc trò chuyện này, trả lời ở chế độ thường...",
                                          f"⚙ {label} refused thinking mode for this conversation, answering in normal mode...")}
+                    continue
+                if ((reasoning_extra or {}).get("thinking") or (reasoning_extra or {}).get("reasoning_effort")) and _thinking_rejected(r.status_code, body_text):
+                    reasoning_extra = {k: v for k, v in (reasoning_extra or {}).items()
+                                       if k not in ("thinking", "reasoning_effort")}
                     continue
                 # Model YẾU tự bịa cú pháp gọi tool (Llama hay phát
                 # "<function=ten{...}</function>" thay vì JSON tool_calls chuẩn), provider

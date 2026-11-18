@@ -20,6 +20,7 @@ import context_runtime
 import lang as lang_mod
 import lang_registry
 import lexicon
+import limit_learner
 import localefmt
 
 
@@ -49,18 +50,24 @@ def stable_bucket(session_id: str, salt: str, buckets: int = 10_000) -> int:
 # the lean fast path costs a few hundred. The match is deliberately strict: EVERY word must be a
 # greeting, a thanks, or an address/particle word, so "chào em, doanh thu hôm nay?" or "ok làm đi"
 # never qualifies. "ok" is left out on purpose: it is how people say "go ahead".
-_ST_GREET = r"xin chao|chao|hello|helo|hi|hey|alo|good morning|good afternoon|good evening"
+_ST_GREET = (r"xin chao|chao|hello|helo|hi|hey|alo|good morning|good afternoon|good evening|"
+             r"good night|morning|chuc ngu ngon|ngu ngon")
 _ST_THANK = r"cam on|thanks|thank you|thank u|thank|thx|tks|many thanks"
 # 13/11/2026: "e" (texting shorthand for "em"), "yeu" ("chào e yêu") and the question tails "k/ko/khong/chua" were
 # missing, so the owner's "Chào e yêu" or "E khỏe k" always ran the full path (3 to 7 s, ~26k tokens).
 _ST_FILL = (r"em|e|anh|chi|ban|minh|javis|a|nhe|nha|nhieu|lam|oi|ha|ca nha|rat|very much|so much|"
-            r"buoi sang|buoi chieu|buoi toi|yeu|k|ko|khong|chua|vay|the|day|do|co")
+            r"buoi sang|buoi trua|buoi chieu|buoi toi|yeu|k|ko|khong|chua|vay|the|day|do|co|"
+            r"dang|thoi|dc|duoc|ya|nhi|voi|cung|nam|ngoi|nao|chut|ti|qua|hihi|haha|hehe|"
+            r"y|roi|truoc|trc|di|nhu|dau|nua|hj|ne|na|hen|ghe|luon|be|nguoi dep|moi|nghi|hom|nay|chuc")
 # Asking how the assistant is. Kept to wellbeing only: "đang làm gì", "thế nào rồi", "sao rồi" are left out
 # because they usually ask about a running job.
-_ST_CARE = r"khoe|an com|an|ngu ngon|ngu|how are you"
-_ST_FULL = re.compile(rf"^(?:(?:{_ST_GREET}|{_ST_THANK}|{_ST_CARE}|{_ST_FILL})\b\s*)+$")
-_ST_CORE = re.compile(rf"\b(?:{_ST_GREET}|{_ST_THANK}|{_ST_CARE})\b")
-SMALL_TALK_MAX_CHARS = 60
+_ST_CARE = r"khoe|an com|an sang|an trua|an toi|an|ngu ngon|buon ngu|ngu|met|doi bung|how are you"
+# 17/11/2026: the owner just wanting to chat or cuddle ("Đang nói chuyện thôi e", "Nằm nói chuyện dc k", "Nằm ôm e ya")
+# ran the full path, and DeepSeek Flash answered it by opening javis_search_tools / javis_run_tool.
+_ST_CHAT = r"noi chuyen|tro chuyen|tam su|om|hon|thom|nho|thuong|iu|yeu em|yeu e|dang yeu|de thuong|nghi ngoi"
+_ST_FULL = re.compile(rf"^(?:(?:{_ST_GREET}|{_ST_THANK}|{_ST_CARE}|{_ST_CHAT}|{_ST_FILL})\b\s*)+$")
+_ST_CORE = re.compile(rf"\b(?:{_ST_GREET}|{_ST_THANK}|{_ST_CARE}|{_ST_CHAT})\b")
+SMALL_TALK_MAX_CHARS = 80
 
 
 def is_small_talk(text: str) -> bool:
@@ -144,6 +151,7 @@ class QuotaRule:
     window_seconds: int
     priority: int
     rule_id: str
+    soft: bool = False
 
 
 # Budget for a small-talk capsule when the engine has no quota rule of its own (a subscription with
@@ -152,6 +160,7 @@ class QuotaRule:
 SMALL_TALK_RULE = QuotaRule(
     provider="*", model_pattern="*", rolling_tpm=1_000_000, hard_max_input_tokens=32_000,
     reserved_output_tokens=1_024, window_seconds=60, priority=-2, rule_id="small-talk",
+    soft=True,
 )
 
 
@@ -244,7 +253,63 @@ class CanaryPolicy:
         return QuotaRule(
             provider="*", model_pattern="*", rolling_tpm=hard_input + reserved,
             hard_max_input_tokens=hard_input, reserved_output_tokens=reserved,
-            window_seconds=60, priority=-1, rule_id="subscription-context",
+            window_seconds=60, priority=-1, rule_id="subscription-context", soft=True,
+        )
+
+    @staticmethod
+    def _rule_learned(settings: dict, provider: str, model: str) -> Optional[QuotaRule]:
+        """Provider-reported token ceiling learned from real HTTP limit errors."""
+        runtime = (settings or {}).get("context_runtime") or {}
+        raw = runtime.get("learned_quota")
+        raw = raw if isinstance(raw, dict) else {}
+        if not raw.get("enabled", True):
+            return None
+        fact = limit_learner.learned_token_limit(provider, model)
+        if not fact:
+            return None
+        try:
+            reserved = max(1, int(raw.get("reserved_output_tokens") or 1200))
+            safety = max(0.1, min(float(raw.get("safety_factor") or 0.85), 0.99))
+        except (TypeError, ValueError):
+            return None
+        hard_input = int(fact.limit * safety) - reserved
+        if hard_input <= 0:
+            return None
+        return QuotaRule(
+            provider=str(provider or "*").lower(), model_pattern=str(model or "*"),
+            rolling_tpm=int(fact.limit), hard_max_input_tokens=hard_input,
+            reserved_output_tokens=reserved, window_seconds=60, priority=-1,
+            rule_id=f"learned:{fact.source}", soft=False,
+        )
+
+    @staticmethod
+    def _rule_api_context(settings: dict) -> Optional[QuotaRule]:
+        """Soft compilation ceiling for API-key engines from `context_runtime.api_context`.
+
+        Mirrors Phase 8 (`AdaptiveContextCanary._api_context_quota`): without this, turning on
+        Max Saving ('Siêu tiết kiệm') on OpenRouter, OpenAI, Gemini, DeepSeek or OpenAI-compatible
+        endpoints silently rejected 100% of non-small-talk turns as `hard_quota_unknown` (41/60
+        measured Telegram turns in runtime.db). Marked `soft=True` so exceeding this self-declared
+        ceiling falls back to legacy instead of rejecting the user's turn.
+        """
+        runtime = (settings or {}).get("context_runtime") or {}
+        raw = runtime.get("api_context")
+        if not isinstance(raw, dict) or not raw.get("enabled", True):
+            return None
+        try:
+            reserved = max(1, int(raw.get("reserved_output_tokens") or 0))
+            window = int(raw.get("context_window") or 0)
+            hard_input = int(raw.get("max_input_tokens") or 0)
+        except (TypeError, ValueError):
+            return None
+        if hard_input <= 0 and window > reserved:
+            hard_input = window - reserved
+        if hard_input <= 0:
+            return None
+        return QuotaRule(
+            provider="*", model_pattern="*", rolling_tpm=hard_input + reserved,
+            hard_max_input_tokens=hard_input, reserved_output_tokens=reserved,
+            window_seconds=60, priority=-2, rule_id="api-context", soft=True,
         )
 
     def quota_rule(self, provider: str, model: str) -> Optional[QuotaRule]:
@@ -322,9 +387,14 @@ class FastPathCanary:
                 return self._legacy(trace, policy, bucket, "channel_not_allowed")
             if provider_kind not in policy.provider_kinds:
                 return self._legacy(trace, policy, bucket, "provider_kind_not_allowed")
+        settings_snapshot = self.settings_reader() or {}
         rule = policy.quota_rule(provider, model)
+        if rule is None:
+            rule = policy._rule_learned(settings_snapshot, provider, model)
         if rule is None and str(provider_kind or "") in ("cli", "oauth"):
-            rule = policy._rule_thue_bao(self.settings_reader() or {})
+            rule = policy._rule_thue_bao(settings_snapshot)
+        if rule is None and str(provider_kind or "") == "api":
+            rule = policy._rule_api_context(settings_snapshot)
         if rule is None and small_talk:
             rule = SMALL_TALK_RULE
         if rule is None:
@@ -449,6 +519,8 @@ class FastPathCanary:
             "quota_known": bool(report.get("quota_known", False)),
         })
         if compiled.status != "compiled" or compiled.capsule is None:
+            if rule.soft:
+                return self._legacy(trace, policy, bucket, "self_declared_soft_over_budget")
             self.runtime.pin_execution_path(trace, "fast", bucket, policy.version, "compile_rejected")
             return FastPathPlan(
                 "reject", "compile_rejected", "fast", bucket=bucket,
@@ -465,6 +537,8 @@ class FastPathCanary:
 
         estimate = max(1, int(report.get("estimated_input_tokens") or 0))
         reserved_input = int(math.ceil(estimate * policy.estimator_safety_factor))
+        if rule.soft and reserved_input > rule.hard_max_input_tokens:
+            return self._legacy(trace, policy, bucket, "self_declared_soft_over_budget")
         pinned = self.runtime.pin_execution_path(
             trace, "fast", bucket, policy.version, "admission_candidate"
         )
@@ -493,6 +567,9 @@ class FastPathCanary:
             rule.rolling_tpm, rule.window_seconds,
         )
         if not admission.allowed:
+            if rule.soft:
+                return FastPathPlan("legacy", "self_declared_soft_over_budget", "fast",
+                                    bucket=bucket, policy_version=policy.version)
             return FastPathPlan(
                 "reject", admission.reason, "fast", bucket=bucket,
                 estimated_input_tokens=estimate, reserved_input_tokens=reserved_input,

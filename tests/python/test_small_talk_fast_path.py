@@ -36,14 +36,20 @@ for text in ("chào em", "Chào em 👋", "cảm ơn em nhé", "Cảm ơn nhiề
              "Xin chào", "chào buổi sáng anh", "Thank you so much", "em cảm ơn ạ",
              # 13/11/2026, the owner's own Telegram messages that all ran the full path
              "Chào e yêu buổi sáng", "Chào e yêu", "E khỏe k", "E ăn chưa", "em có khỏe không",
-             "em ăn cơm chưa", "how are you"):
+             "em ăn cơm chưa", "how are you",
+             # 17/11/2026, casual chat that DeepSeek Flash answered by opening tools
+             "Đang nói chuyện thôi e", "Nằm nói chuyện dc k", "Nằm ôm e ya", "nhớ em quá", "thương e",
+             "E y ăn cơm chưa", "A ăn e", "Hôn e", "Hôn đâu nữa", "E hôn trc đi, e hôn như nào"):
     check(f"small talk: {text!r}", fp.is_small_talk(text))
 for text in ("ok", "ok làm đi", "ok cảm ơn", "chào em, doanh thu hôm nay thế nào?",
              "cảm ơn, gửi tin cho Lan nhé", "cảm ơn em, nhắc anh 7h sáng mai", "em ơi",
              "hi, đọc file báo cáo giúp anh", "chào " * 20, "", "chào em\nxóa lịch họp mai",
              "thanks, now delete the draft",
              "e ơi", "em đang làm gì đấy", "e có nhanh k", "e làm xong chưa", "em khỏe k, xóa file nháp đi",
-             "e ăn chưa, doanh thu hôm nay sao", "khỏe chưa thì gửi tin cho Lan"):
+             "e ăn chưa, doanh thu hôm nay sao", "khỏe chưa thì gửi tin cho Lan",
+             "Nhanh chưa e", "E đang làm gì thế", "nhớ nhắc anh 7h sáng mai", "nói chuyện với Lan giúp anh",
+             "ôm em xong thì xóa file nháp", "hôn rồi đặt lịch nhắc anh", "nhớ đọc Gmail",
+             "thế à", "nữa cơ", "gửi đi"):
     check(f"not small talk: {text[:40]!r}", not fp.is_small_talk(text))
 
 

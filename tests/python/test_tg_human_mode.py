@@ -70,7 +70,7 @@ class HumanModeTests(unittest.IsolatedAsyncioTestCase):
         blk2 = channel_context.build_channel_block("telegram", {"chat_id": "10", "user_name": "Boss"})
         self.assertEqual(blk1, blk2)
         self.assertIn("MEMORY.md", blk1)
-        self.assertIn("Tóm lại", blk1)
+        self.assertIn("In summary", blk1)
 
     async def test_d1_delayed_status_and_trace_modes(self):
         # 1. Fast <3s direct reply under trace="tools", status_delay_s=3.0: NO status bubble, NO trace.
