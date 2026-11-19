@@ -211,6 +211,9 @@ OWNER_ONLY_TOOLS = frozenset({"javis_reply_policy", "javis_reply_policy_tune", "
                               # 0.259.0: tìm và đọc web. Bot nói chuyện với khách lạ không được biến
                               # máy chủ của chủ thành máy đi đọc web hộ bất kỳ ai nhắn tới.
                               "javis_web_search", "javis_web_fetch",
+                              # 2026-11-19 (PR 1554 review): list, read and message EVERY customer of the shop. A
+                              # stranger chatting with a bot must never read other customers' chats or write to them.
+                              "inbox_find", "inbox_reply",
                               # 2026-11-05 audit: adds an MCP server to the store EVERY brain shares and dials it
                               # at once. A customer must never plant a server in the owner's tool list.
                               "javis_add_mcp"})
@@ -1480,7 +1483,9 @@ CORE_CODING_FNS = frozenset({"javis_edit_file", "javis_search_files"})
 # Mô tả nhóm tool nội bộ cho thực đơn lazy. Builtin/plugin không có connector trong
 # mcp_catalog nên không tự có mô tả; thiếu dòng này thì model chỉ thấy "javis (javis, N tool)".
 _LOCAL_GROUP_DESC = {
-    "javis": "skill của brain, danh sách nguồn đang đấu, tiện ích nội bộ",
+    # Cut at 70 characters in the menu. Names what the prompt promises (Kanban work, reminders, team chats) so a
+    # model looking for javis_team knows it sits here and searches, instead of saying it has too many tools.
+    "javis": "việc nền, lịch nhắc, nhóm chat, trợ lý, skill của brain, tiện ích",
     "plugin": "tool do plugin cài thêm",
 }
 
