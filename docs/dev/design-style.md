@@ -86,6 +86,11 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
   ("chỉ ẩn ở điện thoại thôi, đừng ẩn ở máy tính").
 - **Khung chọn ở khung chat:** trên điện thoại, vòng hạn mức, model và mức suy luận gộp thành một viên, bấm mở một bảng
   (11/11).
+- **Khung chat kiểu Claude (21/11):** trong khung chỉ một hàng, nút +, ô chữ, ghi âm và gửi, chữ và các nút cùng một tâm
+  ("text khởi đầu ngang hàng và ở giữa luôn nút + với các nút cho gọn"). Dưới khung, ngoài viền: thư mục đang ghim và repo
+  bên trái; model, mức suy nghĩ, vòng hạn mức bên phải. Ghim cả thư mục lẫn repo thì trên điện thoại hai chip chỉ còn
+  icon; ghim một thứ thì hiện tên ("sử dụng cách 1 nếu là add 2 thứ cùng lúc ... nếu chỉ thư mục hoặc repo thì vẫn hiện
+  như bây giờ").
 - **Nút cài app:** luôn có nút "Cài lên điện thoại" trong menu; đã cài thì ẩn đi.
 
 ## 4. Màu, sáng và tối
@@ -119,6 +124,10 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
   chat và thẻ lớn bo 24px.
 - **Khoảng cách đều,** không có gì dính sát vào chữ ("margin các thứ đang dính hết vào nhau", 05/11).
 - **Hàng tóm tắt chỉ hiện con số;** chi tiết mở trong popup. Danh sách dài thì mỗi trang 20 mục, có ô tìm.
+- **Ảnh, file, link của một cuộc chat làm như Zalo** (19/11: "phần file với link trong nhóm cần phân trang ... zalo nó
+  làm xem tất cả này xong ấn vào thì nó vào kho lưu trữ"): bảng Thông tin chỉ hiện vài mục mới nhất (6 ảnh, 3 file,
+  3 link) và nút "Xem tất cả"; bấm vào mở "Kho lưu trữ" ngay trong bảng đó, có nút quay lại, tab Ảnh/File/Link kèm số,
+  ô tìm, xếp theo ngày (ảnh theo tháng), phân trang. Mẫu ở tab Thông tin của trang Nhóm (`teams.js`, `assetsHtml`).
 - **Sửa một đoạn chữ thì mở khung rộng, không dùng `prompt()` của trình duyệt** (19/11: "popup làm lại khi sửa để mở
   rộng ra dễ sửa"). Dùng chung `JavisTextEdit.open(...)` (`dashboard/text-edit-dialog.js`): ô chữ tự giãn, đếm ký tự,
   lựa chọn dạng chip, Ctrl+Enter lưu; điện thoại là bảng kéo lên. Danh sách dài thì nút Thêm đứng cạnh ô tìm ở trên
@@ -129,6 +138,9 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
 - **Phó nhóm nổi bật trong danh sách thành viên của team** (18/11: "tag phó nhóm trong cài đặt team nổi bật lên một
   chút vì phó nhóm sẽ điều phối toàn bộ team"): đứng ngay dưới trưởng nhóm, nền màu nhấn nhạt, viền trái màu nhấn,
   huy hiệu "Phó nhóm" có ngôi sao. Ảnh và chữ vẫn thẳng mép trái với các hàng khác.
+- **Đã có cột lọc thì danh sách không chia nhóm lại** (20/11, trang Công cụ: "phần tất cả ấy không cần chia ra thành 3
+  phần mà thêm tag vào là được rồi, vì đã phân lại ở sidebar rồi mà"). Mục Tất cả là một danh sách liền, xếp theo tên;
+  nguồn của từng dòng là một tag nhỏ, và loại mặc định (có sẵn) không cần tag.
 - **Đặt chỗ theo việc:** thứ bấm nhiều ở trên, thứ nguy hiểm ở cuối. Khung viết bài, khung bình luận ghim ở chỗ dễ với.
 
 ## 6. Nút, icon, điều khiển
@@ -261,6 +273,7 @@ Mọi giải thích nằm sau nút (i), đóng sẵn.
 | Sao ưu tiên | 3 sao một ngày | **1 sao** |
 | Dải công cụ cạnh chọn model | bỏ hẳn | **chỉ 3 công cụ gần nhất** |
 | Tên vai trong team | trưởng nhóm, rồi điều phối | **phó nhóm** cho cộng sự dẫn team, **trưởng nhóm** là bạn (17/11) |
+| Chip repo GitHub ở khung chat | trong hàng nút, rồi một dải trên khung | **dưới khung, bên trái, cùng thư mục ghim**; model và Effort cũng xuống dưới, khung còn một hàng (21/11) |
 | Việc team chờ bạn trong khung chat | thẻ dài ở đầu khung chat | **viên thuốc một dòng trên khung nhập** như việc nền ở chat chính, tự ẩn khi bạn đã nhắn sau lúc việc dừng (17/11) |
 
 ## 12. Trích lời chủ theo thời gian

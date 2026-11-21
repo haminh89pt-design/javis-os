@@ -409,6 +409,7 @@
       if (!r || r.ok === false) { msg.textContent = (r && r.error) || tw("gh.err_net"); return; }
       M.close();
       loadCard();
+      announceConnected();
     }
     form.querySelector('[data-f="signin"]').onclick = function () { signIn(); };
     form.querySelector('[data-f="go"]').onclick = function () { go({ token: form.querySelector('[data-f="token"]').value.trim() }); };
@@ -468,6 +469,7 @@
         return;
       }
       loadCard();
+      announceConnected();
       if (r.installs === 0) { pickRepos(r); return; }
       M.close();
       return;
@@ -481,9 +483,18 @@
       '<div class="lv-meta">' + esc(tw("gh.pick_repos_how")) + "</div>" +
       '<div class="lv-form-act"><a class="s-btn" target="_blank" rel="noopener" href="' + esc(st.install_url || "") + '">' + esc(tw("gh.pick_repos")) + "</a>" +
       '<button class="s-btn-ghost" type="button" data-f="done">' + esc(tw("gh.done")) + "</button></div></div>", 560);
-    m.querySelector('[data-f="done"]').onclick = function () { M.close(); loadCard(); };
+    m.querySelector('[data-f="done"]').onclick = function () { M.close(); loadCard(); announceConnected(); };
   }
   function mount(el) { cardHost = el || null; if (cardHost) loadCard(); }
+  // Other screens that ride on the connection (the brain backup box, backup-link.js) hear about a new sign-in.
+  function announceConnected() {
+    try { window.dispatchEvent(new CustomEvent("javis:github-connected")); } catch (e) {}
+  }
+  // The same Connect dialog as the Connections page card, opened from elsewhere (backup-link.js).
+  async function connect() {
+    var st = await api("/github/status");
+    openForm(st && st.ok !== false ? st : {});
+  }
 
   // ============================================================
   // 2 and 3. Repos of the open conversation: + menu panel and chip
@@ -493,26 +504,34 @@
   function announce() {
     try { window.dispatchEvent(new CustomEvent("javis:github-repos-changed", { detail: { sid: sid(), repos: attached } })); } catch (e) {}
   }
+  // The chip lives in the row under the composer card (#cpCtx), after the pinned folder (owner, 21/11/2026: "sắp xếp
+  // lại khung giống của Claude"); it used to squeeze the model and Effort chips in the card's button row.
   function renderChip() {
-    var host = document.getElementById("cpChips");
+    var host = document.getElementById("cpCtx");
     if (!host) return;
     var chip = document.getElementById("ghChip");
     var list = held ? held : names();
-    if (!list.length) { if (chip) chip.remove(); return; }
+    if (!list.length) { if (chip) chip.remove(); syncCtx(host); return; }
     if (!chip) {
       chip = document.createElement("button");
       chip.type = "button"; chip.id = "ghChip"; chip.className = "cp-pin gh-chip";
       chip.addEventListener("click", function (e) { e.stopPropagation(); if (window.JavisComposerMenu) window.JavisComposerMenu.openItem("github"); });
     }
-    var after = document.getElementById("pinChip") || document.getElementById("limitBtn");
-    if (chip.parentElement !== host || chip.previousElementSibling !== after) host.insertBefore(chip, after ? after.nextSibling : null);
+    if (chip.parentElement !== host || chip.nextElementSibling) host.appendChild(chip);
+    syncCtx(host);
     var base = chipBase();
     chip.title = list.join("\n") + (base ? "\n" + tw("gh.chip_branch", { branch: base }) : "");
     chip.setAttribute("aria-label", tw("gh.chip_label", { names: list.join(", ") }) + (base ? ", " + tw("gh.chip_branch", { branch: base }) : ""));
-    chip.innerHTML = LOGO + "<span>" + esc(chipText(list, narrow() ? 10 : 18)) + "</span>" +
+    chip.innerHTML = LOGO + "<span>" + esc(chipText(list, narrow() ? 28 : 44)) + "</span>" +
       (base ? '<span class="gh-chip-br">' + BRANCH + esc(base) + "</span>" : "") + (chipIcon ? iconHtml(chipIcon) : "");
     var st = chip.querySelector(".gh-st");
     if (st) st.addEventListener("click", function (e) { e.stopPropagation(); openDetail(sid()); });
+  }
+  // Same rule in composer-folder.js: the row hides while empty, and with folder AND repos pinned a phone shows both as
+  // icons only (.is-two, owner 21/11/2026), so a name is never cut to "ja...".
+  function syncCtx(host) {
+    host.hidden = !host.children.length;
+    host.classList.toggle("is-two", host.children.length > 1);
   }
   var chipIcon = null;
   // A base branch other than the default rides on the chip, so the chat shows where its work will land.
@@ -984,6 +1003,6 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 
   // `logo`: the GitHub mark, so other chat screens (Teams) show the same logo as the main chat (2026-11-06).
-  window.JavisGithubRepos = { mount: mount, claimPending: claimPending, refresh: refresh, decorate: decorate, openDetail: openDetail,
+  window.JavisGithubRepos = { mount: mount, connect: connect, claimPending: claimPending, refresh: refresh, decorate: decorate, openDetail: openDetail,
     current: function () { return attached.slice(); }, logo: LOGO };
 })();
