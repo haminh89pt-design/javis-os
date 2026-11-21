@@ -70,12 +70,20 @@ _ST_CORE = re.compile(rf"\b(?:{_ST_GREET}|{_ST_THANK}|{_ST_CARE}|{_ST_CHAT})\b")
 SMALL_TALK_MAX_CHARS = 80
 
 
+def is_affectionate_call(text: str) -> bool:
+    # Keep Vietnamese tone marks: "em yếu" describes feeling weak.
+    words = unicodedata.normalize("NFC", str(text or "")).casefold().strip()
+    return re.fullmatch(r"(?:e\s+y|(?:em|e)\s+(?:yêu|yeu))[!.?…]*", words) is not None
+
+
 def is_small_talk(text: str) -> bool:
     """True when the whole message is a greeting or a thanks and nothing else."""
     raw = str(text or "").strip()
     if not raw or len(raw) > SMALL_TALK_MAX_CHARS:
         return False
     words = " ".join(re.sub(r"[^a-z0-9\s]", " ", _norm(raw)).split())
+    if is_affectionate_call(raw):
+        return True
     return bool(words) and bool(_ST_FULL.match(words)) and bool(_ST_CORE.search(words))
 
 

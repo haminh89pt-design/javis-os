@@ -53,7 +53,10 @@ def _overlay_candidates(brain, lang, query, found, descriptions):
 
 
 def _norm(value: str) -> str:
-    raw = unicodedata.normalize("NFKD", str(value or "").casefold())
+    # "đ" không phân rã qua NFKD - map tay như fast_path_runtime._norm để không làm mất
+    # âm đầu của từ tiếng Việt ("đi", "đúng", "đoan", "đón"...).
+    raw = str(value or "").replace("đ", "d").replace("Đ", "D")
+    raw = unicodedata.normalize("NFKD", raw.casefold())
     return " ".join(_TOKEN_RE.findall("".join(c for c in raw if not unicodedata.combining(c))))
 
 
@@ -100,14 +103,25 @@ class LazySkillSource:
     def _score(query: str, item: dict) -> float:
         query_norm = _norm(query)
         query_terms = set(query_norm.split())
+        if not query_terms:
+            return 0.0
         name = _norm(item.get("name") or "")
         aliases = {_norm(x) for x in item.get("aliases") or []}
         summary = _norm(item.get("summary") or "")
         name_terms = set((name + " " + " ".join(aliases)).split())
+        # Một từ đơn không khớp tên/slug/alias của skill (vd "Đúng", "Có", "Làm") không được
+        # phép ăn điểm tuyệt đối chỉ vì từ đó tình cờ nằm trong mô tả một skill khác.
+        if len(query_terms) == 1 and not (query_terms & name_terms):
+            return 0.0
         all_terms = name_terms | set(summary.split())
         coverage = len(query_terms & all_terms) / max(1, len(query_terms))
         discriminative = len(query_terms & name_terms) / max(1, len(name_terms))
-        phrase = bool(query_norm and (query_norm in summary or query_norm in name))
+        padded_summary = f" {summary} "
+        padded_name = f" {name} "
+        phrase = bool(
+            len(query_terms) >= 2
+            and (f" {query_norm} " in padded_summary or f" {query_norm} " in padded_name)
+        )
         explicit = query_norm == name or query_norm in aliases
         return min(1.0, coverage * 0.52 + discriminative * 0.25 +
                    (0.13 if phrase else 0) + (0.25 if explicit else 0))

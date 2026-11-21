@@ -15502,7 +15502,8 @@ async def _notify_owner(owner_chat, text, *, kind="answer", label="", source="",
     ext = route.get("external") or ""
     if ext:
         # Each channel on its own: one that fails does not stop the other or lose the report.
-        ok2, err2 = await _gui_qua_kenh(ext, text, ngan=ngan, viec=viec, web=web, card=card)
+        ok2, err2 = await _gui_qua_kenh(ext, text, ngan=ngan, viec=viec, web=web, card=card,
+                                       telegram_silent=_telegram_silent(brain, source=source, viec=viec))
         ok, err = (ok or ok2), (err if ok2 else (err2 or err))
     if ok or not vao_hom:
         return ok, ("" if ok else err)
@@ -15531,7 +15532,23 @@ def _cat_cho_tg(text: str) -> str:
     return t[:_TRAN_TIN_TG].rstrip() + "\n\n… (còn nữa - xem đầy đủ trong hòm thư của Javis)"
 
 
-async def _gui_qua_kenh(owner_chat, text, *, ngan="", viec=None, web="", card="") -> tuple:
+def _telegram_silent(brain, *, source="", viec=None):
+    if not brain:
+        return False
+    policy_file = Path(_brain_root(brain)) / "Javis" / "telegram-notifications.json"
+    try:
+        policy = json.loads(policy_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(policy, dict) or policy.get("quiet_by_default") is not True:
+        return False
+    report = viec or {}
+    return not (source == "reminder" and report.get("status") == "done"
+                and bool(report.get("id")) and report["id"] == policy.get("audible_reminder_id"))
+
+
+async def _gui_qua_kenh(owner_chat, text, *, ngan="", viec=None, web="", card="",
+                       telegram_silent=False) -> tuple:
     """Gửi qua ĐÚNG kênh đã giao việc. Tách khỏi `_notify_owner` để chỗ đó chỉ còn lo việc
     ghép hai đường (hòm thư + kênh), không lẫn với chi tiết của từng nhà.
 
@@ -15574,8 +15591,10 @@ async def _gui_qua_kenh(owner_chat, text, *, ngan="", viec=None, web="", card=""
     import httpx
     try:
         async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                             json={"chat_id": target, "text": _cat_cho_tg(text)})
+            payload = {"chat_id": target, "text": _cat_cho_tg(text)}
+            if telegram_silent:
+                payload["disable_notification"] = True
+            r = await c.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
             d = r.json() if r.content else {}
             if d.get("ok"):
                 return True, ""
@@ -15852,7 +15871,7 @@ async def _send_voice_file(chat_id, path, brain) -> tuple:
     cid = cid or _owner_telegram_id()
     if not cid:
         return False, "no Telegram chat"
-    return await _TG_BOT.send_file(path, chat=cid)
+    return await _TG_BOT.send_file(path, chat=cid, silent=_telegram_silent(brain))
 
 
 async def _zalo_send_file_to(chat_id, path) -> tuple:
@@ -23466,6 +23485,7 @@ chat_bridge.gan(lambda ws: _chat_socket(ws), lambda: _CHAT_RUNTIME, _gate_luu_lu
 
 import chat_transfer  # noqa: E402
 import telegram_control  # noqa: E402
+import telegram_bus_feedback  # noqa: E402
 import telegram_menu  # noqa: E402
 import session_model_control  # noqa: E402
 
@@ -24374,6 +24394,26 @@ async def sessions_set_model(session_id: str, provider: str = Form(""),
     if not out.get("ok"):
         return JSONResponse({"error": out["error"]}, status_code=out["status"])
     return out
+
+
+@app.post("/sessions/{session_id}/reasoning")
+async def sessions_set_reasoning(session_id: str, level: str = Form(""), brain: str = Form("")):
+    """Effort of ONE web tab (the composer's slider). It used to rewrite the main chat's level, so raising it to ultra in
+    one tab or brain made every other tab and brain think at ultra too. Empty level = follow the card's own level again.
+    Same shape as /sessions/{id}/model: `brain` creates the row of a tab whose id the dashboard just minted."""
+    lvl = (level or "").strip().lower()
+    if lvl and lvl not in engine.REASONING_LEVELS:
+        return JSONResponse({"error": localefmt.chu("Mức suy luận không hợp lệ", "Invalid reasoning level")}, status_code=400)
+    store = get_store()
+    if (brain or "").strip() and not store.get_session(session_id):
+        store.create_session(brain=_brain_key(brain), session_id=session_id)
+    row = store.get_session(session_id)
+    if not row:
+        return JSONResponse({"error": localefmt.chu("phiên không tồn tại", "session does not exist")}, status_code=404)
+    if (row.get("channel") or "web") != "web" or javis_core.is_core_channel(row.get("channel")):
+        return JSONResponse({"error": "only an ordinary web chat has its own effort"}, status_code=400)
+    store.set_pinned_reasoning(session_id, lvl or None)
+    return {"ok": True, "pinned_reasoning": lvl or None}
 
 
 @app.post("/sessions/{session_id}/project")
@@ -26479,6 +26519,7 @@ def _tg_set_brain(chat_id, brain_path):
     giữ mạch cũ sẽ trộn tri thức 2 vault). Ghi cả phiên sống lẫn map BỀN để sống qua restart."""
     sess = _tg_session(chat_id)
     sess["brain"] = str(brain_path)
+    sess.pop("bus_feedback_case", None)
     try:
         _TG_BRAIN_MAP[str(chat_id or "default")] = Path(str(brain_path)).name
         _tg_save_brain_map()
@@ -27144,14 +27185,13 @@ _TG_ASK_MAX = 500
 
 
 def _tg_build_ask_markup(buttons: list[dict], chat_key: str) -> dict | None:
-    """Convert extracted ASK/CARD choices into a Telegram inline keyboard (Stage F3)."""
+    """Convert extracted ASK/CARD choices into a Telegram inline keyboard with smart mobile wrapping (Stage F3)."""
     if not buttons:
         return None
     if len(_TG_ASK_MAP) >= _TG_ASK_MAX:
         for k in list(_TG_ASK_MAP)[: _TG_ASK_MAX // 4]:
             _TG_ASK_MAP.pop(k, None)
-    rows: list[list[dict]] = []
-    cur_row: list[dict] = []
+    prepared: list[dict] = []
     for btn in buttons[:4]:
         lbl = str((btn or {}).get("label") or "").strip()
         val = str((btn or {}).get("value") or lbl).strip()
@@ -27159,10 +27199,23 @@ def _tg_build_ask_markup(buttons: list[dict], chat_key: str) -> dict | None:
             continue
         tok = secrets.token_hex(4)
         _TG_ASK_MAP[f"ask:{tok}"] = {"lbl": lbl, "val": val or lbl, "chat": str(chat_key or "")}
-        cur_row.append({"text": lbl[:36], "callback_data": f"ask:{tok}"})
-        if len(cur_row) == 2:
-            rows.append(cur_row)
-            cur_row = []
+        prepared.append({"text": lbl[:42], "callback_data": f"ask:{tok}"})
+    if not prepared:
+        return None
+    rows: list[list[dict]] = []
+    cur_row: list[dict] = []
+    for item in prepared:
+        # Buttons wider than 18 chars get a full row so Telegram mobile does not truncate them with "...".
+        if len(item["text"]) > 18:
+            if cur_row:
+                rows.append(cur_row)
+                cur_row = []
+            rows.append([item])
+        else:
+            cur_row.append(item)
+            if len(cur_row) == 2:
+                rows.append(cur_row)
+                cur_row = []
     if cur_row:
         rows.append(cur_row)
     return {"inline_keyboard": rows} if rows else None
@@ -27922,13 +27975,22 @@ def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
 
 
 def _tg_nhap_preview(text: str, limit: int = 320) -> str:
-    """Rút gọn phần chữ đang stream thành 1 khối nháp gọn cho `progress('✍ ...')` của Telegram."""
+    """Rút gọn phần chữ đang stream thành 1 khối nháp sạch dấu markdown thô cho `progress('✍ ...')` của Telegram."""
     clean = channel_context.strip_control_blocks(text or "").strip()
     if not clean:
         return "✍ Đang soạn câu trả lời…"
-    clean = re.sub(r"\s+", " ", clean)
+    clean = re.sub(r"```[A-Za-z0-9_+-]*", "", clean)
+    clean = re.sub(r"(?m)^#{1,6}\s+", "", clean)
+    clean = clean.replace("**", "").replace("__", "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if not clean:
+        return "✍ Đang soạn câu trả lời…"
     if len(clean) > limit:
-        clean = "…" + clean[-(limit - 1):]
+        tail = clean[-(limit - 1):]
+        sp = tail.find(" ")
+        if 0 < sp < 32:
+            tail = tail[sp + 1:]
+        clean = "…" + tail
     return f"✍ {clean}…"
 
 
@@ -28324,6 +28386,16 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     # Otherwise a greeting is rejected as task_already_pinned and reaches the tool loop.
     _has_att = bool(meta and meta.get("has_attachments"))
     _has_quote = bool(meta and (meta.get("reply_to_message_id") or meta.get("reply_to_text")))
+    if (channel == "telegram" and not bot and not agent and not _pid
+            and prov == "openai-compat" and engine.is_deepseek_model(api_model)
+            and (meta or {}).get("chat_type") == "private"
+            and not _has_att and not _has_quote and not meta.get("forwarded_from")
+            and _lang_qd.capsule_lang in ("", "vi")
+            and fast_path_runtime.is_affectionate_call(text)):
+        sess["last_used_tools"] = False
+        _tg_mark_timing(meta, engine="local", model="-", effort="off", fast_path=True)
+        _CONTEXT_RUNTIME.record_runtime_event(runtime_trace, "telegram.local_greeting", {"model_rounds": 0})
+        return {"text": "Em nghe đây.", "files": []}
     _is_st = fast_path_runtime.is_small_talk(text)
     # Pure small talk ignores the previous turn's tools: after "E đang làm gì thế" ran the queue check,
     # "Đang nói chuyện thôi e" still went full path and DeepSeek Flash opened javis_search_tools (17/11/2026).
@@ -29126,15 +29198,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
 
 async def _tg_help_text(brain):
     return (
-        "🤖 Javis Telegram\n\n"
-        "9 lệnh cốt lõi (/):\n"
-        "/menu - bảng điều khiển (Lịch, Cộng sự, Tệp, Trạng thái, Hệ thống)\n"
-        "/tabs · /work - chọn tab web & xem tiến độ việc tab\n"
-        "/tasks - việc nền đang chạy/chờ duyệt (/tasks all: mọi brain)\n"
-        "/model · /brain - đổi model (/model ghim) hoặc đổi brain\n"
-        "/stop · /reset · /restart - dừng lượt, phiên mới, khởi động lại\n\n"
-        "Mở /menu hoặc gõ tay khi cần: /loops · /agent · /files · /status\n"
-        "Nhắn tự nhiên để trò chuyện, gửi ảnh/tệp trực tiếp, hoặc gõ /tên-skill để gọi skill."
+        "**🤖 Javis Telegram**\n\n"
+        "**9 lệnh cốt lõi (`/`):**\n"
+        "- `/menu` - bảng điều khiển 1 chạm (Brain, Model, Tab, Việc, Lịch, Tệp)\n"
+        "- `/brain` · `/model` - đổi brain hoặc model (`/model ghim`, `/model theo`)\n"
+        "- `/tabs` · `/work` - ghim tab web đích & theo dõi tiến độ việc tab\n"
+        "- `/tasks` - việc nền đang chạy/chờ duyệt (`/tasks all`: mọi brain)\n"
+        "- `/stop` · `/reset` · `/restart` - dừng lượt, phiên mới, khởi động lại\n\n"
+        "_Mở `/menu` hoặc gõ tay: `/loops` · `/agent` · `/files` · `/status`_\n"
+        "_Nhắn tự nhiên để trò chuyện, gửi ảnh/tệp/thoại trực tiếp, hoặc gõ `/tên-skill`._"
     )
 
 
@@ -29255,7 +29327,7 @@ def _model_current():
 # KHÔNG ghi cứng id model, model nào nhà đang đưa ra là model đó (chủ repo chọn 2026-11-16).
 _TG_SHORTCUTS = (("opus", "Opus 5.5", "anthropic-cli"), ("sonnet", "Sonnet 5.5", "anthropic-cli"),
                  ("astra", "Astra 6", "openai-oauth"), ("terra", "Terra 6.1", "openai-oauth"),
-                 ("deepseek-v4.1-flash-1017-uncensored", "DeepSeek V4.1 Flash", "openai-compat"))
+                 ("bamzdwi/deepseek-v4.1-flash-1017-ultrafast", "DeepSeek V4.1 Flash 1017 Ultrafast", "openai-compat"))
 _TG_HYDROGEN = ("hydrogen", "Hydrogen", "antigravity-cli")
 
 
@@ -29286,9 +29358,17 @@ def _tg_levels_for(provider, model):
 
 
 def _model_level_kb(provider, model, current=""):
-    rows = [[{"text": ("✓ " if lv == current else "") + lv, "callback_data": f"mr:{lv}"}
-             for lv in _tg_levels_for(provider, model)]]
-    rows[0].append({"text": localefmt.chu("Tự động", "Auto"), "callback_data": "mr:-"})
+    levels = _tg_levels_for(provider, model)
+    lvl_btns = [{"text": ("✓ " if lv == current else "") + lv, "callback_data": f"mr:{lv}"} for lv in levels]
+    rows = []
+    if len(lvl_btns) >= 4:
+        # Split into 2x2 rows so 4-5 buttons never cram onto one narrow phone row.
+        for i in range(0, len(lvl_btns), 2):
+            rows.append(lvl_btns[i:i + 2])
+    elif lvl_btns:
+        rows.append(lvl_btns)
+    auto_mark = "✓ " if not current else ""
+    rows.append([{"text": auto_mark + localefmt.chu("✨ Tự động", "✨ Auto"), "callback_data": "mr:-"}])
     rows.append([{"text": "‹ Model", "callback_data": f"mp:{provider}"},
                  {"text": "✕ Đóng", "callback_data": "mx"}])
     return {"inline_keyboard": rows}
@@ -29301,17 +29381,38 @@ def _model_hydrogen_kb(current_model=""):
                                       {"text": "✕ Đóng", "callback_data": "mx"}]]}
 
 
-async def _model_provider_kb():
+async def _model_provider_kb(chat_key=""):
     m = cfgmod.read_settings().get("model", {})
-    cur_prov, _ = _model_current()
+    if chat_key:
+        cur_prov, cur_mdl, ghim = _tg_model_hieu_luc(chat_key)
+    else:
+        cur_prov, cur_mdl = _model_current()
+        ghim = False
     ready = [(pid, lb) for pid, lb in _tg_providers() if _tg_prov_ready(pid, m)]
     lists = await asyncio.gather(*(_tg_models_for(pid) for pid, _ in ready))
     rows, row = [], []
     for key, lb, pid in _TG_SHORTCUTS + (_TG_HYDROGEN,):
-        if _tg_prov_ready(pid, m) and await _tg_shortcut_model(pid, key):
-            row.append({"text": lb, "callback_data": f"mk:{key}"})
-            if len(row) == 2:
-                rows.append(row); row = []
+        if _tg_prov_ready(pid, m):
+            resolved = await _tg_shortcut_model(pid, key)
+            if resolved:
+                is_cur_sc = (
+                    pid == cur_prov
+                    and (
+                        cur_mdl == resolved
+                        or (pid == "anthropic-cli" and str(cur_mdl).lower() == key)
+                        or (key == _TG_HYDROGEN[0] and str(cur_mdl).startswith("gemini-4-hydrogen-"))
+                    )
+                )
+                btn_lbl = (f"✓ {lb}" if is_cur_sc else lb)
+                # Long shortcut labels (e.g. DeepSeek V4.1 Flash 1017 Ultrafast) get their own row on mobile.
+                if len(btn_lbl) > 20:
+                    if row:
+                        rows.append(row); row = []
+                    rows.append([{"text": btn_lbl, "callback_data": f"mk:{key}"}])
+                else:
+                    row.append({"text": btn_lbl, "callback_data": f"mk:{key}"})
+                    if len(row) == 2:
+                        rows.append(row); row = []
     if row:
         rows.append(row); row = []
     for (pid, lb), ids in zip(ready, lists):
@@ -29326,13 +29427,16 @@ async def _model_provider_kb():
             rows.append(row); row = []
     if row:
         rows.append(row)
+    if ghim:
+        rows.append([{"text": localefmt.chu("🔗 Bỏ ghim (theo model chính)", "🔗 Follow main model"),
+                      "callback_data": "mr:unpin"}])
     rows.append([{"text": "✕ Đóng", "callback_data": "mx"}])
     return {"inline_keyboard": rows}
 
 
-def _model_list_kb(pid, page=0):
+def _model_list_kb(pid, page=0, chat_key=""):
     ids = _TG_MODEL_LISTS.get(pid) or []
-    _, cur = _model_current()
+    cur_prov, cur, _ = _tg_model_hieu_luc(chat_key) if chat_key else (*_model_current(), False)
     pages = max(1, (len(ids) + _TG_PAGE - 1) // _TG_PAGE)
     page = max(0, min(page, pages - 1))
     rows, row = [], []
@@ -29340,10 +29444,16 @@ def _model_list_kb(pid, page=0):
         mid = ids[i]
         # OpenRouter id dạng vendor/tên → nút chỉ hiện tên cho gọn (chọn vẫn theo id đầy đủ)
         disp = mid.split("/", 1)[-1] if pid == "openrouter" else mid
-        mark = "✓ " if mid == cur else ""
-        row.append({"text": f"{mark}{disp}"[:60], "callback_data": f"ms:{pid}:{i}"})
-        if len(row) == 2:
-            rows.append(row); row = []
+        mark = "✓ " if (pid == cur_prov and mid == cur) else ""
+        btn_txt = f"{mark}{disp}"[:60]
+        if len(btn_txt) > 22:
+            if row:
+                rows.append(row); row = []
+            rows.append([{"text": btn_txt, "callback_data": f"ms:{pid}:{i}"}])
+        else:
+            row.append({"text": btn_txt, "callback_data": f"ms:{pid}:{i}"})
+            if len(row) == 2:
+                rows.append(row); row = []
     if row:
         rows.append(row)
     if pages > 1:
@@ -29361,8 +29471,8 @@ def _model_list_kb(pid, page=0):
 
 def _tg_model_list_text(pid):
     n = len(_TG_MODEL_LISTS.get(pid) or [])
-    tip = "\nMẹo: gõ /model <id> để chọn nhanh không cần lật trang." if n > _TG_PAGE else ""
-    return f"⚙️ {_tg_prov_label(pid)} - chọn model ({n}):{tip}"
+    tip = "\n_Mẹo: gõ `/model <id>` để chọn nhanh không cần lật trang._" if n > _TG_PAGE else ""
+    return f"**🤖 {_tg_prov_label(pid)}** - chọn model ({n}):{tip}"
 
 
 def _tg_model_hieu_luc(chat_key=""):
@@ -29380,38 +29490,49 @@ def _model_picked_reply(pid, mdl, chat_key):
     """Câu trả lời sau khi ghim model bằng nút: có bước chọn mức khi model có mức để chọn, không thì chỉ xác nhận."""
     note = {"anthropic-cli": "Claude Code - đầy đủ MCP/skill",
             "openai-oauth": "ChatGPT qua Codex CLI - có MCP",
+            "antigravity-cli": "Antigravity - đầy đủ MCP/skill",
             "openrouter": "OpenRouter - chat + MCP đa-model",
             "anthropic-api": "Claude API - chat + MCP đa-model",
-            "openai": "OpenAI API - chat + MCP đa-model"}.get(pid, pid)
+            "openai": "OpenAI API - chat + MCP đa-model"}.get(pid, _tg_prov_label(pid))
     if _tg_levels_for(pid, mdl):
         cur = model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)
-        return {"text": f"✅ {note}\nModel: {mdl}\n" + localefmt.chu("Chọn mức suy luận:", "Pick the reasoning level:"),
+        return {"text": f"**✅ Đã chọn {note}**\n> Model: `{mdl}`\n\n" + localefmt.chu("Chọn mức suy luận:", "Pick the reasoning level:"),
                 "reply_markup": _model_level_kb(pid, mdl, cur), "alert": "Đã đổi model"}
-    return {"text": f"✅ {note}\nModel: {mdl}", "alert": "Đã đổi model"}
+    return {"text": f"**✅ Đã chọn {note}**\n> Model: `{mdl}`", "alert": "Đã đổi model"}
 
 
 def _model_header(chat_key=""):
     prov, cur, ghim = _tg_model_hieu_luc(chat_key)
     # Alias Claude Code (opus/sonnet) hiện kèm tên lối tắt cho dễ nhận, vd "Opus 5.5 (opus)".
-    cur = next((f"{lb} ({cur})" for k, lb, pv in _TG_SHORTCUTS if pv == prov == "anthropic-cli" and cur == k), cur)
-    return (localefmt.chu("⚙️ Cấu hình model\n", "⚙️ Model settings\n")
-            + localefmt.chu(f"Hiện tại: {cur}\n", f"Current: {cur}\n")
-            + f"Provider: {_tg_prov_label(prov)}\n"
-            + ((localefmt.chu("Mức suy luận: ", "Reasoning: ") + _lv + "\n")
-               if (_lv := model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)) else "")
-            + (localefmt.chu("📌 Cuộc trò chuyện này đang GHIM riêng (web đổi không ảnh hưởng). /model theo để bỏ ghim.\n\n",
-                             "📌 This chat has its own pin (web changes do not affect it). /model theo removes it.\n\n")
-               if ghim else
-               localefmt.chu("🔗 Cuộc trò chuyện này đang theo model chính. Chọn một model bên dưới là ghim riêng cho nó.\n\n",
-                             "🔗 This chat follows the main model. Picking a model below pins it to this chat only.\n\n"))
-            + localefmt.chu("Chọn provider (chỉ hiện provider đã kết nối):", "Pick a provider (connected ones only):"))
+    cur_disp = next((f"{lb} ({cur})" for k, lb, pv in _TG_SHORTCUTS if pv == prov == "anthropic-cli" and cur == k), cur)
+    lv = model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)
+    lv_line = (f"> 🧠 **Suy luận:** `{lv}`\n" if lv else "")
+    pin_line = (
+        localefmt.chu("> 📌 **Đang GHIM riêng chat này** (web đổi không ảnh hưởng)\n",
+                      "> 📌 **Pinned to this chat** (web changes do not affect it)\n")
+        if ghim else
+        localefmt.chu("> 🔗 **Đang theo model chính** (chọn bên dưới để ghim riêng)\n",
+                      "> 🔗 **Following main model** (pick below to pin for this chat)\n")
+    )
+    return (
+        localefmt.chu("**🤖 Cấu hình Model**\n", "**🤖 Model Settings**\n")
+        + f"> **Hiện tại:** `{cur_disp}` · {_tg_prov_label(prov)}\n"
+        + lv_line
+        + pin_line
+        + "\n"
+        + localefmt.chu("Chọn nhanh bên trên hoặc chọn theo nhà cung cấp:",
+                        "Pick a shortcut or choose a connected provider:")
+    )
 
 
 # ---- Menu chọn brain cho PHIÊN Telegram (inline keyboard, giống menu model) ----
 def _tg_brain_header(chat_key):
     cur = brain_label.display(_brain_root(_tg_brain(chat_key)))
-    return ("🧠 Brain của phiên này: " + cur + "\n"
-            "Chọn brain khác (chỉ đổi cho phiên CỦA BẠN, người khác và dashboard không đổi):")
+    return (
+        "**🧠 Chọn Brain cho phiên này**\n"
+        f"> Đang mở: **{cur}**\n\n"
+        "_Chỉ đổi riêng cho phiên Telegram của bạn (dashboard và người khác giữ nguyên):_"
+    )
 
 
 def _tg_brain_kb(brains, chat_key):
@@ -29419,14 +29540,26 @@ def _tg_brain_kb(brains, chat_key):
         cur = str(Path(_brain_root(_tg_brain(chat_key))).resolve())
     except Exception:
         cur = ""
-    rows = []
+    rows, row = [], []
     for i, b in enumerate(brains[:20]):   # Telegram giới hạn nút; >20 brain thì gõ /brain <tên>
         try:
             mark = "✓ " if str(Path(b["path"]).resolve()) == cur else ""
         except Exception:
             mark = ""
-        rows.append([{"text": f"{mark}{b.get('label') or b['name']} · {b.get('notes', 0)} note",
-                      "callback_data": f"bs:{i}"}])
+        nm = str(b.get("label") or b["name"])
+        notes = int(b.get("notes", 0) or 0)
+        btn_txt = f"{mark}{nm} ({notes})" if notes else f"{mark}{nm}"
+        btn = {"text": btn_txt[:34], "callback_data": f"bs:{i}"}
+        if len(btn["text"]) > 20:
+            if row:
+                rows.append(row); row = []
+            rows.append([btn])
+        else:
+            row.append(btn)
+            if len(row) == 2:
+                rows.append(row); row = []
+    if row:
+        rows.append(row)
     rows.append([{"text": "✕ Đóng", "callback_data": "bx"}])
     return {"inline_keyboard": rows}
 
@@ -29434,7 +29567,10 @@ def _tg_brain_kb(brains, chat_key):
 def _tg_tasks_kb(view: dict, *, all_mode: bool = False):
     """Dựng bàn phím inline cho `/tasks`: duyệt/cấp quyền, huỷ việc, bật tự vận hành, đổi phạm vi brain."""
     if all_mode:
-        return {"inline_keyboard": [[{"text": "🧠 Chỉ brain này", "callback_data": "tk:cur"}]]}
+        return {"inline_keyboard": [[
+            {"text": "🧠 Chỉ brain này", "callback_data": "tk:cur"},
+            {"text": "🔄 Làm mới", "callback_data": "tk:all"},
+        ]]}
     if not isinstance(view, dict):
         return None
     cot = view.get("columns") or {}
@@ -29442,28 +29578,38 @@ def _tg_tasks_kb(view: dict, *, all_mode: bool = False):
     queued = (cot.get("ready") or []) + (cot.get("todo") or []) + (cot.get("triage") or []) + (view.get("queued") or [])
     running = (cot.get("running") or []) + (view.get("in_progress") or [])
     rows = []
-    seen_approve = set()
+    handled = set()
+    # Pair Approve + Cancel on the same row for each blocked/review task to halve vertical clutter.
     for t in blocked[:4]:
         tid = str(t.get("id") or "")
-        if not tid or tid in seen_approve:
+        if not tid or tid in handled:
             continue
-        seen_approve.add(tid)
-        title = str(t.get("title") or tid)[:24]
-        rows.append([{"text": f"✅ Cho phép & Chạy tiếp: {title}", "callback_data": f"tk:approve:{tid}"}])
-    seen_cancel = set()
-    for t in (blocked + queued + running)[:4]:
+        handled.add(tid)
+        title = str(t.get("title") or tid)[:20]
+        rows.append([
+            {"text": f"✅ Duyệt: {title}", "callback_data": f"tk:approve:{tid}"},
+            {"text": "⏹ Huỷ", "callback_data": f"tk:cancel:{tid}"},
+        ])
+    extra_cancel = 0
+    for t in (queued + running):
+        if extra_cancel >= 4:
+            break
         tid = str(t.get("id") or "")
-        if not tid or tid in seen_cancel:
+        if not tid or tid in handled:
             continue
-        seen_cancel.add(tid)
+        handled.add(tid)
+        extra_cancel += 1
         title = str(t.get("title") or tid)[:28]
-        rows.append([{"text": f"⏹ Huỷ việc: {title}", "callback_data": f"tk:cancel:{tid}"}])
+        rows.append([{"text": f"⏹ Huỷ: {title}", "callback_data": f"tk:cancel:{tid}"}])
     che_do = str(view.get("orchestration") or "").lower()
     if che_do in ("off", "manual") and (blocked or queued):
         rows.append([{"text": "▶ Bật AI tự vận hành", "callback_data": "tk:orch_on"}])
     if blocked or queued or running:
-        rows.append([{"text": "⚠️ Huỷ toàn bộ việc đang chờ", "callback_data": "tk:bulk_ask"}])
-    rows.append([{"text": "🌐 Xem mọi brain", "callback_data": "tk:all"}])
+        rows.append([{"text": "⚠ Huỷ toàn bộ việc đang chờ", "callback_data": "tk:bulk_ask"}])
+    rows.append([
+        {"text": "🌐 Xem mọi brain", "callback_data": "tk:all"},
+        {"text": "🔄 Làm mới", "callback_data": "tk:cur"},
+    ])
     return {"inline_keyboard": rows}
 
 
@@ -29521,41 +29667,41 @@ async def _tg_loops_view_and_kb(brain: str) -> tuple[str, dict | None]:
         bname = brain_label.display(_brain_root(brain))
     except Exception:
         bname = str(brain or "brain")
-    lines = [f"🔁 Vòng lặp & Lịch nhắc hẹn ({bname})"]
+    lines = [f"**🔁 Vòng lặp & Lịch nhắc hẹn ({bname})**"]
     rows = []
     try:
         loops = await asyncio.to_thread(loop_feature.list_loops, brain)
     except Exception:
         loops = []
     if loops:
-        lines.append(f"\nVòng lặp tự động ({len(loops)}):")
+        lines.append(f"\n**Vòng lặp tự động ({len(loops)}):**")
         for lp in loops[:8]:
             slug = str(lp.get("slug") or "")
             name = str(lp.get("name") or slug)[:40]
             en = bool(lp.get("enabled"))
             iv = int(lp.get("interval_min") or 60)
             st_icon = "🟢 đang bật" if en else "⏸ đang tắt"
-            lines.append(f"  • {name} ({st_icon}, mỗi {iv} phút)")
+            lines.append(f"- **{name}** ({st_icon} · mỗi {iv} phút)")
             if slug:
                 rows.append([
                     {"text": f"{'⏸ Tắt' if en else '🟢 Bật'}: {name[:18]}", "callback_data": f"lp:toggle:{slug}"[:64]},
                     {"text": f"▶ Chạy: {name[:16]}", "callback_data": f"lp:run:{slug}"[:64]},
                 ])
     else:
-        lines.append("\nVòng lặp tự động: chưa có.")
+        lines.append("\n**Vòng lặp tự động:** chưa có.")
     try:
         rems = await asyncio.to_thread(reminders_feature.live_views, brain)
     except Exception:
         rems = []
     if rems:
-        lines.append(f"\nLịch nhắc & việc hẹn giờ ({len(rems)}):")
+        lines.append(f"\n**Lịch nhắc & việc hẹn giờ ({len(rems)}):**")
         for rm in rems[:8]:
             rid = str(rm.get("id") or "")
             lbl = str(rm.get("label") or rm.get("text") or rid)[:40]
             paused = (rm.get("status") == "paused")
             when = str(rm.get("due_human") or rm.get("cron_human") or rm.get("cron") or "")
             st_icon = "⏸ tạm dừng" if paused else "⏰ đang chờ"
-            lines.append(f"  • {lbl} ({st_icon}{', ' + when if when else ''})")
+            lines.append(f"- **{lbl}** ({st_icon}{' · ' + when if when else ''})")
             if rid:
                 p_cb = f"rm:pause:{rid}"
                 r_cb = f"rm:run:{rid}"
@@ -29570,7 +29716,9 @@ async def _tg_loops_view_and_kb(brain: str) -> tuple[str, dict | None]:
                     {"text": "✕ Huỷ", "callback_data": c_cb},
                 ])
     else:
-        lines.append("\nLịch nhắc & việc hẹn giờ: chưa có.")
+        lines.append("\n**Lịch nhắc & việc hẹn giờ:** chưa có.")
+    if not loops and not rems:
+        lines.append("\n_Gợi ý: nhắn thẳng \"nhắc mình 8h sáng mai kiểm tra đơn\" để tạo lịch ngay._")
     return "\n".join(lines), ({"inline_keyboard": rows} if rows else None)
 
 
@@ -29871,16 +30019,17 @@ async def _tg_cancel_one_task(brain: str, tid: str) -> None:
 
 async def _tg_connections_view_and_kb() -> tuple[str, dict | None]:
     conns = await asyncio.to_thread(mcp_store.list_connections)
-    lines = ["🔌 Kết nối & MCP Servers:"]
+    en_cnt = sum(1 for c in (conns or []) if c.get("enabled"))
+    lines = [f"**🔌 Kết nối & MCP Servers** ({en_cnt}/{len(conns or [])} đang bật)"]
     rows = []
     if conns:
-        lines.append(f"\nKết nối ({len(conns)}):")
+        lines.append("")
         for c in conns[:16]:
             cid = str(c.get("id") or "")
             name = str(c.get("label") or c.get("name") or cid)[:32]
             en = bool(c.get("enabled"))
             st = "🟢 bật" if en else "⚪ tắt"
-            lines.append(f"  • {name} ({st})")
+            lines.append(f"- **{name}** ({st})")
             if cid:
                 cb = f"cn:c:{cid}"
                 if len(cb.encode("utf-8")) > 64:
@@ -30013,12 +30162,37 @@ def _tg_safe_brain_rel(brain: str, rel_path: str = "") -> tuple[Path, Path, str]
     return broot, target, norm_rel
 
 
+def _tg_fmt_size(size: int) -> str:
+    """Format byte size into compact human-readable label for Telegram mobile."""
+    n = max(0, int(size or 0))
+    if n >= 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} MB"
+    if n >= 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n} B"
+
+
+def _tg_file_icon(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"):
+        return "🖼"
+    if ext in (".md", ".txt", ".doc", ".docx"):
+        return "📝"
+    if ext in (".pdf",):
+        return "📑"
+    if ext in (".csv", ".xls", ".xlsx"):
+        return "📊"
+    if ext in (".py", ".js", ".ts", ".json", ".yaml", ".yml", ".html", ".css", ".ps1", ".sh"):
+        return "💻"
+    return "📄"
+
+
 def _tg_files_view_and_kb_sync(brain: str, rel_path: str = "", page: int = 0) -> tuple[str, dict | None]:
     broot, target, norm_rel = _tg_safe_brain_rel(brain, rel_path)
     if not target.exists():
         return f"⚠ Không tìm thấy đường dẫn: `{norm_rel or '/'}`", None
     if target.is_file():
-        return f"📄 {target.name} ({target.stat().st_size} bytes)", None
+        return f"{_tg_file_icon(target)} `{target.name}` ({_tg_fmt_size(target.stat().st_size)})", None
     skip = {".git", "node_modules", "__pycache__", ".venv", ".obsidian", ".trash"}
     entries = []
     for item in sorted(target.iterdir(), key=lambda x: (x.is_file(), x.name.lower())):
@@ -30036,7 +30210,9 @@ def _tg_files_view_and_kb_sync(brain: str, rel_path: str = "", page: int = 0) ->
     page = max(0, min(page, pages - 1))
     chunk = entries[page * _TG_FILE_PAGE : (page + 1) * _TG_FILE_PAGE]
     bname = brain_label.display(broot)
-    lines = [f"🗂 Tệp trong {bname}: /{norm_rel or ''} (trang {page + 1}/{pages})"]
+    loc = f"/{norm_rel}" if norm_rel else "/"
+    page_tag = f" · trang {page + 1}/{pages}" if pages > 1 else ""
+    lines = [f"**📂 Tệp trong {bname}**\n> `{loc}` ({total} mục{page_tag})"]
     rows = []
     if norm_rel:
         parent_rel = str(Path(norm_rel).parent).replace("\\", "/")
@@ -30044,15 +30220,29 @@ def _tg_files_view_and_kb_sync(brain: str, rel_path: str = "", page: int = 0) ->
             parent_rel = ""
         rows.append([{"text": "⬆ Thư mục cha", "callback_data": f"{_tg_put_ref('fld', parent_rel)}:0"}])
     if not chunk:
-        lines.append("\n(Thư mục trống)")
+        lines.append("\n_(Thư mục trống)_")
+    dir_row = []
     for item, r_item in chunk:
         if item.is_dir():
-            lines.append(f"  📁 {item.name}/")
-            rows.append([{"text": f"📁 {item.name[:32]}/", "callback_data": f"{_tg_put_ref('fld', r_item)}:0"}])
+            lines.append(f"- 📁 `{item.name}/`")
+            btn = {"text": f"📁 {item.name[:24]}/", "callback_data": f"{_tg_put_ref('fld', r_item)}:0"}
+            if len(btn["text"]) > 20:
+                if dir_row:
+                    rows.append(dir_row); dir_row = []
+                rows.append([btn])
+            else:
+                dir_row.append(btn)
+                if len(dir_row) == 2:
+                    rows.append(dir_row); dir_row = []
         else:
-            sz = item.stat().st_size
-            lines.append(f"  📄 {item.name} ({sz} B)")
-            rows.append([{"text": f"📥 Tải: {item.name[:28]}", "callback_data": _tg_put_ref("flf", r_item)}])
+            if dir_row:
+                rows.append(dir_row); dir_row = []
+            sz = _tg_fmt_size(item.stat().st_size)
+            ico = _tg_file_icon(item)
+            lines.append(f"- {ico} `{item.name}` ({sz})")
+            rows.append([{"text": f"📥 {item.name[:24]} · {sz}", "callback_data": _tg_put_ref("flf", r_item)}])
+    if dir_row:
+        rows.append(dir_row)
     if pages > 1:
         nav = []
         cur_tok = _tg_put_ref("fld", norm_rel)
@@ -30128,18 +30318,25 @@ def _tg_settings_view_and_kb() -> tuple[str, dict]:
               else TelegramBot._edit_in_place_enabled())
     )
     owners = str(t.get("owner_user_ids") or os.getenv("JAVIS_TG_OWNER_IDS", "") or "(theo chat_id)").strip()
+    trace_desc = {
+        "all": "hiện đủ bước và thời gian",
+        "tools": "chỉ hiện khi gọi công cụ",
+        "off": "tối giản, chỉ báo xong/lỗi",
+    }.get(trace, trace)
+    voice_desc = "tự đáp bằng thoại khi bạn gửi voice" if voice == "auto" else "chỉ trả chữ"
+    edit_desc = "trả lời nhanh thay thẳng vào tin chờ" if edit_on else "luôn gửi tin nhắn mới"
     lines = [
-        "⚙️ Cài đặt nhanh Telegram:",
-        f"  • Trace bước chạy: {trace}",
-        f"  • Trả lời thoại (TTS): {voice}",
-        f"  • Sửa tin tại chỗ (edit-in-place): {'bật' if edit_on else 'tắt'}",
-        f"  • Catch-up lúc khởi động: {os.getenv('JAVIS_TG_CATCHUP_MIN', '15')} phút",
-        f"  • Owner user IDs: {owners}",
+        "**⚙ Cài đặt nhanh Telegram**",
+        f"> **Trace bước chạy:** `{trace}` ({trace_desc})",
+        f"> **Trả lời thoại (TTS):** `{voice}` ({voice_desc})",
+        f"> **Sửa tin tại chỗ:** `{'bật' if edit_on else 'tắt'}` ({edit_desc})",
+        f"> **Catch-up khởi động:** `{os.getenv('JAVIS_TG_CATCHUP_MIN', '15')} phút` · **Owner:** `{owners}`",
+        "\n_Chạm từng nút bên dưới để đổi ngay:_",
     ]
     kb = {"inline_keyboard": [
         [{"text": f"🔄 Trace: {trace}", "callback_data": "sg:trace"}],
-        [{"text": f"🔊 Voice reply: {voice}", "callback_data": "sg:voice"}],
-        [{"text": f"✏️ Sửa tại chỗ: {'bật' if edit_on else 'tắt'}", "callback_data": "sg:edit"}],
+        [{"text": f"{'🟢' if voice == 'auto' else '⚪'} Trả lời thoại: {voice}", "callback_data": "sg:voice"}],
+        [{"text": f"{'🟢' if edit_on else '⚪'} Sửa tại chỗ: {'bật' if edit_on else 'tắt'}", "callback_data": "sg:edit"}],
     ]}
     return "\n".join(lines), kb
 
@@ -30187,7 +30384,7 @@ async def _tg_execute_confirmed(item: dict, chat_key: str) -> dict:
         mcp_hub.invalidate_cache()
         _tg_record_control_audit(f"confirm:conn_disable:{cid}", "ok", chat=chat_key)
         txt, kb = await _tg_connections_view_and_kb()
-        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Đã tắt kết nối"}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "sys"), "alert": "Đã tắt kết nối"}
     if kind == "plugin_remove":
         slug = str(pl.get("slug") or "")
         brain = str(pl.get("brain") or "brain")
@@ -30195,7 +30392,7 @@ async def _tg_execute_confirmed(item: dict, chat_key: str) -> dict:
         mcp_hub.invalidate_cache()
         _tg_record_control_audit(f"confirm:plugin_remove:{slug}", "ok", chat=chat_key)
         txt, kb = await _tg_plugins_view_and_kb(brain)
-        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": f"Đã gỡ plugin {slug}"}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "sys"), "alert": f"Đã gỡ plugin {slug}"}
     if kind == "tasks_bulk_cancel":
         brain = str(pl.get("brain") or "brain")
         tids = list(pl.get("tids") or [])
@@ -30206,7 +30403,7 @@ async def _tg_execute_confirmed(item: dict, chat_key: str) -> dict:
                 pass
         _tg_record_control_audit("confirm:tasks_bulk_cancel", "ok", chat=chat_key, detail=f"count={len(tids)}")
         view = await asyncio.to_thread(tasks_feature.board_view, brain)
-        kb = _tg_tasks_kb(view) or {"inline_keyboard": []}
+        kb = telegram_menu._with_nav(_tg_tasks_kb(view), "main")
         return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": kb, "alert": f"Đã huỷ {len(tids)} việc"}
     return {"text": "⚠ Hành động không hợp lệ.", "reply_markup": {"inline_keyboard": []}, "alert": "Lỗi"}
 
@@ -30236,9 +30433,15 @@ async def _tg_callback(data, chat=None):
             return {"alert": "Danh sách brain đã đổi - gõ /brain lại"}
         hit = brains[i]
         _tg_set_brain(chat_key, hit["path"])
-        return {"text": f"🧠 Đã chuyển phiên này sang brain: {hit.get('label') or hit['name']}\n"
-                        "(hội thoại reset để nạp đúng bộ nhớ/skill của brain mới)",
-                "alert": "Đã đổi brain"}
+        return {
+            "text": f"**🧠 Đã chuyển sang brain:** {hit.get('label') or hit['name']}\n"
+                    "_(Hội thoại đã reset để nạp đúng bộ nhớ và skill của brain mới.)_",
+            "reply_markup": {"inline_keyboard": [[
+                {"text": "🎛 Bảng điều khiển", "callback_data": "mn:home"},
+                {"text": "🧠 Đổi brain khác", "callback_data": "mn:go:main:brain"},
+            ]]},
+            "alert": "Đã đổi brain",
+        }
     if data == "noop":
         return None   # nút chỉ-hiển-thị (số trang) - answer callback cho tắt spinner, không sửa tin
     if data.startswith("ask:"):
@@ -30253,7 +30456,8 @@ async def _tg_callback(data, chat=None):
         val = str(item.get("val") or lbl)
         _tg_record_control_audit("cb:ask", "ok", chat=chat_key, detail=lbl[:60])
         return {
-            "text": f"✓ Đã chọn: {lbl}",
+            "text": f"_✓ Đã chọn: {lbl}_",
+            "keep_original_text": True,
             "reply_markup": {"inline_keyboard": []},
             "ask": val,
             "alert": f"Đã chọn: {lbl[:32]}",
@@ -30269,7 +30473,8 @@ async def _tg_callback(data, chat=None):
                 await tasks_feature._asnapshot(root)
                 tasks_feature.wake()
             view = await asyncio.to_thread(tasks_feature.board_view, brain)
-            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+            return {"text": lenh_he_thong.dinh_dang_viec(view),
+                    "reply_markup": telegram_menu._with_nav(_tg_tasks_kb(view), "main"),
                     "alert": "Đã bật AI tự vận hành"}
         except Exception as exc:
             return {"alert": f"Lỗi bật tự vận hành: {type(exc).__name__}"}
@@ -30295,7 +30500,8 @@ async def _tg_callback(data, chat=None):
                 await tasks_feature._asnapshot(t_root)
                 tasks_feature.wake()
             view = await asyncio.to_thread(tasks_feature.board_view, brain)
-            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+            return {"text": lenh_he_thong.dinh_dang_viec(view),
+                    "reply_markup": telegram_menu._with_nav(_tg_tasks_kb(view), "main"),
                     "alert": "Đã cấp quyền & cho chạy tiếp"}
         except Exception as exc:
             return {"alert": f"Lỗi duyệt việc: {type(exc).__name__}"}
@@ -30305,7 +30511,8 @@ async def _tg_callback(data, chat=None):
             await _tg_cancel_one_task(brain, tid)
             _tg_record_control_audit(f"cb:tk:cancel:{tid}", "ok", chat=chat_key)
             view = await asyncio.to_thread(tasks_feature.board_view, brain)
-            return {"text": lenh_he_thong.dinh_dang_viec(view), "reply_markup": _tg_tasks_kb(view),
+            return {"text": lenh_he_thong.dinh_dang_viec(view),
+                    "reply_markup": telegram_menu._with_nav(_tg_tasks_kb(view), "main"),
                     "alert": "Đã huỷ việc"}
         except Exception as exc:
             return {"alert": f"Lỗi huỷ việc: {type(exc).__name__}"}
@@ -30315,7 +30522,7 @@ async def _tg_callback(data, chat=None):
         except Exception as exc:
             return {"alert": f"Lỗi đọc việc toàn cục: {type(exc).__name__}"}
         return {"text": lenh_he_thong.dinh_dang_viec_all(_views),
-                "reply_markup": _tg_tasks_kb({}, all_mode=True),
+                "reply_markup": telegram_menu._with_nav(_tg_tasks_kb({}, all_mode=True), "main"),
                 "alert": "Đang xem mọi brain"}
     if data == "tk:cur":
         try:
@@ -30323,7 +30530,7 @@ async def _tg_callback(data, chat=None):
         except Exception as exc:
             return {"alert": f"Lỗi đọc bảng việc: {type(exc).__name__}"}
         return {"text": lenh_he_thong.dinh_dang_viec(view),
-                "reply_markup": _tg_tasks_kb(view) or {"inline_keyboard": []},
+                "reply_markup": telegram_menu._with_nav(_tg_tasks_kb(view), "main"),
                 "alert": "Chỉ brain hiện tại"}
     if data == "tk:bulk_ask":
         view = await asyncio.to_thread(tasks_feature.board_view, brain)
@@ -30342,7 +30549,11 @@ async def _tg_callback(data, chat=None):
         tok = data.split(":", 2)[2].strip()
         _TG_PENDING_CONFIRM.pop(tok, None)
         _tg_record_control_audit("confirm:cancel", "cancelled", chat=chat_key)
-        return {"text": "❎ Đã huỷ thao tác.", "reply_markup": {"inline_keyboard": []}, "alert": "Đã huỷ"}
+        return {
+            "text": "❎ Đã huỷ thao tác.",
+            "reply_markup": {"inline_keyboard": [[{"text": "🏠 Menu", "callback_data": "mn:home"}]]},
+            "alert": "Đã huỷ",
+        }
     if data.startswith("cf:ok:"):
         tok = data.split(":", 2)[2].strip()
         item, err = _tg_consume_confirm(tok, chat_key)
@@ -30388,7 +30599,7 @@ async def _tg_callback(data, chat=None):
         mcp_hub.invalidate_cache()
         _tg_record_control_audit(f"cb:conn_enable:{cid}", "ok", chat=chat_key)
         txt, kb = await _tg_connections_view_and_kb()
-        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": f"Đã bật {name}"}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "sys"), "alert": f"Đã bật {name}"}
     # ---- Stage E3: /plugins callbacks (pl:t:<slug>, pl:r:<slug>, plt:<hash>, plr:<hash>) ----
     if data.startswith(("pl:t:", "pl:r:", "plt:", "plr:")):
         is_remove = data.startswith(("pl:r:", "plr:"))
@@ -30459,13 +30670,13 @@ async def _tg_callback(data, chat=None):
                 _tg_record_control_audit(f"cb:reminder:cancel:{rid}", "ok", chat=chat_key)
                 al = "Đã huỷ lịch nhắc"
             txt, kb = await _tg_loops_view_and_kb(brain)
-            return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": al}
+            return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "main"), "alert": al}
         except Exception as exc:
             return {"alert": f"Lỗi lịch nhắc: {type(exc).__name__}"}
     # ---- Stage E3: /projects callbacks (pj:list, pj:v:<id>, pjv:<hash>) ----
     if data == "pj:list":
         txt, kb = await _tg_projects_view_and_kb(brain)
-        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Danh sách projects"}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "main"), "alert": "Danh sách projects"}
     if data.startswith(("pj:v:", "pjv:")):
         pid = data.split(":", 2)[2].strip() if data.startswith("pj:v:") else _TG_REF_MAP.get(data, "")
         if not pid:
@@ -30488,7 +30699,7 @@ async def _tg_callback(data, chat=None):
             txt, kb = await asyncio.to_thread(_tg_files_view_and_kb_sync, brain, rel, pg)
         except ValueError:
             return {"alert": "Đường dẫn ngoài brain"}
-        return {"text": txt, "reply_markup": kb or {"inline_keyboard": []}, "alert": "Đã mở thư mục"}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "main"), "alert": "Đã mở thư mục"}
     if data.startswith("flf:"):
         rel = _TG_REF_MAP.get(data)
         if rel is None:
@@ -30560,7 +30771,7 @@ async def _tg_callback(data, chat=None):
         else:
             return {"alert": "Cài đặt không hợp lệ"}
         txt, kb = _tg_settings_view_and_kb()
-        return {"text": txt, "reply_markup": kb, "alert": al}
+        return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "sys"), "alert": al}
     # ---- nút chạy workflow (/workflows): wf:<slug> ----
     if data.startswith("wf:"):
         slug = data.split(":", 1)[1].strip()
@@ -30574,7 +30785,7 @@ async def _tg_callback(data, chat=None):
             if not lp:
                 return {"alert": "Không tìm thấy vòng lặp"}
             txt, kb = await _tg_loops_view_and_kb(brain)
-            return {"text": txt, "reply_markup": kb,
+            return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "main"),
                     "alert": f"Đã {'bật' if lp.get('enabled') else 'tắt'} {lp.get('name') or slug}"}
         except Exception as exc:
             return {"alert": f"Lỗi đổi trạng thái: {type(exc).__name__}"}
@@ -30591,11 +30802,11 @@ async def _tg_callback(data, chat=None):
                 loop_feature.register_brain(brain)
                 asyncio.create_task(loop_feature.run_cycle(brain, slug, "manual"))
             txt, kb = await _tg_loops_view_and_kb(brain)
-            return {"text": txt, "reply_markup": kb, "alert": f"Đang chạy vòng lặp {slug}"}
+            return {"text": txt, "reply_markup": telegram_menu._with_nav(kb, "main"), "alert": f"Đang chạy vòng lặp {slug}"}
         except Exception as exc:
             return {"alert": f"Lỗi chạy vòng lặp: {type(exc).__name__}"}
     if data in ("mp:back", "model"):
-        return {"text": _model_header(chat_key), "reply_markup": await _model_provider_kb()}
+        return {"text": _model_header(chat_key), "reply_markup": await _model_provider_kb(chat_key)}
     if data.startswith("mp:"):
         pid = data.split(":", 1)[1]
         if pid not in dict(_tg_providers()):
@@ -30603,7 +30814,7 @@ async def _tg_callback(data, chat=None):
         if not _tg_prov_ready(pid, cfgmod.read_settings().get("model", {})):
             return {"alert": f"{_tg_prov_label(pid)} chưa kết nối - vào dashboard trang Models"}
         await _tg_models_for(pid)   # nạp danh sách mới nhất trước khi vẽ trang 1
-        return {"text": _tg_model_list_text(pid), "reply_markup": _model_list_kb(pid, 0)}
+        return {"text": _tg_model_list_text(pid), "reply_markup": _model_list_kb(pid, 0, chat_key)}
     if data.startswith("ml:"):
         # lật trang danh sách model
         try:
@@ -30613,7 +30824,7 @@ async def _tg_callback(data, chat=None):
             return {"alert": "Dữ liệu nút lỗi"}
         if pid not in _TG_MODEL_LISTS:
             await _tg_models_for(pid)   # server vừa restart → nạp lại rồi vẽ tiếp
-        return {"text": _tg_model_list_text(pid), "reply_markup": _model_list_kb(pid, page)}
+        return {"text": _tg_model_list_text(pid), "reply_markup": _model_list_kb(pid, page, chat_key)}
     if data.startswith("ms:"):
         try:
             _, pid, idx = data.split(":")
@@ -30662,6 +30873,17 @@ async def _tg_callback(data, chat=None):
             return {"alert": "Biến thể này chưa có - gõ /model lại"}
         _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
         return _model_picked_reply(pid, mdl, chat_key)
+    if data == "mr:unpin":
+        s = cfgmod.read_settings()
+        _tg_dat_model(s, "", "", chat_key)
+        if (s.get("model", {}).get("telegram") or {}).get("provider"):
+            s["model"]["telegram"] = {"provider": "", "model": ""}
+        cfgmod.write_settings(s)
+        return {
+            "text": _model_header(chat_key),
+            "reply_markup": await _model_provider_kb(chat_key),
+            "alert": localefmt.chu("Đã chuyển theo model chính", "Following main model"),
+        }
     if data.startswith("mr:"):
         lv = data.split(":", 1)[1]
         lv = "" if lv == "-" else lv
@@ -30669,8 +30891,18 @@ async def _tg_callback(data, chat=None):
         if not model_routing.set_telegram_reasoning(s["model"], chat_key, lv):
             return {"alert": "Chưa ghim model hoặc mức không hợp lệ - gõ /model lại"}
         cfgmod.write_settings(s)
-        return {"text": localefmt.chu(f"✅ Mức suy luận: {lv or 'Tự động'}", f"✅ Reasoning: {lv or 'Auto'}"),
-                "alert": "Đã đổi mức"}
+        prov_now, mdl_now, _ = _tg_model_hieu_luc(chat_key)
+        return {
+            "text": localefmt.chu(
+                f"**✅ Đã đặt mức suy luận:** `{lv or 'Tự động'}`\n> 🤖 {_tg_prov_label(prov_now)} · `{mdl_now}`",
+                f"**✅ Reasoning set:** `{lv or 'Auto'}`\n> 🤖 {_tg_prov_label(prov_now)} · `{mdl_now}`",
+            ),
+            "reply_markup": {"inline_keyboard": [[
+                {"text": "🤖 Đổi model", "callback_data": "mp:back"},
+                {"text": "🏠 Menu", "callback_data": "mn:home"},
+            ]]},
+            "alert": "Đã đổi mức",
+        }
     return None
 
 
@@ -30716,7 +30948,14 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
     if cmd == "help":
         return {
             "reply": await _tg_help_text(brain),
-            "reply_markup": {"inline_keyboard": [[{"text": "🎛 Mở bảng điều khiển (/menu)", "callback_data": "mn:home"}]]},
+            "reply_markup": {"inline_keyboard": [
+                [{"text": "🎛 Mở bảng điều khiển (/menu)", "callback_data": "mn:home"}],
+                [
+                    {"text": "🧠 Brain", "callback_data": "mn:go:main:brain"},
+                    {"text": "🤖 Model", "callback_data": "mn:go:main:model"},
+                    {"text": "📋 Việc nền", "callback_data": "mn:go:main:tasks"},
+                ],
+            ]},
         }
     if cmd == "skills":
         return {"reply": await _tg_skills_text(brain)}
@@ -30727,20 +30966,29 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
             except ValueError as exc:
                 return {"reply": str(exc)}
         prov, model, ghim = _tg_model_hieu_luc(chat_key)
+        lv = model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), chat_key)
         busy = _tg_chat_busy(chat_key)
         bname = brain_label.display(_brain_root(brain))
         health = await _tg_status_health_lines()
-        text_lines = [
-            "📊 Trạng thái Javis",
-            f"Provider: {prov}",
-            f"Model: {model}"
-            + (localefmt.chu(" (📌 ghim riêng cho cuộc trò chuyện này)", " (📌 pinned to this chat)")
-               if ghim else localefmt.chu(" (theo model chính)", " (follows the main model)")),
-            f"Brain: {bname} (đổi bằng /brain)",
-            f"Đang xử lý: {'có (gửi /stop để dừng)' if busy else 'rảnh'}",
-            *health,
+        pin_tag = (
+            localefmt.chu("📌 ghim riêng", "📌 pinned")
+            if ghim else localefmt.chu("🔗 theo model chính", "🔗 follows the main model")
+        )
+        lv_part = f" · mức `{lv}`" if lv else ""
+        card_lines = [
+            f"🤖 **Model:** {_tg_prov_label(prov)} · `{model}`{lv_part} ({pin_tag})",
+            f"🧠 **Brain:** {bname} (`/brain`)",
+            f"⚡ **Trạng thái:** {'🟠 đang xử lý (`/stop` để dừng)' if busy else '🟢 rảnh'}",
+            *[f"• {h}" for h in health],
         ]
-        return {"reply": "\n".join(text_lines)}
+        text_lines = ["**📊 Trạng thái Javis**"] + [f"> {ln}" for ln in card_lines]
+        return {
+            "reply": "\n".join(text_lines),
+            "reply_markup": {"inline_keyboard": [[
+                {"text": "🤖 Đổi model", "callback_data": "mn:go:main:model"},
+                {"text": "🧠 Đổi brain", "callback_data": "mn:go:main:brain"},
+            ]]},
+        }
     if cmd == "model":
         if telegram_control.pin(chat_key, brain):
             return {"reply": "Đang ghim tab web. /model điều khiển model của chat Telegram, không đổi model tab đích. "
@@ -30781,9 +31029,9 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
                 return {"reply": f"⚠ '{a}' có ở nhiều nhà cung cấp ({_ten}) nên không đoán "
                                  f"được ý bạn. Gõ /model rồi chọn bằng nút cho chắc."}
             return {"reply": f"Không tìm thấy model '{a}' trong danh mục đã kết nối. Cấu hình chưa đổi. Chọn model bằng nút:",
-                    "reply_markup": await _model_provider_kb()}
+                    "reply_markup": await _model_provider_kb(chat_key)}
         # Không tham số → mở menu nút bấm (chọn provider → chọn model, phân trang)
-        return {"reply": _model_header(chat_key), "reply_markup": await _model_provider_kb()}
+        return {"reply": _model_header(chat_key), "reply_markup": await _model_provider_kb(chat_key)}
     if cmd == "usage":
         try:
             _or = await asyncio.wait_for(
@@ -31175,13 +31423,35 @@ def _tg_owner_precheck(text, meta):
     return {"reply": r["reply"]} if r["reply"] else None
 
 
+def _tg_bus_feedback_path(chat, meta):
+    if (meta.get("platform") != "telegram" or meta.get("chat_type") != "private"
+            or meta.get("user_id") != chat or not _tg_owner_chat(chat)
+            or not _tg_owner_cmd_allowed("send", chat, meta)):
+        return None
+    root = Path(_brain_root(_tg_brain(chat))).resolve()
+    if root == (Path(BRAINS_DIR) / "Bus").resolve():
+        return root / "Javis" / "bus-feedback.sqlite3"
+    return None
+
+
 async def _tg_owner_answer(text, meta=None, progress=None, channel="telegram"):
     """Answer function of the OWNER's Telegram bot: `_tg_answer`, routed to an agent when asked.
 
     2026-11-08: also the owner's Zalo bot (`_zalo_answer`, channel "zalo", chat id already prefixed)."""
     m = meta or {}
     chat = str(m.get("chat_id") or "")
-    if channel == "telegram" and telegram_control.pin(chat, _tg_brain(chat)):
+    feedback_path = _tg_bus_feedback_path(chat, m) if channel == "telegram" else None
+    pinned = channel == "telegram" and telegram_control.pin(chat, _tg_brain(chat))
+    if feedback_path and pinned:
+        _tg_session(chat).pop("bus_feedback_case", None)
+        feedback_path = None
+    if feedback_path:
+        session = _tg_session(chat)
+        case = telegram_bus_feedback.report_case(text, m, session.get("bus_feedback_case"))
+        if case:
+            reply = await asyncio.to_thread(telegram_bus_feedback.response, feedback_path, chat, case)
+            return {"text": reply, "files": []}
+    if pinned:
         if not _tg_owner_cmd_allowed("send", chat, m):
             return {"text": "Chỉ chủ mới gửi việc tới tab đã ghim.", "files": []}
         try:
@@ -31210,6 +31480,10 @@ async def _tg_owner_answer(text, meta=None, progress=None, channel="telegram"):
             out["text"] = head + "\n\n" + (out.get("text") or "")
     elif r["notice"]:
         out = r["notice"] + "\n\n" + str(out or "")
+    if feedback_path:
+        session["bus_feedback_case"] = telegram_bus_feedback.offered_case(
+            out, _TG_ASK_MAP, chat
+        ) if isinstance(out, dict) else None
     return out
 
 
@@ -31218,6 +31492,11 @@ async def _tg_owner_command(cmd, arg, chat=None, meta=None):
     `_tg_command` because the owner channels share it and have no agent routing. The owner's Zalo
     bot uses this one too since 2026-11-08 (`_zalo_command`)."""
     chat_key = str(chat or "default")
+    if cmd == "canh-xe-bus-19" and (case := telegram_bus_feedback.button_case(f"/{cmd} {arg}")):
+        path = _tg_bus_feedback_path(chat_key, meta or {})
+        if path and not (meta or {}).get("forwarded_from"):
+            reply = await asyncio.to_thread(telegram_bus_feedback.response, path, chat_key, case)
+            return {"reply": reply}
     if cmd in ("agent", "agents"):
         if not _tg_owner_chat(chat_key):
             return {"reply": localefmt.chu(
@@ -31281,6 +31560,9 @@ def _tg_menu_set_agent(chat_key: str, root: str | Path, slug: str) -> None:
 telegram_menu.register_host({
     "brain_root": _brain_root,
     "model_info": _tg_model_hieu_luc,
+    "prov_label": _tg_prov_label,
+    "model_reasoning": lambda ck: model_routing.telegram_reasoning(cfgmod.read_settings().get("model", {}), ck),
+    "inbox_unread": lambda: inbox.so_chua_doc(),
     "agent_rows": _tg_agent_rows,
     "agent_pinned": _tg_agent_pinned,
     "set_agent": _tg_menu_set_agent,
@@ -32679,6 +32961,7 @@ def restart_telegram():
         _TG_BOT.state_dir = cfgmod.STATE_DIR
         _TG_BOT.notify_fn = lambda txt, dedup="": inbox.add(txt, kind="system", dedup=dedup)
         _TG_BOT.prewarm_fn = _tg_prewarm
+        _TG_BOT.silent_for_chat = lambda chat: _telegram_silent(_tg_brain(chat))
         _TG_BOT.trace_mode = _tg_trace_mode(t)
         _TG_BOT.status_delay_s = _tg_status_delay_s()
         _TG_BOT.voice_reply_mode = _tg_voice_reply_mode(t)

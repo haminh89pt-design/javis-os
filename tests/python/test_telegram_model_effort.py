@@ -77,6 +77,9 @@ import codex_models  # noqa: E402
 _LISTS = {"anthropic-cli": ["opus", "sonnet"],
           "openai-oauth": ["gpt-6-astra", "gpt-6.1-terra"],
           "antigravity-cli": ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"]}
+_DEEPSEEK_OLD = "chuitv1907/deepseek-v4.1-flash-1017-uncensored"
+_DEEPSEEK_ULTRAFAST = "bamzdwi/deepseek-v4.1-flash-1017-ultrafast"
+_LISTS["openai-compat"] = [_DEEPSEEK_OLD, _DEEPSEEK_ULTRAFAST]
 
 
 async def _models_gia(pid):
@@ -134,9 +137,15 @@ try:
     check("lối tắt: ưu tiên model mặc định của nhà nếu khớp tên",
           chay(main._tg_shortcut_model("openai-oauth", "terra")) == "gpt-6.1-terra-fast")
     main.cfgmod.read_settings = lambda: {"model": {"main": {"provider": "anthropic-cli", "model": "opus"}}}
-    _nut = _nut_cua(chay(main._model_provider_kb()))
-    _mk = ["mk:opus", "mk:sonnet", "mk:astra", "mk:terra", "mk:hydrogen"]
-    check("màn đầu /model có đủ 5 lối tắt", all(x in _nut for x in _mk), _nut)
+    _kb = chay(main._model_provider_kb())
+    _nut = _nut_cua(_kb)
+    _mk = ["mk:opus", "mk:sonnet", "mk:astra", "mk:terra", "mk:hydrogen", f"mk:{_DEEPSEEK_ULTRAFAST}"]
+    check("màn đầu /model có đủ 6 lối tắt", all(x in _nut for x in _mk), _nut)
+    check("lối tắt DeepSeek hiển thị Ultrafast và chọn đúng model",
+          any(b["text"] == "DeepSeek V4.1 Flash 1017 Ultrafast" and b["callback_data"] == f"mk:{_DEEPSEEK_ULTRAFAST}"
+              for row in _kb["inline_keyboard"] for b in row)
+          and chay(main._tg_shortcut_model("openai-compat", _DEEPSEEK_ULTRAFAST)) == _DEEPSEEK_ULTRAFAST
+          and not any("uncensored" in c for c in _nut if c.startswith("mk:")))
     check("lối tắt nằm TRƯỚC danh sách nhà cung cấp",
           max(_nut.index(x) for x in _mk) < min(i for i, c in enumerate(_nut) if c.startswith("mp:")), _nut)
     main._tg_prov_ready = lambda pid, m: pid != "anthropic-cli"

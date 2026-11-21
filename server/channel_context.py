@@ -874,17 +874,26 @@ def extract_telegram_controls(text: str) -> tuple[str, list[dict]]:
             if not isinstance(o, dict):
                 return ""
             q = str(o.get("question") or "").strip()
+            hdr = str(o.get("header") or "").strip()
             opts = [
                 x for x in (o.get("options") or [])
                 if isinstance(x, dict) and str(x.get("label") or "").strip()
             ][:_MAX_ASK_OPTS]
             if not q or not opts:
                 return ""
+            desc_lines = []
             for x in opts:
                 lbl = str(x.get("label") or "").strip()
                 val = str(x.get("value") or lbl).strip()
+                desc = str(x.get("desc") or "").strip()
                 buttons.append({"label": lbl, "value": val or lbl})
-            return "\n\n" + q
+                if desc:
+                    desc_lines.append(f"- **{lbl}**: {desc}")
+            block = [f"**{hdr}**"] if hdr else []
+            block.append(q)
+            if desc_lines:
+                block.extend(desc_lines)
+            return "\n\n" + "\n".join(block)
         if kind == "CARD":
             import chat_cards
             try:
@@ -901,7 +910,7 @@ def extract_telegram_controls(text: str) -> tuple[str, list[dict]]:
                     return ""
                 for b in btns:
                     lbl = str(b.get("label") or "").strip()
-                    val = str(b.get("value") or b.get("prompt") or lbl).strip()
+                    val = str(b.get("reply") or b.get("value") or b.get("prompt") or lbl).strip()
                     buttons.append({"label": lbl, "value": val or lbl})
                 return f"\n\n**{title}**" if title else ""
             t = chat_cards.card_to_text(payload)

@@ -2158,28 +2158,43 @@ function sendMessage(text, opts) {
   if(adaptiveMeta) { adaptiveCurrent.set(sid,adaptiveMeta.utterance_id);adaptiveOutbox.set(adaptiveMeta.utterance_id,{payload,element:userElement,since:performance.now()}); }
   // Held until the server confirms it (chat_ack), resent on the next socket otherwise (see _trackUnacked).
   // Adaptive voice already has its own receipt (adaptiveOutbox).
-  let _held = null;
-  if (!adaptiveMeta) {
-    payload.client_msg_id = newSid();
-    _trackUnacked(sid, msg, atts.map(a => ({ name: a.name, kind: a.kind, url: a.url || "" })), payload);
-    _held = _unacked[_unacked.length - 1];
-  }
   const _send = () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       // The socket dropped while the first turn waited for the folder pin: nothing was sent,
       // so end the turn here and give the text back instead of losing it silently.
-      if (_held) _dropUnacked(_held.id);
       if (turns[sid]) turns[sid].running = false;
       setSessionRunning(sid, false); hideActivity(); syncActiveUI();
       chatInput.value = msg;
       ghiChuThoang(window.t("app.ws_mat_ket_noi"));
       return;
     }
-    if (_held) { _sendUnacked(_held); return; }
+    if (!adaptiveMeta) {
+      payload.client_msg_id = newSid();
+      _trackUnacked(sid, msg, atts.map(a => ({ name: a.name, kind: a.kind, url: a.url || "" })), payload);
+      const _held = _unacked[_unacked.length - 1];
+      _sendUnacked(_held);
+      return;
+    }
     try { ws.send(JSON.stringify(payload)); } catch (e) {}
   };
   const _w = _pinWait; _pinWait = null;
-  if (_w) _w.then(_send, _send); else _send();
+  const modelBar = window.JavisModelBar;
+  const sendAfterModel = () => {
+    const write = modelBar && modelBar.waitForPin && modelBar.waitForPin(sid);
+    if (write) return write.then(ok => {
+      if (ok || modelBar.waitForPin(sid) !== write) return sendAfterModel();
+      if (turns[sid]) turns[sid].running = false;
+      setSessionRunning(sid, false);
+      if (adaptiveMeta) adaptiveOutbox.delete(adaptiveMeta.utterance_id);
+      if (savedSessionId === sid) {
+        hideActivity(); syncActiveUI();
+        if (!chatInput.value) chatInput.value = msg;
+        ghiChuThoang(window.t("mpick.save_failed"));
+      }
+    });
+    _send();
+  };
+  if (_w) _w.then(sendAfterModel, sendAfterModel); else sendAfterModel();
   _tuGiong = false;
 }
 // Khối "[File đính kèm để ĐỌC ...]" đứng trước câu người dùng gõ. Dùng chung cho lượt chat thường
@@ -2742,7 +2757,7 @@ function resetChatView() {
   chatArea.innerHTML = "";
   savedSessionId = null;
   persistSession();
-  notifySessions();
+  notifySessions("new");
   syncActiveUI();
   try { if (window.JavisBackground) window.JavisBackground.reset(); } catch (e) {}
 }

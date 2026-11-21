@@ -100,8 +100,26 @@ EDIT_ACCEPT_S = 60          # an edited message re-runs only within this many se
 ERROR_REBUILD_S = 180       # polling failing this long: drop the HTTP client and build a new one
 CONTINUE_CB = "tn:continue"  # "Continue" button under an answer cut short by a stalled engine
 RETRY_CB = "tn:retry"        # "Retry" button under an owner error reply (Stage D6)
+STOP_CB = "tn:stop"          # "Stop" button under a long-running owner status bubble
 TRACE_LEVELS = ("off", "tools", "all")
 _TRANSIENT = (httpx.TransportError,)
+# Owner, 20/11/2026: menu taps (/model, /brain) "chập chờn". Cause: the ISP drops 25-50% of new connections to
+# api.telegram.org, and a dropped connect hung for the full 20 s send deadline with no retry. A connect-phase
+# failure means the request never left this machine, so trying again can never send anything twice.
+CONNECT_TIMEOUT_S = 3.0     # a TCP/TLS connect that has not finished by now is a dropped one; try a fresh socket
+CONNECT_RETRIES = 2         # extra connect attempts for menu/command calls: 3 x 3 s fits Telegram's ~15 s callback window
+KEEPALIVE_S = 60.0          # keep idle sockets warm (httpx default is 5 s) so most taps never open a new connection
+_CONNECT_PHASE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _send_timeout():
+    return httpx.Timeout(SEND_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+
+
+def _poll_client():
+    """The long-poll client, shared by the per-chat lanes for callbacks and command replies."""
+    return httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=CONNECT_TIMEOUT_S),
+                             limits=httpx.Limits(keepalive_expiry=KEEPALIVE_S))
 
 
 def catchup_minutes() -> int:
@@ -272,12 +290,12 @@ def md_to_tg_html(text: str) -> str:
         t,
     )
 
-    # 3) Markdown links [label](https://...)
+    # 3) Markdown links [label](https://...) - preserve inline bold/italic inside link text cleanly.
     t = re.sub(
         r"\[([^\]\n]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)",
         lambda m: _stash(
             f'<a href="{html.escape(m.group(2), quote=True)}">'
-            f"{html.escape(m.group(1), quote=False)}</a>"
+            f"{_apply_inline_html(html.escape(m.group(1), quote=False))}</a>"
         ),
         t,
     )
@@ -285,7 +303,7 @@ def md_to_tg_html(text: str) -> str:
     # 4) Escape remaining HTML special chars (&, <, >) before emitting formatting tags.
     t = html.escape(t, quote=False)
 
-    # 5) Line-level blocks: blockquotes (> ...), headings (# ...), unordered lists (- / * / +).
+    # 5) Line-level blocks: blockquotes (> ...), headings (# ...), horizontal rules, checkboxes, unordered lists.
     lines = t.splitlines()
     out_lines = []
     bq_buf = []
@@ -302,10 +320,22 @@ def md_to_tg_html(text: str) -> str:
             bq_buf.append(m_bq.group(1))
             continue
         _flush_bq()
+        if re.match(r"^\s*(?:---+|\*\*\*+|___+)\s*$", ln):
+            out_lines.append("──────────")
+            continue
         m_hd = re.match(r"^#{1,6}\s+(.+?)\s*$", ln)
         if m_hd:
-            inner = _apply_inline_html(m_hd.group(1))
+            raw_hd = m_hd.group(1)
+            if raw_hd.startswith("**") and raw_hd.endswith("**") and len(raw_hd) > 4 and "**" not in raw_hd[2:-2]:
+                raw_hd = raw_hd[2:-2]
+            inner = _apply_inline_html(raw_hd)
             out_lines.append(f"<b>{inner}</b>")
+            continue
+        m_chk = re.match(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.+)$", ln)
+        if m_chk:
+            indent = "  " if len(m_chk.group(1)) >= 2 else ""
+            box = "☑" if m_chk.group(2).lower() == "x" else "☐"
+            out_lines.append(f"{indent}{box} {_apply_inline_html(m_chk.group(3))}")
             continue
         m_li = re.match(r"^(\s*)[-*+]\s+(.+)$", ln)
         if m_li:
@@ -426,8 +456,12 @@ def build_human_tg_error(text: str) -> str:
     return raw
 
 
-def _retry_markup() -> dict:
-    return {"inline_keyboard": [[{"text": localefmt.chu("🔄 Thử lại", "🔄 Retry"), "callback_data": RETRY_CB}]]}
+def _retry_markup(reply_text: str = "") -> dict:
+    row = [{"text": localefmt.chu("🔄 Thử lại", "🔄 Retry"), "callback_data": RETRY_CB}]
+    low = str(reply_text or "").lower()
+    if any(k in low for k in ("hạn mức", "rate limit", "quota", "đăng nhập", "sign-in", "quá thời gian", "timed out", "/model")):
+        row.append({"text": localefmt.chu("🤖 Đổi model", "🤖 Switch model"), "callback_data": "mn:go:main:model"})
+    return {"inline_keyboard": [row]}
 
 
 def md_to_mdv2(text: str) -> str:
@@ -488,6 +522,7 @@ class TelegramBot(HangLuot):
         self.answer_fn = answer_fn          # async (text, meta, progress) -> str | {"text":..., "files":[...]}; progress(txt) = báo trạng thái trung gian
         self.command_fn = command_fn        # async (cmd, arg, chat, meta) -> dict|None
         self.prewarm_fn = None              # (chat) -> None, set by main.py: reopen the owner's warm engine
+        self.silent_for_chat = None         # (chat) -> bool, set by the owner bot
         self.callback_fn = callback_fn      # async (data, chat) -> dict|None (bấm nút inline; chat = ai bấm)
         # Chốt chặn TRƯỚC khi tốn một lượt: sync (text, meta) -> None|dict. CHỈ `None` là chạy
         # tiếp; MỌI dict đều bỏ lượt, kể cả `{}` (chặn mà không nói gì). Đừng đổi thành kiểm
@@ -722,7 +757,12 @@ class TelegramBot(HangLuot):
     def _url(self, method):
         return TG_API.format(token=self.token, method=method)
 
-    async def _tg_call(self, client, method, payload=None, *, important=False, files=None, data=None):
+    def _is_silent_chat(self, chat):
+        policy = getattr(self, "silent_for_chat", None)
+        return bool(chat and policy and policy(chat))
+
+    async def _tg_call(self, client, method, payload=None, *, important=False, files=None, data=None,
+                       retry_connect=False):
         """One Bot API call with the stage A3 rules. Returns Telegram's JSON as a dict, never raises.
 
         - 429: an important call (final answer, file) waits exactly `retry_after` (up to MAX_RETRY_AFTER_S) and
@@ -730,18 +770,36 @@ class TelegramBot(HangLuot):
         - Network error or 5xx: an important call retries IMPORTANT_RETRIES times with a growing pause; anything
           else returns at once. The returned dict then carries `_network` (or `_rate_limited`) so the caller knows
           a plain-text resend would fail the same way.
+        - `retry_connect=True` (menu taps, command replies): a CONNECT-phase failure is retried up to CONNECT_RETRIES
+          times, since the request never left the machine. Status edits, typing and reactions leave it off.
         - Logs carry the method and the error TYPE only: an httpx exception text contains the URL, and the URL
           contains the bot token.
         """
         self._ensure_v2_state()
+        if method.startswith("send") and method != "sendChatAction":
+            message = data if files is not None else payload
+            if (message and "disable_notification" not in message
+                    and self._is_silent_chat(message.get("chat_id"))):
+                if files is not None:
+                    data = {**message, "disable_notification": "true"}
+                else:
+                    payload = {**message, "disable_notification": True}
         tries = IMPORTANT_RETRIES + 1 if important else 1
+        connect_tries = max(tries, CONNECT_RETRIES + 1) if retry_connect else tries
         last = {"ok": False, "description": "no attempt"}
-        for i in range(tries):
+        for i in range(connect_tries):
             kw = {"files": files, "data": data} if files is not None else {"json": payload}
             if files is None and isinstance(client, _ASYNC_CLIENT_CLS):
-                kw["timeout"] = SEND_TIMEOUT_S
+                kw["timeout"] = _send_timeout()
             try:
                 r = await client.post(self._url(method), **kw)
+            except _CONNECT_PHASE as e:
+                last = {"ok": False, "_network": True, "description": type(e).__name__}
+                if i + 1 < connect_tries:
+                    await asyncio.sleep(0.5 * (2 ** i) if important else 0.2)
+                    continue
+                print(f"[telegram {method}] {type(e).__name__}", file=sys.stderr)
+                return last
             except _TRANSIENT as e:
                 last = {"ok": False, "_network": True, "description": type(e).__name__}
                 if i + 1 < tries:
@@ -829,14 +887,17 @@ class TelegramBot(HangLuot):
         if not str(text or "").strip() and self.giau_trang_thai:
             return
         text = text or "(không có nội dung)"
+        silent = self._is_silent_chat(chat)
         fell_back, rest = await self._send_chunks(
             client, chat, text, reply_markup, important=important, reply_to_message_id=reply_to_message_id,
+            silent=True if silent else None,
         )
         if rest and important:
-            self._queue_outbox(chat, rest, reply_markup)
+            self._queue_outbox(chat, rest, reply_markup, silent=silent)
         return fell_back
 
-    async def _send_chunks(self, client, chat, text, reply_markup=None, *, important=False, reply_to_message_id=None):
+    async def _send_chunks(self, client, chat, text, reply_markup=None, *, important=False,
+                           reply_to_message_id=None, silent=None):
         """-> (fell_back, undelivered text). Stops at the first chunk lost to the network or a rate limit."""
         fell_back = False   # G0: True when a chunk went out as plain text after markup failed
         raw_text = str(text or "")
@@ -854,6 +915,8 @@ class TelegramBot(HangLuot):
 
         for idx, chunk in enumerate(send_list):
             base = {"chat_id": chat, "text": chunk}
+            if silent is not None:
+                base["disable_notification"] = silent
             if reply_to_message_id and idx == 0:
                 base["reply_parameters"] = {
                     "message_id": int(reply_to_message_id),
@@ -869,7 +932,8 @@ class TelegramBot(HangLuot):
                 if use_fmt:
                     payload["text"] = formatted_text
                     payload["parse_mode"] = pmode
-                d = await self._tg_call(client, "sendMessage", payload, important=important)
+                d = await self._tg_call(client, "sendMessage", payload, important=important,
+                                        retry_connect=True)
                 if d.get("ok"):
                     if not self.giau_trang_thai and base.get("reply_markup"):
                         try:
@@ -889,30 +953,33 @@ class TelegramBot(HangLuot):
                           file=sys.stderr)
 
         if attach_full_md:
+            data = {"chat_id": str(chat)}
+            if silent is not None:
+                data["disable_notification"] = "true" if silent else "false"
             d_doc = await self._tg_call(
                 client,
                 "sendDocument",
                 important=important,
-                data={"chat_id": str(chat)},
+                data=data,
                 files={"document": ("reply.md", raw_text.encode("utf-8"), "text/markdown; charset=utf-8")},
             )
             if not d_doc.get("ok") and not self.giau_trang_thai:
-                await self._tg_call(
-                    client,
-                    "sendMessage",
-                    {"chat_id": chat, "text": localefmt.chu(
+                warning = {"chat_id": chat, "text": localefmt.chu(
                         "⚠ Không gửi được tệp .md đính kèm.",
                         "⚠ Could not upload the full .md attachment.",
-                    )},
-                )
+                    )}
+                if silent is not None:
+                    warning["disable_notification"] = silent
+                await self._tg_call(client, "sendMessage", warning)
         return fell_back, ""
 
     # ---- A3: answers that could not be delivered wait here until the connection is back ----
-    def _queue_outbox(self, chat, text, reply_markup=None):
+    def _queue_outbox(self, chat, text, reply_markup=None, *, silent=None):
         self._ensure_v2_state()
         if len(self._outbox) >= OUTBOX_MAX:
             self._outbox.pop(0)
-        self._outbox.append({"chat": chat, "text": text, "markup": reply_markup, "at": time.time()})
+        self._outbox.append({"chat": chat, "text": text, "markup": reply_markup,
+                             "at": time.time(), "silent": silent})
         print(f"[telegram outbox] chat={chat} answer queued ({len(text)} chars)", file=sys.stderr)
         self._notify(localefmt.chu(
             "Javis chưa gửi được một câu trả lời qua Telegram vì mất kết nối. Câu trả lời đang chờ và sẽ tự gửi "
@@ -932,7 +999,8 @@ class TelegramBot(HangLuot):
                     self._outbox.pop(0)
                     print(f"[telegram outbox] chat={item['chat']} answer dropped (too old)", file=sys.stderr)
                     continue
-                _, rest = await self._send_chunks(client, item["chat"], item["text"], item.get("markup"))
+                _, rest = await self._send_chunks(client, item["chat"], item["text"], item.get("markup"),
+                                                  silent=item.get("silent"))
                 if rest:
                     item["text"] = rest
                     return      # still down: try again at the next healthy poll
@@ -961,13 +1029,16 @@ class TelegramBot(HangLuot):
         if not text:
             return False, "tin rỗng"
         loi = ""
-        async with httpx.AsyncClient(timeout=httpx.Timeout(SEND_TIMEOUT_S)) as client:
-            for chunk in [text[i:i + 3500] for i in range(0, len(text), 3500)]:
+        chunks = smart_split_message(text, 3500) or [text]
+        async with httpx.AsyncClient(timeout=_send_timeout()) as client:
+            for chunk in chunks:
                 da_gui = False
-                for use_md in (True, False):
-                    payload = {"chat_id": chat, "text": md_to_mdv2(chunk) if use_md else chunk}
-                    if use_md:
-                        payload["parse_mode"] = "MarkdownV2"
+                formatted_text, pmode = self._format_outgoing(chunk)
+                modes = (True, False) if len(formatted_text) <= 4096 else (False,)
+                for use_fmt in modes:
+                    payload = {"chat_id": chat, "text": formatted_text if use_fmt else chunk}
+                    if use_fmt:
+                        payload["parse_mode"] = pmode
                     d = await self._tg_call(client, "sendMessage", payload, important=True)
                     if d.get("ok"):
                         da_gui = True
@@ -979,7 +1050,7 @@ class TelegramBot(HangLuot):
                     return False, loi or "Telegram từ chối"
         return True, ""
 
-    async def send_file(self, path, caption="", chat=None):
+    async def send_file(self, path, caption="", chat=None, *, silent=None):
         """Gửi 1 file tới chat (mặc định ID ĐẦU TIÊN trong whitelist - chủ bot).
         Ảnh nhỏ → sendPhoto (có preview), còn lại / ảnh bị từ chối → sendDocument.
         Trả (ok, error)."""
@@ -1000,9 +1071,11 @@ class TelegramBot(HangLuot):
             return False, f"{type(e).__name__}: {e}"
         caption = (caption or "")[:1000]
         data = {"chat_id": chat}
+        if silent is not None:
+            data["disable_notification"] = "true" if silent else "false"
         if caption:
             data["caption"] = caption
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=CONNECT_TIMEOUT_S)) as client:
             if p.suffix.lower() in IMG_EXTS and size <= MAX_PHOTO_MB * 1024 * 1024:
                 d = await self._tg_call(client, "sendPhoto", important=True, data=data,
                                         files={"photo": (p.name, content)})
@@ -1057,16 +1130,48 @@ class TelegramBot(HangLuot):
             pass
         return None
 
-    async def _edit_status(self, client, chat, mid, text):
+    async def _edit_status(self, client, chat, mid, text, reply_markup=None):
         if not mid:
             return
-        await self._tg_call(client, "editMessageText", {"chat_id": chat, "message_id": mid, "text": text})
+        payload = {"chat_id": chat, "message_id": mid, "text": text}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        await self._tg_call(client, "editMessageText", payload)
+
+    async def _edit_formatted(self, client, chat, mid, text, reply_markup=None, *, important=False,
+                              retry_connect=False):
+        """Edit a message with formatted HTML/MDV2, falling back to plain text on Telegram parse rejection."""
+        if not mid:
+            return {"ok": False, "description": "missing message_id"}
+        raw = str(text or "")
+        formatted_text, pmode = self._format_outgoing(raw)
+        modes = (True, False) if len(formatted_text) <= 4096 else (False,)
+        last = {"ok": False, "description": "no attempt"}
+        for use_fmt in modes:
+            payload = {
+                "chat_id": chat,
+                "message_id": mid,
+                "text": formatted_text if use_fmt else raw[:4096],
+            }
+            if use_fmt:
+                payload["parse_mode"] = pmode
+            if reply_markup is not None:
+                payload["reply_markup"] = reply_markup
+            d = await self._tg_call(client, "editMessageText", payload, important=important,
+                                    retry_connect=retry_connect)
+            last = d
+            if d.get("ok"):
+                return d
+            desc = str(d.get("description") or "").lower()
+            if "message is not modified" in desc or d.get("_network") or d.get("_rate_limited"):
+                return d
+        return last
 
     @staticmethod
     def _edit_in_place_enabled() -> bool:
         return os.environ.get("JAVIS_TG_EDIT_IN_PLACE", "1").strip().lower() not in ("0", "false", "no", "off")
 
-    async def _edit_reply_in_place(self, client, chat, mid, text):
+    async def _edit_reply_in_place(self, client, chat, mid, text, *, clear_markup=False):
         """Edit status message into a formatted final reply (B1/D4). Returns (ok, fmt_fallback)."""
         if not mid:
             return False, False
@@ -1080,6 +1185,8 @@ class TelegramBot(HangLuot):
             }
             if use_fmt:
                 payload["parse_mode"] = pmode
+            if clear_markup:
+                payload["reply_markup"] = {"inline_keyboard": []}
             d = await self._tg_call(client, "editMessageText", payload, important=True)
             if d.get("ok"):
                 return True, (not use_fmt)
@@ -1592,6 +1699,9 @@ class TelegramBot(HangLuot):
                 return None
 
         _last = [0.0]
+        _has_stop_btn = [False]
+        _stop_kb = {"inline_keyboard": [[{"text": localefmt.chu("⏹ Dừng", "⏹ Stop"), "callback_data": STOP_CB}]]}
+        _clear_kb = {"inline_keyboard": []}
         t0 = time.monotonic()
         do["engine0"] = t0
         tools = []          # tên công cụ đã gọi trong lượt, giữ thứ tự, không trùng
@@ -1631,10 +1741,11 @@ class TelegramBot(HangLuot):
             _last[0] = now
             await self._typing(client, chat)
             raw_txt = str(txt or "")
+            _has_stop_btn[0] = True
             if raw_txt.startswith("✍") and not ten:
                 # Nháp trực tiếp câu trả lời đang stream (throttle 2.5s), cuối lượt thu gọn lại thành dòng vết.
                 preview_msg = raw_txt[:380] + ("…" if len(raw_txt) > 380 and not raw_txt.endswith("…") else "")
-                await self._edit_status(client, chat, mid_now, preview_msg)
+                await self._edit_status(client, chat, mid_now, preview_msg, reply_markup=_stop_kb)
             else:
                 _use_human = (self._resolve_trace_mode() != "all") or (self._status_delay_s() > 0)
                 if _use_human:
@@ -1642,7 +1753,11 @@ class TelegramBot(HangLuot):
                     _body = f"{ten_hien}…" if ten_hien else (raw_txt or "Đang xử lý…")
                 else:
                     _body = f"⚙ {ten}…" if ten else (raw_txt or "Đang xử lý…")
-                await self._edit_status(client, chat, mid_now, "⏳ " + _body)
+                if len(tools) >= 2:
+                    _el = max(1, int(now - t0))
+                    _step_lbl = localefmt.chu(f"bước {len(tools)} · {_el}s", f"step {len(tools)} · {_el}s")
+                    _body = f"{_body} ({_step_lbl})"
+                await self._edit_status(client, chat, mid_now, "⏳ " + _body, reply_markup=_stop_kb)
 
         _turn_failed = False
         try:
@@ -1653,7 +1768,8 @@ class TelegramBot(HangLuot):
                         meta["has_attachments"] = True
                     text = (await ingest_fn()) or ""
                     if not text:
-                        await self._edit_status(client, chat, await _mid_cho(), "⚠ Không đọc được tệp đính kèm.")
+                        await self._edit_status(client, chat, await _mid_cho(), "⚠ Không đọc được tệp đính kèm.",
+                                                reply_markup=_clear_kb if _has_stop_btn[0] else None)
                         return
                     cmd_fn = getattr(self, "command_fn", None)
                     if text.startswith("/") and cmd_fn:
@@ -1663,7 +1779,8 @@ class TelegramBot(HangLuot):
                         res = await cmd_fn(cmd, arg, chat, meta)
                         if res and "reply" in res:
                             await self._edit_status(client, chat, await _mid_cho(),
-                                                     self._dong_vet(tools, time.monotonic() - t0))
+                                                     self._dong_vet(tools, time.monotonic() - t0),
+                                                     reply_markup=_clear_kb if _has_stop_btn[0] else None)
                             await self._send(client, chat, res["reply"], res.get("reply_markup"), important=True)
                             sent_ok = True
                             return
@@ -1688,7 +1805,8 @@ class TelegramBot(HangLuot):
                 # /stop: if status bubble was already sent, update it so it doesn't stay stuck on "Đang xử lý".
                 _stop_mid = await _mid_cho()
                 if _stop_mid is not None:
-                    await self._edit_status(client, chat, _stop_mid, "⏹ Đã dừng.")
+                    await self._edit_status(client, chat, _stop_mid, "⏹ Đã dừng.",
+                                            reply_markup=_clear_kb if _has_stop_btn[0] else None)
                 return   # /stop sẽ tự báo, không gửi trùng
             except Exception as e:
                 _turn_done[0] = True
@@ -1714,7 +1832,7 @@ class TelegramBot(HangLuot):
             if not self.giau_trang_thai and not im_lang and _is_error_reply:
                 reply = build_human_tg_error(reply)
                 if reply_markup is None:
-                    reply_markup = _retry_markup()
+                    reply_markup = _retry_markup(reply)
 
             _mid_fin = await _mid_cho()
             _trace_lvl = self._resolve_trace_mode()
@@ -1737,7 +1855,8 @@ class TelegramBot(HangLuot):
             async def _vet_timed():
                 if _mid_fin is None:
                     return
-                await self._edit_status(client, chat, _mid_fin, _dong_fin)
+                await self._edit_status(client, chat, _mid_fin, _dong_fin,
+                                        reply_markup=_clear_kb if _has_stop_btn[0] else None)
                 do["edit_end"] = time.monotonic()
 
             async def _reply_timed(txt):
@@ -1774,7 +1893,9 @@ class TelegramBot(HangLuot):
             )
             _in_place_ok = False
             if _can_edit_in_place:
-                _in_place_ok, _in_place_fb = await self._edit_reply_in_place(client, chat, _mid_fin, reply)
+                _in_place_ok, _in_place_fb = await self._edit_reply_in_place(
+                    client, chat, _mid_fin, reply, clear_markup=_has_stop_btn[0]
+                )
                 if _in_place_ok:
                     _fin_t = time.monotonic()
                     do["edit_end"] = _fin_t
@@ -2058,7 +2179,7 @@ class TelegramBot(HangLuot):
 
     async def _loop(self):
         self._ensure_v2_state()
-        client = httpx.AsyncClient(timeout=httpx.Timeout(40.0))
+        client = _poll_client()
         try:
             await self._startup_catchup(client)
             # Webhook bật thì getUpdates trả 409 -> xoá webhook trước khi long-poll (no-op nếu không có).
@@ -2067,6 +2188,7 @@ class TelegramBot(HangLuot):
             await self._day_menu_lenh(client)
             print(f"[telegram] bot started (chat_id={','.join(self.chat_ids) or 'mọi người'})", file=sys.stderr)
             self.status = "polling"
+            connect_fails = 0
             while not self._stop:
                 try:
                     if self._error_since and time.time() - self._error_since >= ERROR_REBUILD_S:
@@ -2074,7 +2196,7 @@ class TelegramBot(HangLuot):
                             await client.aclose()
                         except Exception:
                             pass
-                        client = httpx.AsyncClient(timeout=httpx.Timeout(40.0))
+                        client = _poll_client()
                         self._error_since = time.time()
                         print("[telegram] rebuilding HTTP client after sustained polling errors", file=sys.stderr)
                     r = await client.get(
@@ -2103,6 +2225,7 @@ class TelegramBot(HangLuot):
                         continue
                     self.status = "polling"; self.last_error = ""
                     self._error_since = 0.0
+                    connect_fails = 0
                     results = data.get("result") or []
                     if results:
                         self.last_update_at = time.time()
@@ -2128,8 +2251,14 @@ class TelegramBot(HangLuot):
                     print(f"[telegram loop] {timestamp} {type(e).__name__}", file=sys.stderr)
                     # A dropped long-poll read is routine: retry at once instead of leaving the owner's next
                     # message waiting 5 s; other failures keep the longer back-off.
-                    await asyncio.sleep(1 if isinstance(e, (httpx.ReadTimeout, httpx.ReadError,
-                                                            httpx.ConnectTimeout)) else 5)
+                    # A refused/reset connect fails instantly: back off 1, 2, 4... up to 10 s so a long ISP outage
+                    # does not write a log line every second, and reset on the first good poll.
+                    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        connect_fails += 1
+                        await asyncio.sleep(min(10, 2 ** (connect_fails - 1)))
+                    else:
+                        await asyncio.sleep(1 if isinstance(e, (httpx.ReadTimeout, httpx.ReadError,
+                                                                httpx.ConnectTimeout)) else 5)
             print("[telegram] bot stopped", file=sys.stderr)
         finally:
             try:
@@ -2385,7 +2514,7 @@ class TelegramBot(HangLuot):
         mid = msg.get("message_id")
         if self.chat_ids and chat not in self.chat_ids:
             await self._tg_call(client, "answerCallbackQuery",
-                                {"callback_query_id": cq_id, "text": "Không có quyền"})
+                                {"callback_query_id": cq_id, "text": "Không có quyền"}, retry_connect=True)
             return
         if not self.giau_trang_thai:
             is_group = chat.startswith("-") or chat_type in ("group", "supergroup")
@@ -2396,25 +2525,45 @@ class TelegramBot(HangLuot):
                     await self._tg_call(client, "answerCallbackQuery", {
                         "callback_query_id": cq_id,
                         "text": localefmt.chu("Chỉ chủ mới bấm được nút điều khiển.", "Owner only."),
-                    })
+                    }, retry_connect=True)
                     return
             elif frm_id and owners and frm_id not in owners and (self._has_explicit_owners() or frm_id != chat):
                 self._audit_cb_denied(chat, frm_id, data)
                 await self._tg_call(client, "answerCallbackQuery", {
                     "callback_query_id": cq_id,
                     "text": localefmt.chu("Chỉ chủ mới bấm được nút điều khiển.", "Owner only."),
-                })
+                }, retry_connect=True)
                 return
-        if data == CONTINUE_CB:
+        if data == STOP_CB:
             await self._tg_call(client, "answerCallbackQuery", {
                 "callback_query_id": cq_id,
-                "text": localefmt.chu("Đang làm tiếp…", "Continuing…"),
-            })
+                "text": localefmt.chu("Đang dừng…", "Stopping…"),
+            }, retry_connect=True)
             if mid:
                 await self._tg_call(client, "editMessageReplyMarkup", {
                     "chat_id": chat, "message_id": mid,
                     "reply_markup": {"inline_keyboard": []},
-                })
+                }, retry_connect=True)
+            frm = cq.get("from") or {}
+            stop_meta = {
+                "platform": "telegram",
+                "chat_id": chat,
+                "chat_type": chat_type or "private",
+                "user_id": str(frm.get("id") or ""),
+                "bot_username": getattr(self, "bot_username", ""),
+            }
+            await self._dispatch(client, chat, "/stop", stop_meta)
+            return
+        if data == CONTINUE_CB:
+            await self._tg_call(client, "answerCallbackQuery", {
+                "callback_query_id": cq_id,
+                "text": localefmt.chu("Đang làm tiếp…", "Continuing…"),
+            }, retry_connect=True)
+            if mid:
+                await self._tg_call(client, "editMessageReplyMarkup", {
+                    "chat_id": chat, "message_id": mid,
+                    "reply_markup": {"inline_keyboard": []},
+                }, retry_connect=True)
             cont_meta = dict(self._continue_meta.pop(chat, None) or {})
             cont_meta.setdefault("platform", "telegram")
             cont_meta["chat_id"] = chat
@@ -2427,12 +2576,12 @@ class TelegramBot(HangLuot):
             await self._tg_call(client, "answerCallbackQuery", {
                 "callback_query_id": cq_id,
                 "text": localefmt.chu("Đang thử lại…", "Retrying…"),
-            })
+            }, retry_connect=True)
             if mid:
                 await self._tg_call(client, "editMessageReplyMarkup", {
                     "chat_id": chat, "message_id": mid,
                     "reply_markup": {"inline_keyboard": []},
-                })
+                }, retry_connect=True)
             frm = cq.get("from") or {}
             retry_meta = {
                 "platform": "telegram",
@@ -2458,7 +2607,8 @@ class TelegramBot(HangLuot):
             res = {"alert": f"Lỗi: {type(e).__name__}"}
         # luôn answer để Telegram tắt vòng xoay; alert hiện toast nếu có
         await self._tg_call(client, "answerCallbackQuery",
-                            {"callback_query_id": cq_id, "text": (res or {}).get("alert", "")})
+                            {"callback_query_id": cq_id, "text": (res or {}).get("alert", "")},
+                            retry_connect=True)
         if res and res.get("send_file"):
             ok_f, err_f = await self.send_file(res["send_file"], res.get("caption", ""), chat=chat)
             if not ok_f and err_f:
@@ -2475,11 +2625,15 @@ class TelegramBot(HangLuot):
                 }
                 await self._dispatch(client, chat, str(res["ask"]), ask_meta)
             return
-        payload = {"chat_id": chat, "message_id": mid, "text": res["text"]}
+        out_text = str(res["text"] or "")
+        if res.get("keep_original_text"):
+            orig_txt = str(msg.get("text") or "").strip()
+            if orig_txt:
+                budget = max(200, 3900 - len(out_text) - 4)
+                head = orig_txt if len(orig_txt) <= budget else orig_txt[: budget - 1] + "…"
+                out_text = f"{head}\n\n{out_text}"
         rm = res.get("reply_markup")
-        if rm is not None:
-            payload["reply_markup"] = rm   # bỏ trống → gỡ bàn phím nút (khi chọn xong/đóng)
-        await self._tg_call(client, "editMessageText", payload)
+        await self._edit_formatted(client, chat, mid, out_text, reply_markup=rm, retry_connect=True)
         if res.get("ask"):
             frm = cq.get("from") or {}
             ask_meta = {

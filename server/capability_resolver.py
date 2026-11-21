@@ -23,7 +23,9 @@ _MODE_RANK = {"suggest": 0, "readonly": 0, "safe": 1, "full": 2}
 
 
 def _norm(value: str) -> str:
-    raw = unicodedata.normalize("NFKD", str(value or "").casefold())
+    # "đ" không phân rã qua NFKD - map tay như fast_path_runtime._norm để giữ âm đầu tiếng Việt.
+    raw = str(value or "").replace("đ", "d").replace("Đ", "D")
+    raw = unicodedata.normalize("NFKD", raw.casefold())
     return " ".join(_TOKEN_RE.findall("".join(c for c in raw if not unicodedata.combining(c))))
 
 

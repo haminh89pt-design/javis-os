@@ -172,6 +172,34 @@ def test_skill_source_registers_manifest_only_and_loads_one_body(tmp_path):
     assert resolution["filtered"].get("capability_kind")
 
 
+def test_lazy_skill_vietnamese_d_stroke_and_short_affirmation_guard(tmp_path):
+    brain = tmp_path / "brain"
+    _write(
+        brain / "skills" / "html-to-webcake" / "SKILL.md",
+        "---\nname: HTML sang Webcake\ndescription: Chuyển trang HTML sang Webcake, giữ đúng màu và bố cục.\n---\nWEBCAKE_BODY",
+    )
+    _write(
+        brain / "skills" / "canh-xe-bus-19" / "SKILL.md",
+        "---\nname: Canh xe buýt tuyến 19\ndescription: \"Tra GPS xe buýt 19 Việt Trì-Đoan Hùng, xe đi bao lâu, giờ tới, điểm đón.\"\n---\nBUS19_BODY",
+    )
+    registry = CapabilityRegistry(tmp_path / "state")
+    source = LazySkillSource(registry)
+
+    # Chu 'đ/Đ' phai duoc map thanh 'd' de khong mat tu 'đi', 'đúng', 'Đoan'
+    assert source.resolve(brain, "Xe đi khoảng bao lâu").slug == "canh-xe-bus-19"
+    assert source.resolve(brain, "Xe đi khoảng bao lâu").action == "load"
+
+    # Cau xac nhan 1 tu ("Đúng") KHONG duoc nap nham html-to-webcake chi vi co tu "đúng" trong mo ta
+    short_reply = source.resolve(brain, "Đúng")
+    assert short_reply.action == "none"
+    assert short_reply.slug == ""
+
+    # Goi ten skill 1 tu van phai khop binh thuong
+    explicit_one_word = source.resolve(brain, "webcake")
+    assert explicit_one_word.action == "load"
+    assert explicit_one_word.slug == "html-to-webcake"
+
+
 def test_compiler_budgets_phase8_items_and_keeps_source_map(tmp_path):
     registry = CapabilityRegistry(tmp_path / "state")
     compiler = ContextCompiler(registry)

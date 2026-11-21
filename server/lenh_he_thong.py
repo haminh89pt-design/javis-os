@@ -271,32 +271,32 @@ def dinh_dang_viec(view: dict, moi_cot: int = 5) -> str:
     cot = view.get("columns") or {}
     dem = view.get("counts") or {}
     che_do = str(view.get("orchestration") or "")
-    dong = [localefmt.chu("📋 Việc nền của Javis", "📋 Javis background work")]
+    dong = [localefmt.chu("**📋 Việc nền của Javis**", "**📋 Javis background work**")]
     if che_do.lower() == "off":
-        dong.append(localefmt.chu("⚠ Tự vận hành đang TẮT: việc chỉ nằm trong hàng đợi, chưa chạy. "
-                                  "Bật ở trang Nhiệm vụ trên dashboard.",
-                                  "⚠ AI self-driving is OFF: work only sits in the queue and does not run. "
-                                  "Turn it on from the Tasks page on the dashboard."))
+        dong.append(localefmt.chu("> ⚠ Tự vận hành đang **TẮT**: việc chỉ nằm trong hàng đợi, chưa chạy. "
+                                  "Bấm nút **Bật AI tự vận hành** bên dưới (hoặc trang Nhiệm vụ).",
+                                  "> ⚠ AI self-driving is **OFF**: work sits in the queue. "
+                                  "Tap **Turn on AI self-driving** below (or the Tasks page)."))
     elif che_do.lower() == "manual":
-        dong.append(localefmt.chu("Tự vận hành ở chế độ thủ công: việc chỉ chạy khi bấm Chạy ở trang Nhiệm vụ.",
-                                  "AI self-driving is manual: work only runs when you click Run on the Tasks page."))
+        dong.append(localefmt.chu("> Tự vận hành đang ở chế độ **thủ công**: việc chỉ chạy khi bấm Chạy.",
+                                  "> AI self-driving is **manual**: work only runs when started."))
     co_gi = False
     for khoa, nhan in _NHAN_COT:
         ds = cot.get(khoa) or []
         if not ds:
             continue
         co_gi = True
-        dong.append(f"{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))} ({len(ds)}):")
+        dong.append(f"\n**{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))} ({len(ds)}):**")
         for t in ds[:moi_cot]:
-            dong.append(f"  - {str(t.get('title') or t.get('id') or '?')[:70]}")
+            dong.append(f"- {str(t.get('title') or t.get('id') or '?')[:70]}")
         if len(ds) > moi_cot:
-            dong.append(localefmt.chu(f"  ... và {len(ds) - moi_cot} việc nữa",
-                                      f"  ... and {len(ds) - moi_cot} more"))
+            dong.append(localefmt.chu(f"  … và {len(ds) - moi_cot} việc nữa",
+                                      f"  … and {len(ds) - moi_cot} more"))
     if not co_gi:
         dong.append(localefmt.chu("Không có việc nào đang chạy hay chờ.", "Nothing is running or waiting."))
     xong = int(view.get("completed_24h") or 0)
     if xong or dem.get("done"):
-        dong.append(localefmt.chu(f"Xong trong 24 giờ qua: {xong}.", f"Done in the last 24 hours: {xong}."))
+        dong.append(localefmt.chu(f"\n_Xong trong 24 giờ qua: {xong}._", f"\n_Done in the last 24 hours: {xong}._"))
     return "\n".join(dong)
 
 
@@ -304,7 +304,7 @@ def dinh_dang_viec_all(views: list, moi_brain: int = 4) -> str:
     """Kết quả `all_board_views` của Kanban -> chữ cho Telegram: tổng quan việc trên mọi brain."""
     import brain_label
     views = views or []
-    dong = [localefmt.chu("🌐 Việc nền trên toàn bộ các brain", "🌐 Background work across all brains")]
+    dong = [localefmt.chu("**🌐 Việc nền trên toàn bộ các brain**", "**🌐 Background work across all brains**")]
     co_viec = False
     tong_xong = 0
     for item in views:
@@ -321,17 +321,17 @@ def dinh_dang_viec_all(views: list, moi_brain: int = 4) -> str:
                 continue
             for t in ds[:moi_brain]:
                 tieu_de = str(t.get("title") or t.get("id") or "?")[:55]
-                muc_brain.append(f"  • [{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))}] {tieu_de}")
+                muc_brain.append(f"- [{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))}] {tieu_de}")
         if muc_brain:
             co_viec = True
-            dong.append(f"\n🧠 {ten_brain} (tự vận hành: {che_do}):")
+            dong.append(f"\n**🧠 {ten_brain}** (tự vận hành: `{che_do}`):")
             dong.extend(muc_brain[:moi_brain])
     if not co_viec:
         dong.append(localefmt.chu("Không có việc nào đang chạy hay chờ trên tất cả các brain.",
                                   "Nothing is running or waiting across all brains."))
     if tong_xong:
-        dong.append(localefmt.chu(f"\nTổng việc xong trong 24 giờ qua: {tong_xong}.",
-                                  f"\nTotal done in the last 24 hours: {tong_xong}."))
+        dong.append(localefmt.chu(f"\n_Tổng việc xong trong 24 giờ qua: {tong_xong}._",
+                                  f"\n_Total done in the last 24 hours: {tong_xong}._"))
     return "\n".join(dong)
 
 
