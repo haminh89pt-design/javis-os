@@ -839,7 +839,15 @@ class TelegramBot(HangLuot):
 
     async def _react(self, client, chat, message_id, emoji: str) -> bool:
         """Best-effort emoji reaction via setMessageReaction (D2). Never blocks or raises."""
-        if not (client and message_id and self._reaction_enabled()):
+        if not self._reaction_enabled():
+            return False
+        return await self._react_any(client, chat, message_id, emoji)
+
+    async def _react_any(self, client, chat, message_id, emoji: str) -> bool:
+        """A reaction that IS the answer (a heart for "thanks"), so human mode may send it too."""
+        if os.getenv("JAVIS_TG_REACTION", "1").strip().lower() in ("0", "false", "no", "off"):
+            return False
+        if not (client and message_id):
             return False
         try:
             d = await self._tg_call(
@@ -1254,6 +1262,30 @@ class TelegramBot(HangLuot):
     async def _typing(self, client, chat, thread_id=None):
         await self._tg_call(client, "sendChatAction",
                             _where({"chat_id": chat, "action": "typing"}, thread_id))
+
+    async def _pause(self, secs: float):
+        await asyncio.sleep(secs)
+
+    async def _send_bubbles(self, client, chat, bubbles, *, reply_markup=None,
+                            reply_to_message_id=None, thread_id=None) -> bool:
+        """Send short bubbles with a "typing…" pause before each one after the first. -> fell_back."""
+        fell_back = False
+        waited = 0.0
+        last = len(bubbles) - 1
+        for idx, bubble in enumerate(bubbles):
+            if idx:
+                await self._typing(client, chat, thread_id)
+                secs = min(bubble_typing_delay(bubble), max(0.0, BUBBLE_DELAY_TOTAL_S - waited))
+                if secs > 0:
+                    await self._pause(secs)
+                    waited += secs
+            fb = await self._send(
+                client, chat, bubble, reply_markup=reply_markup if idx == last else None,
+                important=True, reply_to_message_id=reply_to_message_id if idx == 0 else None,
+                thread_id=thread_id,
+            )
+            fell_back = fell_back or bool(fb)
+        return fell_back
 
     async def _giu_typing(self, client, chat, thread_id=None):
         """Giữ chấm "đang nhập…" sáng suốt cả lượt trả lời (chế độ người thật).
@@ -2049,11 +2081,27 @@ class TelegramBot(HangLuot):
                                         reply_markup=_clear_kb if _has_stop_btn[0] else None)
                 do["edit_end"] = time.monotonic()
 
+            # Human texting: a chatty answer goes out as short bubbles, a lone "❤️" as a reaction.
+            _bubbles = [reply]
+            _reaction = None
+            if not _is_error_reply and not im_lang:
+                if human_split_enabled():
+                    _bubbles = split_human_bubbles(reply)
+                if not files and reply_markup is None and isinstance(meta, dict) and meta.get("message_id"):
+                    _reaction = reaction_only_emoji(reply)
+            _reacted = bool(_reaction) and await self._react_any(client, chat, meta["message_id"], _reaction)
+
             async def _reply_timed(txt):
-                fb = await self._send(
-                    client, chat, txt, reply_markup=reply_markup,
-                    important=True, reply_to_message_id=_reply_mid, **where,
-                )
+                if len(_bubbles) > 1:
+                    fb = await self._send_bubbles(
+                        client, chat, _bubbles, reply_markup=reply_markup,
+                        reply_to_message_id=_reply_mid, thread_id=thread,
+                    )
+                else:
+                    fb = await self._send(
+                        client, chat, txt, reply_markup=reply_markup,
+                        important=True, reply_to_message_id=_reply_mid, **where,
+                    )
                 do["reply_end"] = time.monotonic()
                 do["fmt_fallback"] = bool(fb)
 
@@ -2072,6 +2120,8 @@ class TelegramBot(HangLuot):
             _can_edit_in_place = (
                 not self.giau_trang_thai
                 and _edit_on
+                and not _reacted
+                and len(_bubbles) == 1
                 and not _is_error_reply
                 and not tools
                 and not files
@@ -2092,7 +2142,10 @@ class TelegramBot(HangLuot):
                     do["edit_end"] = _fin_t
                     do["reply_end"] = _fin_t
                     do["fmt_fallback"] = bool(_in_place_fb)
-            if not _in_place_ok:
+            if _reacted:
+                await _vet_timed()
+                do["reply_end"] = time.monotonic()
+            elif not _in_place_ok:
                 if str(reply or "").strip() or not files:
                     await asyncio.gather(_reply_timed(reply), _vet_timed())
                 else:
@@ -2115,6 +2168,7 @@ class TelegramBot(HangLuot):
                 and self.tts_fn
                 and not _is_error_reply
                 and not im_lang
+                and not _reacted
                 and 0 < len(str(reply or "").strip()) < 600
             ):
                 try:

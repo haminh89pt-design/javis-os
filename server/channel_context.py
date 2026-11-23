@@ -78,11 +78,20 @@ HUMAN_TEXTING_STYLE = [
     "close with boilerplate (\"Hope this helps\", \"Feel free to ask\", \"Have a great day\").",
     "- Casual chat, check-ins or affection: 1 to 3 short sentences, NO bullet points, NO bold, NO headings, NO numbered lists.",
     "- Use bullets only when genuinely listing 3 or more concrete figures or action items.",
+    "- Casual chat: write each idea as its own short paragraph (1 to 3 paragraphs). Each paragraph goes out as a "
+    "separate message bubble, like a person sending a few texts in a row. Reports, figures and lists stay one compact block.",
+    "- A message that is only thanks, ok or affection may be answered with a single emoji alone (for example ❤️ or 👍); "
+    "it is shown as a reaction on their message.",
     "- Avoid stiff translated cliches and corporate filler; never use the long em dash. At most 1 emoji when it fits.",
     "- When given a clear action: DO IT RIGHT NOW with the matching tool in this turn and report the result briefly, "
     "without asking permission again or narrating a plan first.",
     "- If data is missing or unknown, state that plainly in one sentence.",
 ]
+
+
+def wants_human_style(channel: str) -> bool:
+    """24/11/2026: every model texting on Telegram gets HUMAN_TEXTING_STYLE, not only the flash ones."""
+    return channel == "telegram"
 
 
 def build_channel_block(source: str, meta: dict = None, telegram_running: bool = False,
