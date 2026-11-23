@@ -390,8 +390,10 @@ button, input, select, textarea { font-family: inherit; }
 .noti-list { flex: 1 1 auto; min-height: 90px; overflow-y: auto; padding: 8px; }
 .noti-list::-webkit-scrollbar { width: 5px; }
 .noti-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+/* overflow-wrap (22/11/2026): a long unbroken word in a notice (a bare URL, a code) wraps inside the card instead of
+   running past its right edge and making the whole list scroll sideways. */
 .noti-card {
-  position: relative; display: block; width: 100%; margin: 0 0 6px; padding: 12px 12px 11px 15px;
+  position: relative; display: block; width: 100%; margin: 0 0 6px; padding: 12px 12px 11px 15px; overflow-wrap: anywhere;
   color: inherit; text-align: left; background: var(--surface-1);
   border: 1px solid transparent; border-radius: 11px;
   cursor: pointer; transition: border-color .16s, background .16s, transform .16s;
@@ -508,6 +510,8 @@ button, input, select, textarea { font-family: inherit; }
   border-bottom: 1px solid var(--hairline); line-height: 1.45; }
 .noti-fl li small { color: var(--text3); }
 .noti-fl-empty { margin: 0; color: var(--text3); }
+.noti-push-stat { margin: 4px 0 6px; color: var(--text); line-height: 1.5; }
+.noti-fg input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
 @media (pointer: coarse) {
   .noti-axis { height: 36px; font-size: 14px; }
   .noti-filter { font-size: 15px; }
@@ -1656,10 +1660,11 @@ li.task-done > .dv-ttext { text-decoration: line-through; text-decoration-color:
   /* One rounded card in the style of Claude (0.153.0). ONE row since 21/11/2026 (owner: "text khởi đầu ngang hàng và ở
      giữa luôn nút + với các nút cho gọn"): "+", the text box, then mic and send, on one centre line; attached files on
      a row above them. A longer text grows the card and the buttons stay on its last line. The row under the card
-     (#cpUnder) hangs below the border, so the bottom margin keeps its room (--cp-under-h). */
+     (#cpUnder) hangs below the border, so the bottom margin keeps its room (--cp-under-h). Owner, 21/11/2026 ("còn thừa
+     quá nhiều khung bên dưới"): that room is now exactly the row (2px gap + 34px chips) and only 4px more below it. */
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: end; column-gap: 6px; row-gap: 0;
-  --cp-under-h: 40px;
-  margin: 4px 16px calc(12px + var(--cp-under-h)); padding: 6px 8px;
+  --cp-under-h: 36px; --cp-ctx-h: 40px;
+  margin: 4px 16px calc(4px + var(--cp-under-h)); padding: 6px 8px;
   border: 1px solid var(--border); border-radius: 24px; background: var(--bg2);
   transition: border-color .15s;
 }
@@ -1674,16 +1679,27 @@ li.task-done > .dv-ttext { text-decoration: line-through; text-decoration-color:
 .hud-voice .cp-right { grid-column: 3; grid-row: 2; display: flex; align-items: center; gap: 6px; min-height: 40px; }
 .hud-voice > .attach-bar { grid-row: 1; }
 /* Under the card, outside its border: what the chat works on on the left, model, Effort and usage on the right. */
-.cp-under { position: absolute; top: calc(100% + 4px); left: -1px; right: -1px; display: flex; align-items: center;
+.cp-under { position: absolute; top: calc(100% + 2px); left: -1px; right: -1px; display: flex; align-items: center;
   justify-content: space-between; gap: 8px; min-width: 0; padding: 0 4px; }
+/* The tray ON TOP of the card (owner, 22/11/2026: "đưa folder và repo github lên khung trên kiểu như này sẽ dễ nhìn hơn
+   trên điện thoại", Claude's app): the pinned folder and the GitHub repos on a grey tab that sits on the card's top
+   border, a little narrower than the card. It hangs above the border (absolute, outside the grid), so the card keeps
+   its room with a top margin while the tray shows (--cp-ctx-h). A full row of its own: both names fit on a phone. */
 .cp-ctx { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; }
 .cp-ctx[hidden] { display: none; }
+.hud-voice > .cp-ctx { position: absolute; grid-column: auto; grid-row: auto; bottom: calc(100% + 1px); left: 12px; right: 12px;
+  height: var(--cp-ctx-h); padding: 0 6px; border: 1px solid var(--border); border-bottom: 0;
+  border-radius: 16px 16px 0 0; background: var(--bg3); overflow: hidden; }
+.hud-voice:has(> .cp-ctx:not([hidden])) { margin-top: calc(4px + var(--cp-ctx-h)); }
+.hud-voice:has(> .cp-ctx:not([hidden])) > .voice-focus-resume { bottom: calc(100% + 6px + var(--cp-ctx-h)); }
 .cp-under .cp-chips { flex: none; margin-left: auto; gap: 2px; }
-.cp-under .cp-ctx .cp-pin { height: 34px; padding: 0 10px; gap: 6px; font-size: 14px; border-color: transparent;
+.hud-voice > .cp-ctx .cp-pin { flex: 0 1 auto; height: 34px; font-size: 14px; border-color: transparent;
   background: transparent; color: var(--text2); max-width: 100%; min-width: 0; }
-.cp-under .cp-ctx .cp-pin:hover, .cp-under .cp-ctx .cp-pin:focus-visible { background: var(--bg3); border-color: transparent; }
-.cp-under .cp-ctx .cp-pin.gh-chip { max-width: 100%; }
-.cp-under .cp-ctx .gh-chip-br { font-size: 13px; max-width: 140px; }
+.hud-voice > .cp-ctx .cp-pin-open { gap: 6px; }
+.hud-voice > .cp-ctx .cp-pin-open:hover, .hud-voice > .cp-ctx .cp-pin-open:focus-visible { background: var(--bg2); }
+.hud-voice > .cp-ctx .cp-pin .cp-pin-x .cp-ic { background: var(--bg2); }
+.hud-voice > .cp-ctx .cp-pin.gh-chip { max-width: 100%; }
+.hud-voice > .cp-ctx .gh-chip-br { font-size: 13px; max-width: 140px; }
 .cp-under .mb-chip, .cp-under .cp-eff { height: 34px; padding: 0 10px; font-size: 14px; background: transparent;
   border-color: transparent; font-weight: 500; }
 .cp-under .mb-chip { color: var(--text); }
@@ -1772,19 +1788,32 @@ textarea.sug-ghosted::placeholder { color: transparent; }
   .eff-fast[aria-pressed="true"], .eff-fast[aria-pressed="true"] svg { animation: none; }
 }
 /* Pinned working folder chip, right after the usage ring (composer-folder.js, 0.158.0). */
-.cp-pin { display: inline-flex; align-items: center; gap: 5px; height: 30px; max-width: 190px; padding: 0 10px;
+/* 21/11/2026 (owner: "cho anh nút x rõ ràng khi ghim ở khung chat"): the chip is a group. .cp-pin-open (icon and
+   name) opens the panel, .cp-pin-x at the far end removes the pin; the repo chip keeps its status icon between them. */
+.cp-pin { display: inline-flex; align-items: center; gap: 0; height: 30px; max-width: 190px; padding: 0;
   border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text2);
-  font: inherit; font-size: 12.5px; cursor: pointer; flex: 0 1 auto; min-width: 0; }
-.cp-pin:hover, .cp-pin:focus-visible { border-color: var(--accent); color: var(--text); }
+  font: inherit; font-size: 12.5px; flex: 0 1 auto; min-width: 0; }
+.cp-pin-open { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; height: 100%; padding: 0 4px 0 10px;
+  border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.cp-pin-open:hover, .cp-pin-open:focus-visible { color: var(--text); outline: none; }
 .cp-pin .cp-ic { width: 14px; height: 14px; flex: none; }
 .cp-pin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The X: a round mark that is always drawn, never only on hover (a phone has no hover). Its tap area is wider than
+   the mark, and on a touch screen reaches 44px tall through ::after. */
+.cp-pin-x { position: relative; flex: none; display: grid; place-items: center; width: 30px; height: 100%; padding: 0; border: 0;
+  background: transparent; color: var(--text2); cursor: pointer; }
+.cp-pin .cp-pin-x .cp-ic { box-sizing: border-box; width: 22px; height: 22px; padding: 5px; border-radius: 50%; background: var(--bg3); }
+.cp-pin-x:hover .cp-ic, .cp-pin-x:focus-visible .cp-ic { background: var(--danger-wash); color: var(--danger-ink); }
+.cp-pin-x:focus-visible { outline: none; }
+.cp-pin.is-busy { opacity: .55; pointer-events: none; }
+@media (pointer: coarse) { .cp-pin-x { width: 34px; } .cp-pin-x::after { content: ""; position: absolute; inset: -5px 0; } }
 .cp-pin-gone span { text-decoration: line-through; opacity: .7; }
 .cp-pin-err { color: var(--warn-ink); font-size: 12.5px; padding: 4px 10px; }
 .cp-pin-more { flex: none; font-size: 11.5px; color: var(--text3); }
 .cp-pin-current { cursor: default; color: var(--text); }
 .cp-pin-current:hover { background: transparent; }
 .cp-pin-err:empty { display: none; }
-@media (max-width: 860px) { .cp-pin { max-width: 120px; padding: 0 8px; } }
+@media (max-width: 860px) { .cp-pin { max-width: 120px; } .cp-pin-open { padding: 0 3px 0 8px; } }
 .mic-big {
   background: transparent; border: 1px solid transparent; color: var(--text2);
   width: 34px; height: 34px; border-radius: 50%; cursor: pointer; flex-shrink: 0;
@@ -1872,43 +1901,32 @@ textarea.sug-ghosted::placeholder { color: transparent; }
    a computer (it sat in the page header from 0.182.0); its picker opens above the card and never runs past the screen. ===== */
 @media (max-width: 860px) {
   .hud-voice {
-    margin: 6px 10px calc(6px + var(--cp-under-h)); padding: 5px 6px;
+    margin: 6px 10px calc(4px + var(--cp-under-h)); padding: 5px 6px;
     border: 1px solid var(--border); border-radius: 24px; background: var(--bg2);
   }
   .hud-voice .voice-input { min-height: 40px; max-height: 40vh; padding: 8px 4px; font-size: 16px; }
+  /* TWO rows on a phone (owner, 22/11/2026: "ở điện thoại đẩy lên dòng bên trên thì sẽ phù hợp hơn"): the text box
+     takes the whole top line, so its placeholder fits on one line, and "+", mic and send sit on the line below it,
+     "+" on the left, the rest on the right, as in Claude's app. A computer keeps the one-row card. */
+  .hud-voice > .voice-input { grid-column: 1 / -1; grid-row: 2; padding: 8px 6px 4px; }
+  .hud-voice .cp-plus { grid-column: 1; grid-row: 3; align-self: center; margin-bottom: 0; }
+  .hud-voice .cp-right { grid-column: 3; grid-row: 3; }
   .cp-under { padding: 0 2px; }
-  .cp-under .cp-ctx .cp-pin { padding: 0 8px; }
-  /* Folder AND repos pinned (owner, 21/11/2026): two names do not fit beside the model pill, so both chips show their
-     icon only. The names stay in their tooltip and their panel, a tap away. One pin alone keeps its name. */
-  .cp-ctx.is-two .cp-pin { width: 40px; padding: 0; justify-content: center; flex: none; }
-  .cp-ctx.is-two .cp-pin > span, .cp-ctx.is-two .gh-chip-br { display: none; }
-  .cp-ctx.is-two .cp-pin svg { width: 18px; height: 18px; }
-  /* Under the card the pill sits on the page, not in the card: no fill, the outline alone (as in the approved mock). */
-  .cp-under #cpChips > .cp-limit, .cp-under #cpChips > .mb-chip, .cp-under #cpChips > .cp-eff { background: transparent; }
+  /* The tray on top (22/11/2026) has a row of its own, so folder AND repos keep their names on a phone (the icons-only
+     rule of 21/11 was for the row under the card, shared with the model pill). Two long names split the row and each
+     ends in "…"; the full name stays in its tooltip and panel. Each chip keeps its X. */
+  .hud-voice > .cp-ctx { left: 10px; right: 10px; padding: 0 4px; }
   .hud-voice .mb-pop { width: min(340px, calc(100vw - 32px)); }
 
-  /* ONE PILL (owner, 11/11/2026: model, Effort and plan usage "gọn hơn" on a phone). The ring, the model chip and the
-     Effort chip keep their place in #cpChips but are drawn joined, in the style of Claude's "Fable 5.2 High" chip:
-     ring first (order), model name in the main ink, level in the quiet ink, one caret at the end. Any of the three
-     opens the same sheet (model-picker.js). The -6px margins take back the row's gap between the joined parts. */
-  #cpChips > .cp-limit, #cpChips > .mb-chip, #cpChips > .cp-eff {
-    height: 34px; font-size: 14px; background: var(--bg3); border-color: var(--border);
-  }
-  #cpChips > .cp-limit { order: -1; width: 32px; margin-right: -6px; padding: 0 0 0 6px;
-    border-right: 0; border-radius: 999px 0 0 999px; }
-  #cpChips > .cp-limit svg { width: 18px; height: 18px; }
-  #cpChips > .mb-chip { margin-right: -6px; padding: 0 3px 0 12px; border-right: 0; border-radius: 999px 0 0 999px;
-    color: var(--text); font-weight: 600; }
-  #cpChips.has-ring > .mb-chip { padding-left: 6px; border-left: 0; border-radius: 0; }
-  #cpChips > .mb-chip .mb-caret { display: none; }
-  /* With the ring leading the pill the plain green dot says nothing more; the amber one (fallback, broken pin) stays. */
-  #cpChips.has-ring > .mb-chip:not(.is-fallback):not(.is-pin-broken) .mb-dot { display: none; }
-  #cpChips > .cp-eff { padding: 0 11px 0 4px; border-left: 0; border-radius: 0 999px 999px 0;
-    color: var(--text2); font-weight: 500; }
-  #cpChips > .cp-limit:focus-visible, #cpChips > .mb-chip:focus-visible, #cpChips > .cp-eff:focus-visible { outline-offset: -2px; }
+  /* THREE CHIPS (owner, 22/11/2026: "ở điện thoại có đủ không gian ... thành 3 nút [như] trên máy tính", text "nhỏ hơn
+     một chút ... để có thêm thông tin"). Model, Effort and the plan ring stand apart as on a computer, in 13px so the
+     whole model name fits; each opens the sheet with its own panel (model-picker.js). This replaced the one joined
+     pill of 11/11/2026. */
+  #cpChips > .mb-chip, #cpChips > .cp-eff { height: 34px; padding: 0 8px; font-size: 13px; }
+  #cpChips > .cp-limit { width: 34px; }
 
-  /* ONE SHEET from the bottom. While open #cpSheet sits in <body> (model-picker.js moves it) and dims the screen;
-     its card stacks plan usage, Effort and the model list, and only the model list scrolls. */
+  /* THE SHEET from the bottom. While open #cpSheet sits in <body> (model-picker.js moves it) and dims the screen;
+     its card holds the panel of the chip tapped: plan usage, Effort or the model list (only the list scrolls). */
   .cp-sheet.is-open { display: flex; flex-direction: column; justify-content: flex-end; position: fixed; inset: 0;
     z-index: 3400; background: var(--scrim, rgba(0, 0, 0, .45)); animation: cps-fade .16s ease-out; }
   .cp-sheet.is-open .cp-sheet-card { display: flex; flex-direction: column; gap: 10px; min-height: 0; max-height: 88%;
@@ -1924,38 +1942,41 @@ textarea.sug-ghosted::placeholder { color: transparent; }
     background: var(--bg3); color: var(--text); display: inline-flex; align-items: center; justify-content: center;
     cursor: pointer; }
   .cp-sheet-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .cp-sheet-title { flex: 1 1 auto; min-width: 0; margin-right: 40px; text-align: center; font-size: 17px;
+  .cp-sheet-title { flex: 1 1 auto; min-width: 0; margin-right: 40px; text-align: center; font-size: 16px;
     font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One panel per sheet (the chip tapped), so a panel needs no order: it is the only one shown. */
   .cp-sheet.is-open .mb-pop, .cp-sheet.is-open .eff-pop { position: static; width: auto; max-height: none;
     box-shadow: none; border-radius: 16px; }
-  .cp-sheet.is-open .lim-pop { order: 1; flex: none; padding: 12px 14px; }
-  .cp-sheet.is-open #effPop { order: 2; flex: none; padding: 10px 14px 12px; }
-  .cp-sheet.is-open .mb-pop { order: 3; flex: 1 1 auto; min-height: 96px; overflow: auto; overscroll-behavior: contain;
-    padding: 8px; }
-  /* Rows for a thumb, text no smaller than 14px; 16px in the search box so iOS does not zoom in on focus. */
-  .cp-sheet.is-open .mb-search { position: sticky; top: 0; z-index: 1; font-size: 16px; padding: 11px 13px;
-    margin-bottom: 4px; border-radius: 12px; }
-  .cp-sheet.is-open .mb-item { font-size: 16px; min-height: 46px; padding: 10px 12px; border-radius: 10px; }
-  .cp-sheet.is-open .mb-prov { font-size: 14px; min-height: 40px; padding: 10px 8px 4px; }
-  .cp-sheet.is-open .mb-empty, .cp-sheet.is-open .mb-link, .cp-sheet.is-open .mb-follow { font-size: 15px; }
+  .cp-sheet.is-open .lim-pop { flex: none; padding: 12px 14px; }
+  .cp-sheet.is-open #effPop { flex: none; padding: 12px 14px 14px; }
+  /* No top padding: the sticky search must meet the panel's top edge, or the rows scrolled under it show through
+     the gap above it (iOS sticks it inside the padding). */
+  .cp-sheet.is-open .mb-pop { flex: 1 1 auto; min-height: 96px; overflow: auto; overscroll-behavior: contain;
+    padding: 0 8px 8px; }
+  /* Rows for a thumb in 15px (owner, 22/11/2026: a little smaller, more on screen); 16px in the search box so iOS
+     does not zoom in on focus. */
+  .cp-sheet.is-open .mb-search { position: sticky; top: 0; z-index: 1; font-size: 16px; padding: 10px 12px;
+    margin: 8px 0 4px; border-radius: 12px; }
+  .cp-sheet.is-open .mb-item { font-size: 15px; min-height: 44px; padding: 9px 12px; border-radius: 10px; }
+  .cp-sheet.is-open .mb-prov { font-size: 13px; min-height: 38px; padding: 10px 8px 4px; }
+  .cp-sheet.is-open .mb-empty, .cp-sheet.is-open .mb-link, .cp-sheet.is-open .mb-follow { font-size: 14px; }
   .cp-sheet.is-open .mb-follow { min-height: 44px; }
-  .cp-sheet.is-open .eff-head { font-size: 16px; min-height: 34px; }
-  .cp-sheet.is-open .eff-ends { margin: 6px 0; font-size: 14px; }
+  .cp-sheet.is-open .eff-head { font-size: 15px; min-height: 34px; }
+  .cp-sheet.is-open .eff-ends { margin: 8px 0 6px; font-size: 13px; }
   .cp-sheet.is-open .eff-track { height: 32px; }
-  .cp-sheet.is-open .eff-thumb { top: 5px; }
-  .cp-sheet.is-open .eff-rec { font-size: 13px; margin-top: 4px; }
   .cp-sheet.is-open .eff-locked { font-size: 14px; }
   /* Plan usage, compact: one line per meter (name, when it resets, percent) over a thin bar. The reset time takes
-     the room left on that line and goes onto a second one when a narrow phone or a long wording needs it. */
+     the room left on that line and goes onto a second one when a narrow phone or a long wording needs it. The sheet
+     head already says "Plan usage limits", so the panel keeps only who the plan is. */
   .cp-sheet.is-open .lim-head { margin: 0; }
-  .cp-sheet.is-open .lim-h { font-size: 16px; }
-  .cp-sheet.is-open .lim-who { font-size: 14px; }
+  .cp-sheet.is-open .lim-h { display: none; }
+  .cp-sheet.is-open .lim-who { font-size: 13px; }
   .cp-sheet.is-open .lim-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px;
     align-items: baseline; margin-top: 8px; }
   .cp-sheet.is-open .lim-row-h { display: contents; }
-  .cp-sheet.is-open .lim-name { font-size: 15px; white-space: nowrap; }
+  .cp-sheet.is-open .lim-name { font-size: 14px; white-space: nowrap; }
   .cp-sheet.is-open .lim-reset { grid-row: 1; grid-column: 2; text-align: right; line-height: 1.3; }
-  .cp-sheet.is-open .lim-pct { grid-row: 1; grid-column: 3; min-width: 38px; text-align: right; font-size: 15px; }
+  .cp-sheet.is-open .lim-pct { grid-row: 1; grid-column: 3; min-width: 38px; text-align: right; font-size: 14px; }
   .cp-sheet.is-open .lim-bar { grid-row: 2; grid-column: 1 / -1; height: 6px; margin: 5px 0 0; }
   .cp-sheet.is-open .lim-at { margin-top: 8px; }
   .cp-sheet.is-open .lim-none { margin-top: 6px; font-size: 14px; }
@@ -2822,10 +2843,11 @@ textarea.sug-ghosted::placeholder { color: transparent; }
 .eff-track { position: relative; height: 28px; border-radius: 999px; background: var(--bg3); overflow: hidden; cursor: pointer; touch-action: none; }
 .eff-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .eff-cv { position: absolute; inset: 0; width: 100%; height: 100%; }
-.eff-ticks { position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center; padding: 0 13px; pointer-events: none; }
+.eff-ticks { position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center; padding: 0 11px; pointer-events: none; }
 .eff-ticks i { width: 4px; height: 4px; border-radius: 50%; background: var(--text3); opacity: .6; }
-.eff-thumb { position: absolute; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-1); transition: left .18s; }
-.eff-rec { font-size: 12px; color: var(--text3); margin-top: 6px; padding-left: calc(40% - 18px); }
+.eff-thumb { position: absolute; top: 50%; margin-top: -11px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-1); transition: left .18s; }
+.eff-rec { align-self: center; font-size: 12px; color: var(--text3); white-space: nowrap; }
+.eff-rec[hidden] { display: none; }
 .eff-locked { margin: 10px 0 2px; font-size: 13px; color: var(--text2); line-height: 1.45; }
 @media (prefers-reduced-motion: reduce) { .eff-thumb { transition: none; } }
 .mb-search { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid var(--border);
@@ -3865,13 +3887,17 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 /* Ô chọn người và nhóm: tab Nhóm / Người, ô tìm, danh sách tick, thêm bằng id. */
 .cb-pk { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
   background: var(--surface-1); }
-.cb-pk-h { display: flex; align-items: center; gap: 8px; padding: 8px; background: var(--surface-3);
+.cb-pk-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; background: var(--surface-3);
   border-bottom: 1px solid var(--border); }
-.cb-pk-tabs { display: flex; gap: 4px; }
+.cb-pk-tabs { display: flex; flex-shrink: 0; gap: 4px; }
 .cb-pk-tab { background: none; border: 1px solid transparent; border-radius: 7px; padding: 4px 10px;
-  font-size: 13px; color: var(--text3); cursor: pointer; font-weight: 600; }
+  min-height: 44px; white-space: nowrap; font-size: 13px; color: var(--text3); cursor: pointer; font-weight: 600; }
 .cb-pk-tab.on { background: var(--bg2); color: var(--text); border-color: var(--border); }
 .cb-form input.cb-pk-q { margin-left: auto; max-width: 190px; padding: 5px 9px; font-size: 13px; }
+.cb-form .cb-pk-h input.cb-pk-q { flex: 1 1 142px; min-width: 0; min-height: 44px; font-size: 16px; }
+@media (max-width: 420px) {
+  .cb-form .cb-pk-h input.cb-pk-q { max-width: none; }
+}
 .cb-pk-body { max-height: 220px; overflow-y: auto; }
 .cb-form label.cb-pk-li { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 12px;
   border-top: 1px solid var(--border); font-size: 13.5px; color: var(--text); font-weight: 400;
@@ -4414,6 +4440,15 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 .lv-allow { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; cursor: pointer; align-self: flex-start;
   min-height: 32px; }
 .lv-allow input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.lv-allow.dis { opacity: .5; cursor: default; }
+/* The risk of handing over a sign-in, said in the add form before Save: one line in the open, the detail behind (i). */
+.lv-risk { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--warn-line); background: var(--warn-wash); font-size: 16px; line-height: 1.5; color: var(--text); }
+.lv-risk > .ic { flex: none; margin-top: 4px; color: var(--warn-ink); }
+/* The sentence and its (i) share one left edge: side by side when there is room, the (i) under the sentence on a phone. */
+.lv-risk-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.lv-risk-body > span:first-child { flex: 1 1 240px; min-width: 0; }
+.lv-risk .info-i.with-text { padding-left: 0; }
 .lv-sw { position: relative; width: 38px; height: 22px; flex: none; border-radius: 999px; background: var(--bg3);
   border: 1px solid var(--border); transition: background .18s ease; }
 .lv-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
@@ -5243,8 +5278,8 @@ select option, select optgroup { background-color: var(--bg2); color: var(--text
 /* Repo and branch picker in the + menu (0.368.0, after Claude Code's picker): sections, grouped rows, two-line names. */
 .gh-sec { padding: 10px 10px 4px; font-size: 12.5px; color: var(--text3); font-weight: 600; }
 .gh-group { background: var(--bg3); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.gh-group > .cp-mi { border-radius: 0; }
-.gh-group > .cp-mi + .cp-mi { border-top: 1px solid var(--border); }
+.gh-group .cp-mi { border-radius: 0; }
+.gh-group > * + * { border-top: 1px solid var(--border); }
 .gh-group > .cp-mi:hover, .gh-group > .cp-mi:focus-visible { background: var(--bg2); }
 .cp-menu [hidden] { display: none; }
 .gh-two { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -5252,6 +5287,31 @@ select option, select optgroup { background-color: var(--bg2); color: var(--text
 .gh-name { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-tick { flex: none; display: inline-flex; color: var(--accent, #3b82f6); }
 .gh-tick svg { width: 18px; height: 18px; }
+/* 21/11/2026 (owner: "cho anh nút x rõ ràng ... tìm xem khi thao tác có dễ bị chọn nhầm không"). A chosen repo is a
+   row that does nothing with an X at its end; any other repo is one tap to add, marked with a +. */
+.cp-mi.gh-on { cursor: default; padding-right: 6px; }
+.gh-row-x { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--border);
+  border-radius: 50%; background: var(--bg2); color: var(--text2); cursor: pointer; }
+.gh-row-x .cp-ic { width: 16px; height: 16px; }
+.gh-row-x:hover, .gh-row-x:focus-visible, .gh-sel.is-asking .gh-row-x { background: var(--danger-wash); border-color: var(--danger-ink);
+  color: var(--danger-ink); outline: none; }
+.gh-add { flex: none; display: grid; place-items: center; width: 36px; height: 36px; color: var(--text3); }
+.gh-add .cp-ic { width: 18px; height: 18px; }
+.gh-repo:hover .gh-add, .gh-repo:focus-visible .gh-add { color: var(--accent); }
+.gh-busy { flex: none; font-size: 13px; color: var(--text3); padding-right: 6px; }
+.gh-sel.is-busy .gh-two { opacity: .6; }
+/* A repo with unsaved work asks on its own row before it leaves the chat. */
+.gh-ask { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--border);
+  background: var(--warn-wash); }
+.gh-ask-t { font-size: 15px; line-height: 1.5; color: var(--text); }
+.gh-ask-act { display: flex; flex-wrap: wrap; gap: 8px; }
+.gh-ask-keep, .gh-ask-go { flex: 1 1 auto; min-height: 44px; padding: 0 14px; border-radius: 10px; font: inherit; font-size: 15px;
+  font-weight: 600; cursor: pointer; }
+.gh-ask-keep { border: 1px solid var(--border); background: var(--bg2); color: var(--text); }
+.gh-ask-go { border: 1px solid var(--danger-ink); background: transparent; color: var(--danger-ink); }
+.gh-ask-keep:hover, .gh-ask-keep:focus-visible { background: var(--bg3); outline: none; }
+.gh-ask-go:hover, .gh-ask-go:focus-visible { background: var(--danger-wash); outline: none; }
+@media (pointer: coarse) { .gh-row-x, .gh-add { width: 44px; height: 44px; } }
 .gh-results { display: flex; flex-direction: column; gap: 2px; }
 /* Where the list has a max-height (project drawer, create-team box, team chat pop-up) it must scroll. A group clips its
    own overflow, so without this the browser shrinks the groups instead and "Selected" is cut to a sliver (2026-11-16). */
@@ -5269,7 +5329,7 @@ a.cp-mi.gh-more-conn { text-decoration: none; color: inherit; }
   text-overflow: ellipsis; white-space: nowrap; }
 .gh-chip-br .cp-ic { width: 12px; height: 12px; }
 .cp-pin.gh-chip { max-width: 260px; }
-.cp-pin.gh-chip > span:first-of-type { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-pin.gh-chip .cp-pin-open > span:first-of-type { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 860px) { .cp-pin.gh-chip { max-width: 200px; } .gh-chip-br { max-width: 64px; } }
 .gh-checks-box { width: 100%; min-height: 160px; font-family: var(--mono, ui-monospace, monospace); font-size: 16px; line-height: 1.45; resize: vertical; }
 /* "Sign in with GitHub" (0.430.0): one wide button first, the token box under a thin "or" rule, a big readable code. */
@@ -5304,7 +5364,7 @@ a.cp-mi.gh-more-conn { text-decoration: none; color: inherit; }
 .gh-sub-stuck::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--danger-ink, #b3261e); margin-left: 1px; }
 @keyframes gh-pulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .gh-working svg { animation: none; } }
-.gh-chip .gh-st { margin-left: 2px; padding: 0; }
+.gh-chip .gh-st { flex: none; margin: 0 2px; padding: 4px; }
 .gh-detail-body { display: flex; flex-direction: column; gap: 14px; padding: 6px 2px 4px; font-size: 16px; max-height: 70vh; overflow-y: auto; }
 .gh-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .gh-row-head code { font-size: 16px; word-break: break-all; }

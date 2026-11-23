@@ -6,6 +6,199 @@ Lịch sử phiên bản Javis OS. Bản mới nhất ở trên cùng. Xem ngay 
 
 Định dạng: mỗi phiên bản là một khối `## [x.y.z] - ngày`, bên dưới nhóm thay đổi theo `### Thêm mới / Sửa lỗi / Cải thiện / Bảo mật`.
 
+## [0.631.0] - 2026-11-23
+### Thêm mới
+- **Thông báo tự học từ cách bạn dùng.** Mỗi thông báo trên điện thoại được ghi lại là bạn bấm mở hay gạt bỏ. Loại nào bạn bỏ qua 5 lần liền, hoặc mở dưới 20%, Javis Core tự thôi cho rung và báo một dòng trong chat của nó. Hoàn tác được ở Bộ lọc của chuông. Tin khẩn không bao giờ bị tắt kiểu này.
+- **Giới hạn số lần rung mỗi ngày**, mặc định 8, chỉnh trong Bộ lọc (5, 8, 12, 20 hoặc không giới hạn). Quá mức thì tin không khẩn chờ bản tin, tin khẩn vẫn rung.
+- **Bản tin gộp lúc 11:30 và 17:30.** Các tin đáng xem nhưng không gấp được gom thành một lần rung, ví dụ "5 tin đáng xem trong chuông: Kết quả việc 3, Gợi ý của trợ lý 2". Tắt được trong Bộ lọc.
+- **Bộ lọc của chuông có số liệu 7 ngày:** rung bao nhiêu lần, bạn mở bao nhiêu phần trăm, loại tin ít được mở nhất.
+### Cải thiện
+- **Thông báo hai dòng có ích hơn.** Dòng một là kết quả kèm con số, dòng hai là việc bạn cần làm, không có việc thì để trống. Không còn đoạn báo cáo bị cắt ngang ở dòng hai.
+- **Câu trả lời chat mang tên cuộc chat thay cho chữ "Javis"**, dòng hai là câu kết luận chứ không phải câu mở đầu. Mỗi cuộc chat chỉ rung một lần trong 10 phút, và có nhóm "Câu trả lời chat" riêng trong Bộ lọc để hạ mức hoặc tắt.
+- **Tin khẩn phải có lý do:** lỗi cần sửa, tiền, khách, câu hỏi chờ bạn, hoặc hạn chót. Không có lý do thì hạ xuống mức đáng chú ý. Việc nào khai khẩn quá nửa số lần chạy thì mất quyền khẩn.
+
+## [0.630.0] - 2026-11-23
+### Thêm mới
+- **Hẹn giờ đăng bài Fanpage ngay trong lịch của Facebook.** Bài chữ, bài một ảnh và album nhiều ảnh nhận thêm giờ hẹn. Bài nằm chờ trong lịch Meta Business Suite của Trang, không còn phải qua hàng đợi của công cụ khác. Giờ không ghi múi giờ được hiểu theo múi giờ của bạn, giờ quá gần (dưới 10 phút) bị chặn kèm lý do trước khi gửi.
+- **Công cụ `fb_page_scheduled` xem các bài đang chờ đăng.** Liệt kê bài đã hẹn theo thứ tự giờ đăng, để đối chiếu với Sheet hoặc lấy id bài cần huỷ, cần sửa chữ.
+
+## [0.629.2] - 2026-11-23
+### Sửa lỗi
+- **Nhóm ở quyền "cần duyệt" chạy được trên ChatGPT (Codex) dù máy có MCP riêng của Codex.** Trước đây chỉ cần `~/.codex/config.toml` có một MCP ngoài Javis (ví dụ `node_repl`) là mọi bước Làm bị từ chối và bảo đổi sang Claude Code. Giờ Javis tắt riêng các MCP đó cho đúng lượt chạy, file cấu hình của bạn giữ nguyên, giống cách workflow vẫn làm.
+- **Lượt chỉ chữ của nhóm trên Codex hết báo "code-mode host is disabled".** Codex bản mới vẫn đưa model công cụ chạy mã dù đã tắt phần host, model gọi rồi báo lên nhóm là chưa đọc được cấu hình. Giờ lượt chỉ chữ tắt hẳn code mode.
+
+## [0.629.1] - 2026-11-23
+### Sửa lỗi
+- **Chat bằng Grok Build hay Antigravity không còn bỏ sót MCP anh tự thêm vào hai CLI đó.** Các MCP khai trong `~/.grok/config.toml` hoặc `~/.gemini/config/mcp_config.json` (ví dụ Composio, Notion gắn thẳng vào CLI) vốn gọi được, nhưng ô tìm tool và danh sách kết nối của Javis không nhắc tới, nên model trả lời là chưa có tool. Giờ cả hai đều nêu tên chúng và nói rõ là gọi thẳng, giống Codex và connector của tài khoản Claude.
+
+## [0.629.0] - 2026-11-23
+### Thêm mới
+- **Nhắn "chạy lại CI" là Javis chạy lại các job đỏ của PR.** Javis theo dõi kết quả như mọi lần. Token GitHub cần quyền Actions là Read and write.
+### Cải thiện
+- **Job CI đỏ mà GitHub không có log thì Javis tự chạy lại một lần.** Repo private hết phút Actions hay chạm hạn mức chi tiêu hay gặp cảnh này. Lượt sửa ghi rõ vì sao không có log, model không còn đoán bừa lỗi trong code.
+
+## [0.628.10] - 2026-11-23
+### Sửa lỗi
+- **Chat bằng Codex không còn bỏ sót MCP anh tự thêm vào Codex.** Các MCP khai trong `~/.codex/config.toml` (ví dụ Composio, Notion gắn thẳng vào Codex) vốn gọi được, nhưng ô tìm tool và danh sách kết nối của Javis không nhắc tới, nên model trả lời là chưa có tool. Giờ cả hai đều nêu tên chúng và chỉ cách gọi thẳng, giống connector của tài khoản Claude.
+
+## [0.628.9] - 2026-11-23
+### Sửa lỗi
+- **Dán ảnh vào khung chat lúc đang có lời nhắc không còn bị chữ đè lên ảnh.** Chữ gợi ý màu xám đi theo ô nhập khi dải file đính kèm hiện ra và đẩy ô xuống.
+
+## [0.628.8] - 2026-11-23
+### Sửa lỗi
+- **Đang đọc trên máy tính thì điện thoại không rung nữa.** Trước đây mỗi câu trả lời đều báo sang điện thoại, kể cả khi bạn đang xem đúng đoạn chat đó trên máy tính, nên vừa nói vừa chat là điện thoại báo liên tục. Giờ mỗi tab Javis báo cho máy chủ biết bạn đang xem chat nào: còn đang xem ở bất kỳ máy nào thì câu trả lời trong chat đó không đẩy thông báo tới máy nào cả. Bạn rời màn hình (ẩn tab, sang ứng dụng khác, không chạm chuột hay bàn phím 2 phút) thì thông báo hoạt động lại như cũ. Kết quả việc nền, nhắc lịch và tin khẩn vẫn báo bình thường.
+
+## [0.628.7] - 2026-11-23
+### Sửa lỗi
+- **Tìm tool không còn bỏ sót app nằm sau Composio.** Composio chỉ hiện vài tool chung (tìm, chạy, nối tài khoản), còn hàng trăm tool của Gmail, Notion, Slack, GitHub... nằm ẩn phía sau. Trước đây hỏi "gmail" thì Javis trả về Resend, hỏi "gửi tin slack" thì ra Zalo, rồi kết luận là chưa nối app. Giờ Javis đọc danh sách app bạn đã nối trong Composio, nhắc tên app nào thì đưa cổng Composio lên đầu kèm hướng dẫn gọi hai bước, và hỏi theo việc ("đọc email mới nhất") cũng được gợi ý app đã nối.
+- **Connector gắn tài khoản Claude được tìm thấy theo việc, không chỉ theo tên.** "Đọc email mới nhất" giờ chỉ tới connector Gmail, "lịch hẹn tuần này" tới Google Calendar, và một connector Composio trên tài khoản Claude khớp khi bạn nhắc Notion, Slack, GitHub...
+
+## [0.628.6] - 2026-11-23
+### Sửa lỗi
+- **Nút tròn trên thanh Độ sâu suy nghĩ không còn lệch lên trên.** Nút nằm giữa thanh ở mọi cỡ, và thẳng hàng với các chấm mốc.
+
+## [0.628.5] - 2026-11-22
+### Cải thiện
+- **Thư mục đang ghim và repo GitHub lên khay phía trên khung chat**, giống app Claude. Khay có hàng riêng nên trên điện thoại ghim cả hai vẫn thấy đủ tên, không còn chỉ là icon.
+- Dưới khung chat giờ chỉ còn model, mức suy nghĩ và vòng hạn mức.
+
+## [0.628.4] - 2026-11-22
+### Cải thiện
+- **Điện thoại: model, mức suy nghĩ và vòng hạn mức tách lại thành 3 nút** như trên máy tính, chữ nhỏ hơn một chút để hiện trọn tên model. Bấm nút nào mở bảng của riêng nút đó.
+### Sửa lỗi
+- **Khung Effort hết lệch.** Chữ "Recommended" lên cùng hàng với mức đang chọn, không còn chừa một dòng trống dưới thanh trượt.
+- Danh sách model không còn lộ một dải chữ bị cắt phía trên ô tìm khi cuộn.
+
+## [0.628.3] - 2026-11-22
+### Bảo mật
+- **Mỗi lần kết nối, đổi tài khoản hay ngắt GitHub đều vào nhật ký bảo mật.** Ghi tài khoản Javis đã làm, IP thật và thiết bị, rồi báo ngay cho chủ. Javis tự gia hạn token thì không ghi.
+### Sửa lỗi
+- **Kiểm tra GitHub bị lỗi thì hiện "Không kiểm tra được", không còn báo nhầm "Chưa kết nối".** Áp dụng cho thẻ GitHub, khung chat, Team và ô sao lưu brain, kèm lý do và nút Thử lại.
+
+## [0.628.2] - 2026-11-22
+### Sửa lỗi
+- **Thông báo có link không còn tràn viền.** Thẻ ở chuông chỉ hiện chữ của link, không in nguyên địa chỉ dài, và chữ dài vẫn xuống dòng trong thẻ.
+### Cải thiện
+- **Khung chat trên điện thoại thành hai dòng.** Ô chữ nằm trọn dòng trên, nút cộng, ghi âm và gửi ở dòng dưới. Máy tính giữ một hàng. Áp cho chat chính, Nhóm và Hội thoại.
+
+## [0.628.1] - 2026-11-22
+### Bảo mật
+- **Mất mật khẩu không còn mở cửa cho người lạ tạo tài khoản.** Máy đã từng có chủ mà mật khẩu biến mất thì trang tạo tài khoản bị khoá khi mở từ xa, chỉ mở trên chính máy chạy Javis, hoặc trong 24 giờ sau khi chạy `python tools/reset_auth.py`. Lần thử bị chặn có cảnh báo trong nhật ký bảo mật.
+- **Có `JAVIS_ADMIN_PASSWORD` thì tài khoản tự về lại ngay** khi mật khẩu bị mất, không phải đợi khởi động lại. Tắt đăng nhập có chủ ý thì vẫn giữ nguyên đến lần khởi động sau.
+- **Lưu cài đặt không còn xoá được mật khẩu của chủ,** trừ đúng nút tắt đăng nhập và công cụ đặt lại. Lần lưu nào định xoá sẽ bị chặn và có cảnh báo.
+- **Nhật ký bảo mật ghi IP thật của người truy cập** qua Cloudflare và proxy, không còn ghi IP của Cloudflare. Khoá đăng nhập sai nhiều lần cũng tính theo từng người thật, nên một người dò mật khẩu không khoá luôn cả chủ.
+- Test chạy trên máy đang dùng không còn đụng vào cài đặt, thư mục não hay mật khẩu thật.
+
+## [0.628.0] - 2026-11-22
+### Cải thiện
+- **Đọc lại hội thoại là biết ngay tin nào do AI, tin nào do người.** Dưới mỗi tin của agent có icon riêng của agent đó, tên agent và nhãn AI. Tin người nhắn có icon người kèm tên thật.
+- Áp cho mọi kênh trong Hộp thư: Zalo, Messenger, WhatsApp, Telegram. Tin cũ ghi chung chung là "Bot" nay hiện đúng tên agent của cuộc chat.
+
+## [0.627.0] - 2026-11-22
+### Thêm mới
+- **Tài khoản Claude phụ cũng dùng token dài hạn.** Nút **Thêm tài khoản** và **Đăng nhập lại** trên thẻ Claude Code nay lấy token 1 năm cho riêng tài khoản đó (link rồi dán mã, như tài khoản 1), nên tài khoản phụ không còn bị đăng xuất giữa chừng. Token lưu mã hoá trong thư mục của tài khoản, Gỡ tài khoản là xoá luôn. Mỗi lượt chạy trên tài khoản nào thì dùng đúng token của tài khoản đó.
+- **Dòng tài khoản hiện ngày hết hạn token,** và trước một tuần chuông nhắc mỗi ngày một lần, kèm tên tài khoản.
+### Cải thiện
+- **Số ngày còn lại của token làm tròn lên:** token vừa lấy hiện "còn 365 ngày" thay vì 364.
+
+## [0.626.0] - 2026-11-22
+### Thêm mới
+- **Claude Code kết nối bằng token dài hạn, chỉ một cổng.** Thẻ Claude Code ở trang Models nay chỉ còn nút **Kết nối Claude**: Javis tự chạy `claude setup-token`, hiện link, bạn đăng nhập claude.ai và dán mã, xong là Claude Code chạy bằng token đó. Phiên đăng nhập kiểu cũ có thể hết hạn giữa chừng ("this login reached its time limit") và làm bot, việc nền dừng lại; token thì không bị đăng xuất giữa chừng. Có nút **Dán token** cho token tạo ở máy khác. Token được mã hoá khi lưu và không bao giờ gửi ra trình duyệt.
+- **Nhắc trước khi token hết hạn.** Anthropic cho mỗi token dùng 1 năm. Thẻ hiện ngày hết hạn và số ngày còn lại; trước khoảng một tuần, chuông thông báo nhắc mỗi ngày một lần, bấm **Lấy token mới** là xong.
+### Cải thiện
+- **Bỏ lựa chọn "Chạy bằng" trên thẻ Claude Code.** Muốn trả theo lượt dùng bằng API key thì dùng thẻ **Anthropic (API)** riêng. Máy đang đăng nhập kiểu cũ vẫn chạy bình thường và có nút **Chuyển sang token dài hạn**; nút **Ngắt** xoá luôn token.
+- **Mỗi tài khoản Claude phụ chạy đúng tài khoản của nó,** không mượn token của tài khoản 1.
+
+## [0.625.1] - 2026-11-22
+### Sửa lỗi
+- **Bot không còn gửi câu lỗi đăng nhập của model vào nhóm khách.** Khi Claude Code hết phiên, nó in câu "Failed to authenticate: this login reached its time limit..." như một câu trả lời, và bot gửi nguyên câu đó vào nhóm Telegram. Nay mọi câu báo mất đăng nhập (Claude Code, ChatGPT, Grok, Antigravity) đều bị chặn ở mọi kênh: khách không nhận gì, lượt đó tự chạy bằng model khác đã kết nối nếu có, còn chuông thông báo của chủ nói rõ cần vào trang Models đăng nhập lại.
+- **Model đăng nhập sau giờ thật sự được dùng làm dự phòng.** Trang Models xếp model kết nối sau (ví dụ Antigravity đăng nhập bằng lệnh `agy`) ở cuối thứ tự dùng, nhưng Javis chỉ thử các model đã lưu trong thứ tự, nên khi Claude Code và ChatGPT cùng mất đăng nhập thì bot khách, việc nền và workflow không chuyển sang Antigravity. Nay Javis thử đúng thứ tự trang Models đang hiện. Thành viên Team có model riêng không chạy được cũng lùi về model đang chạy được, không lùi về model chính đã mất đăng nhập.
+- **ChatGPT không còn tự mất đăng nhập.** Khi Javis tự làm mới token ChatGPT (lúc bot trả lời, tạo ảnh, giọng nói, tải danh sách model), nó chỉ lưu mã mới vào cài đặt của Javis. Lượt Codex kế tiếp thấy file đăng nhập của Codex khác đi, tưởng đó là mã mới hơn và chép mã cũ đã dùng đè lên mã mới, nên OpenAI báo "refresh token was already used" và ChatGPT bị đăng xuất. Nay Javis so thời điểm cấp để biết bộ nào mới thật, ghi mã mới sang file của Codex ngay, và không để hai lượt cùng làm mới một mã một lúc.
+- **Kênh Telegram của chủ báo mất đăng nhập bằng câu dễ hiểu.** Thay cho câu tiếng Anh bảo gõ lệnh trong terminal, chủ đọc "model mất đăng nhập, vào trang Models đăng nhập lại", giống khung chat web.
+
+## [0.625.0] - 2026-11-22
+### Sửa lỗi
+- **Mic chép lời trên điện thoại ghi âm thật ngay từ lần bấm đầu.** Javis nhớ máy đang có mô hình nghe (ChatGPT, Groq, OpenAI, Gemini), nên điện thoại ghi âm rồi để mô hình đó chép, có sóng âm thật, giống app ChatGPT.
+- **Sóng âm luôn chạy khi điện thoại đang nghe.** Kể cả lúc chỉ dùng bộ nhận giọng của trình duyệt. Sóng đứng yên nghĩa là máy không nghe được gì, và câu báo chỉ cách sửa.
+### Cải thiện
+- **Bấm dừng là có chữ gần như ngay.** Chữ do mô hình nghe chép đã có dấu câu, nên Javis không còn chờ Claude Code hay Codex viết lại nữa, chỉ sửa nhanh khi có model trả lời trong khoảng một giây.
+- **Khoá Gemini cũng nghe được mic chép lời,** và bộ não Gemini nghe bằng chính model của nó.
+
+## [0.624.0] - 2026-11-22
+### Thêm mới
+- **Javis chạy được code đọc dữ liệu (`javis_code`).** Model viết một đoạn Python ngắn, gọi nối nhiều tool đọc (lật trang, tra từng đơn, ghép hai nguồn), tự tính rồi chỉ trả phần kết quả, nên dữ liệu thô không chiếm token trong khung chat.
+- **Chỉ đọc, chạy cách ly.** Đoạn code chạy trong tiến trình riêng, không có khoá, không đọc file, không ra mạng, và chỉ gọi được tool đọc rõ ràng qua đúng lớp kiểm quyền như bình thường.
+- **Có trần an toàn.** Tối đa 40 lần gọi, 120 giây mỗi lượt. Không chạy được thì model tự gọi tool như cũ. Tắt bằng `JAVIS_CODE_MODE=0`.
+
+## [0.623.0] - 2026-11-22
+### Thêm mới
+- **Chỉnh được số ảnh bot gửi mỗi câu trả lời.** Mặc định vẫn 4 ảnh. Máy nào cần nhiều hơn (cho khách xem phòng, xem mẫu) thì đặt biến `JAVIS_BOT_MAX_IMAGES`, tối đa 20, rồi khởi động lại Javis.
+### Cải thiện
+- **Bot có thể nhường khi nhân viên trả lời từ app Zalo OA hoặc hộp thư Trang.** Mặc định vẫn không nhường. Ghi số phút vào ô "Nhường khi bạn nhắn tay" của bot thì khi nhân viên vừa trả lời khách ở đó, bot im trong cuộc chat ấy chừng ấy phút rồi tự trả lời lại. Tin chào mừng và tin tự trả lời của kênh không tính là nhân viên.
+### Sửa lỗi
+- **Bot Zalo cá nhân không còn nói "chưa có thông tin" sau khi bạn nhắn tay.** Lượt bot nhận lại cuộc chat có kèm một dòng ghi chú của Javis, và dòng đó lọt vào câu tìm tài liệu nên bot tìm trượt. Giờ bot chỉ tìm theo đúng lời khách.
+- **Facebook Trang dùng đúng kết nối.** Có hai kết nối Facebook Trang thì trước đây chỉ kết nối đầu tiên được dùng, kể cả khi bạn đã tắt nó. Giờ kết nối đang tắt không bao giờ được dùng, và Trang của mọi kết nối đang bật đều thấy và đăng được. Meta Ads cũng bỏ qua kết nối đang tắt.
+- **Nội dung webhook dài tới 5.000 ký tự.** Trước đây phần sau ký tự thứ 2.000 bị cắt mà không báo. Ô nhập giờ dừng đúng ở 5.000.
+
+## [0.622.6] - 2026-11-22
+### Sửa lỗi
+- **CI không còn thỉnh thoảng treo 20 phút ở bài kiểm tra Webhook.** Hàm chờ Webhook rảnh việc có lúc rơi vào vòng lặp vô hạn trên Python 3.12 (bản mà CI và Docker đang dùng), nên một lượt kiểm tra đứng im tới khi bị dừng. Lỗi xảy ra khoảng 6 lần trong 830 lượt gần đây.
+- Phần chờ của mục Sự cố có cùng lỗi và được sửa cùng lúc. Người dùng không thấy gì khác trên màn hình.
+
+## [0.622.5] - 2026-11-22
+### Sửa lỗi
+- **Gọi tool kèm tên nguồn không còn tự nhảy sang tài khoản khác.** Khi gọi một tool có kèm nguồn đã tắt hoặc bị ẩn, Javis sẽ báo lỗi kèm gợi ý tên đúng thay vì tự động chạy sang tài khoản khác trùng tên tool; gọi tên ngắn không kèm nguồn vẫn tự khớp như cũ.
+
+## [0.622.4] - 2026-11-22
+### Sửa lỗi
+- **Bước của Team và việc Kanban tự chạy lại khi máy mất mạng chốc lát.** Lỗi kiểu "can't assign requested address" hay lỗi tra tên miền (getaddrinfo) lúc đổi Wi-Fi, máy ngủ dậy, bật VPN giờ được coi là lỗi tạm thời, không còn chặn cả việc chờ bấm Thử lại.
+
+## [0.622.3] - 2026-11-22
+### Sửa lỗi
+- **Câu trả lời dài lại báo về điện thoại.** Từ bản 0.602.0, câu trả lời chạy lâu, việc chạy nền xong và việc của Javis Gate không còn đẩy thông báo, dù đã bật "báo mỗi câu trả lời". Giờ điện thoại lại rung khi bạn không mở đúng cuộc chat đó. Chuông trong Javis vẫn gọn như cũ.
+
+## [0.622.2] - 2026-11-22
+### Sửa lỗi
+- **Link cài Hostinger gọn hơn để hPanel không từ chối vì quá dài.** File `docker-compose.hostinger.yml` từng được rút xuống dưới trần 32.768 ký tự của hPanel, nhưng nếu hPanel đếm sau khi mã hoá nội dung thì file vẫn vượt trần (35.485), vì mỗi chữ tiếng Việt có dấu trong phần chú thích tốn sáu ký tự. Chú thích trong file nay viết ngắn, bằng tiếng Anh không dấu: file còn 23.917 ký tự, và khoảng 25.000 sau khi mã hoá. Mọi cài đặt giữ nguyên, phần giải thích chuyển sang `docs/dev/hostinger-compose.md`.
+
+## [0.622.1] - 2026-11-22
+### Cải thiện
+- **Khung chat nằm thấp xuống, sát đáy màn hình hơn.** Khoảng trống thừa dưới hàng chọn model đã được cắt bớt, ở trang chính, Trò chuyện, Coding và Cộng sự.
+
+## [0.622.0] - 2026-11-22
+### Thêm mới
+- **Javis bấm nút và điền form được bằng cookie đã cất.** Trước đây trang Cookies chỉ cho Javis đọc trang. Giờ Javis nạp phiên đăng nhập vào trình duyệt (kết nối Playwright) rồi thao tác như bạn. Cần có kết nối Playwright ở trang Kết nối.
+- **Cảnh báo rủi ro khi thêm cookie.** Form thêm cookie nói rõ Javis làm việc thật bằng tài khoản của bạn và rủi ro do bạn tự chịu, chi tiết nằm trong nút (i).
+- **Mỗi thẻ có công tắc "Cho bấm và điền form".** Cookie cất từ trước mặc định vẫn chỉ đọc, bạn tự bật khi muốn. Tắt hoặc xoá thì Javis gỡ luôn phiên khỏi trình duyệt.
+### Bảo mật
+- **Chatbot trả lời khách không dùng được trình duyệt đã đăng nhập.** Từ lúc trình duyệt giữ một đăng nhập của bạn, chatbot khách mất kết nối trình duyệt đó.
+
+## [0.621.0] - 2026-11-22
+### Thêm mới
+- **Nút X rõ ràng để bỏ repository.** Viên repository dưới khung chat có nút X, bấm một lần là bỏ. Trong bảng chọn, mỗi repository đã chọn cũng có nút X riêng. Viên thư mục ghim bên cạnh và viên repository ở trang Nhóm có cùng nút này.
+- **Khó bấm nhầm hơn.** Dòng repository đã chọn không còn tự bỏ khi chạm vào, chỉ nút X mới bỏ. Repository chưa chọn có dấu cộng, chạm một lần là thêm.
+### Sửa lỗi
+- **Repository không còn "nhảy về" cái cũ.** Trước đây đổi sang repository khác mà cái cũ còn thay đổi chưa lưu thì cả lần đổi bị từ chối, cái mới chọn cũng mất theo. Giờ thêm và bỏ là hai việc riêng, cái mới luôn được giữ.
+- **Không còn kẹt khi repository có thay đổi chưa lưu.** Javis hỏi ngay tại dòng đó: giữ lại, hay bỏ và xoá các thay đổi. Trước đây chỉ hiện một câu lỗi kèm đường dẫn máy chủ và không có cách nào bỏ.
+
+## [0.620.1] - 2026-11-21
+### Sửa lỗi
+- Khi chọn người để bot tự trả lời, form mở ngay danh sách nhắn riêng. Kết quả tìm người được lọc riêng với nhóm.
+
+## [0.620.0] - 2026-11-21
+### Thêm mới
+- **Chặn, Rời nhóm, Xoá ngay trong bảng Thông tin của cuộc chat.** Ba thao tác của menu "..." trên danh sách giờ có sẵn ở cuối bảng Thông tin, cùng chữ và cùng dòng nhỏ nói nó có làm trên Zalo hay Fanpage không.
+- **Rời nhóm Zalo thì xoá luôn cuộc chat khỏi Javis.** Trước đây cuộc chat còn nằm lại ở bộ lọc Đã ẩn. Câu hỏi xác nhận nói rõ điều này trước khi làm.
+### Sửa lỗi
+- **Cuộc chat đã xoá không tự hiện lại.** Sau khi xoá, tin cũ của cuộc chat đó (Zalo đọc lại bộ đệm mỗi lần khởi động lại) dựng lại đúng cuộc chat vừa xoá. Giờ chỉ một tin gửi sau lúc xoá mới mở lại nó. Dòng vừa xoá cũng không còn nháy lại trên danh sách trong vài giây.
+- **Chặn hay bỏ chặn cuộc chat đang mở thì khung chat và bảng Thông tin đổi theo ngay.**
+
+## [0.619.2] - 2026-11-21
+### Sửa lỗi
+- **Việc nền không còn bị chặn mãi vì điều kiện máy không làm được.** Trước đây AI đặc tả có thể ghi vào điều kiện hoàn thành những bước như nghe kiểm giọng, duyệt, tải file 67 MB qua công cụ chỉ nhận 10 MB, hay bước của việc khác. Việc đã làm xong phần chính vẫn trượt nghiệm thu mỗi lần chạy. Nay AI đặc tả biết engine nền đang dùng làm được gì và tách các bước đó ra mục **Để lại cho bạn** trên thẻ việc, không tính vào nghiệm thu.
+- **Người nghiệm thu không đẩy việc về chạy lại vì phần chỉ người làm được.** Nếu mọi điều kiện còn thiếu đều cần người hoặc vượt giới hạn công cụ, và worker đã nói rõ lý do kèm đường dẫn file, việc được coi là xong và phần đó chuyển sang "Để lại cho bạn". Tin báo kết quả cũng ghi rõ các bước này và rung chuông để bạn không bỏ sót.
+
 ## [0.619.1] - 2026-11-21
 ### Sửa lỗi
 - **Vòng hạn mức gói hết kẹt đỏ sau khi đổi model.** Chọn model khác, hoặc chat xong một lượt bình thường, là vòng tròn đọc lại số ngay thay vì giữ màu đỏ cũ tới 1 tiếng.
