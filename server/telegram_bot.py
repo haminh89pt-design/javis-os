@@ -107,6 +107,53 @@ RETRY_MAX_WAIT = 30
 # lời một thể, chứ không bị chặn: im lặng mà đánh rơi câu hỏi của khách còn tệ hơn cả tin
 # trạng thái.
 TYPING_MOI_GIAY = 4.0   # Telegram tắt chấm "đang nhập" sau ~5 giây, phải nhắc lại trước đó
+
+# ---- Human texting (2026-11-24) ----
+# The owner: "Nâng cấp bot tele như người". A person texts a chatty answer as two or three short bubbles with
+# a typing pause between them, and answers a plain "thanks" with a heart instead of a sentence. Reports, lists
+# and anything with structure stay one message so they are easy to read back (owner's call, same day).
+HUMAN_MAX_BUBBLES = 3
+HUMAN_MAX_CHARS = 700            # longer than this is not small talk any more
+BUBBLE_DELAY_MIN_S = 0.8
+BUBBLE_DELAY_MAX_S = 2.5
+BUBBLE_DELAY_TOTAL_S = 5.0       # never make the reader wait longer than this in total
+BUBBLE_CHARS_PER_S = 60.0
+# Reactions a bot may set (all are in Telegram's allowed reaction list).
+REACTION_ONLY_EMOJI = ("👍", "❤", "🔥", "🥰", "👏", "😁", "🙏", "👌", "😍", "🤗", "😘", "🤝")
+_STRUCTURED_LINE = re.compile(r"^\s*(?:[-*•+]\s|\d+[.)]\s|#|```|~~~|\|)")
+
+
+def human_split_enabled() -> bool:
+    return os.getenv("JAVIS_TG_HUMAN_SPLIT", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def split_human_bubbles(text: str, max_bubbles: int = HUMAN_MAX_BUBBLES,
+                        max_chars: int = HUMAN_MAX_CHARS) -> list[str]:
+    """Chatty answer -> up to `max_bubbles` short bubbles split at blank lines; anything else -> [text]."""
+    raw = str(text or "")
+    body = raw.strip()
+    if not body or len(body) > max_chars:
+        return [raw]
+    if any(_STRUCTURED_LINE.match(line) for line in body.splitlines()):
+        return [raw]
+    parts = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    if len(parts) < 2:
+        return [raw]
+    if len(parts) > max_bubbles:
+        parts = parts[:max_bubbles - 1] + ["\n\n".join(parts[max_bubbles - 1:])]
+    return parts
+
+
+def bubble_typing_delay(text: str) -> float:
+    """Seconds of "typing…" shown before a bubble, by its length."""
+    secs = len(str(text or "")) / BUBBLE_CHARS_PER_S
+    return round(min(BUBBLE_DELAY_MAX_S, max(BUBBLE_DELAY_MIN_S, secs)), 2)
+
+
+def reaction_only_emoji(text: str):
+    """The reaction to set when the whole answer is one supported emoji, else None."""
+    s = str(text or "").strip().replace("️", "")
+    return s if s in REACTION_ONLY_EMOJI else None
 # ---- telegram-v2, stage A (stability) ----
 # Every update type `_handle_update` reads. Telegram remembers the last list it was given, so it is sent on every poll.
 ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "message_reaction"]
