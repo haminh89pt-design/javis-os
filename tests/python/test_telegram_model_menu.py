@@ -138,8 +138,8 @@ finally:
     main.cfgmod.read_settings = _that_read
 
 _src = (ROOT / "server" / "main.py").read_text(encoding="utf-8")
-check("CANARY: nhánh /model hỏi danh sách thật TRƯỚC mấy luật đoán",
-      _src.index("_tg_provider_cho_model(a, m)") < _src.index('if "/" in a:'), "")
+check("CANARY: nhánh /model hỏi danh sách thật và không tự đoán bừa model lạ",
+      "_tg_provider_cho_model(a, m" in _src and 'if "/" in a:' not in _src, "")
 
 print()
 if _fails:

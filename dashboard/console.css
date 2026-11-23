@@ -1009,6 +1009,21 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
 
   /* Phone header: menu, bell and the + button only (the model chip stays in the composer since 2026-11-09). */
   .nav-toggle-btn, .new-chat-btn { display: inline-flex; }
+  /* Nút menu nổi ở mép trái phía trên thanh nhập (tầm ngón tay cái trên điện thoại) thay vì góc trái trên. */
+  .nav-toggle-btn {
+    position: fixed;
+    left: 12px;
+    bottom: calc(136px + env(safe-area-inset-bottom, 0px));
+    z-index: 54;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    box-shadow: 0 4px 14px var(--shadow-veil);
+  }
+  body.kb-open .nav-toggle-btn,
+  body.nav-open .nav-toggle-btn { display: none; }
   /* Header CỐ ĐỊNH trên cùng: luôn thấy nút menu, chuông, nút thêm ở mọi trang, không bị cuộn trôi mất. */
   .hud-top { position: fixed; top: 0; left: 0; right: 0; height: 46px; z-index: 55;
     background: var(--bg2); border-bottom: 1px solid var(--border);

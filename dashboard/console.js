@@ -1453,7 +1453,7 @@
     .fm-crumb a{color:var(--link-ink);cursor:pointer;text-decoration:none} .fm-crumb a:hover{text-decoration:underline}
     .fm-actions{display:flex;gap:6px;flex-wrap:wrap}
     .fm-search-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-    .fm-search{flex:1 1 360px;max-width:700px;margin:0;padding:8px 11px;border-radius:10px}
+    .fm-search{flex:1 1 360px;max-width:700px;margin:0;padding:8px 11px;border-radius:10px;border:1.5px solid var(--border);background:var(--surface-1)}
     .fm-search input{font-size:14px}
     .fm-search-modes{margin:0;flex:none}
     .fm-search-meta{min-width:130px;color:var(--text3);font-size:12px}
@@ -1474,6 +1474,9 @@
     .fm-row.fm-target{box-shadow:inset 3px 0 0 var(--link-ink);background:rgba(120,180,255,.10);animation:fmFlash 1.7s ease}
     @keyframes fmFlash{0%,45%{background:rgba(120,180,255,.42)}100%{background:rgba(120,180,255,.10)}}
     .fm-size{color:var(--text3);font-size:13px;min-width:60px;text-align:right}
+    .fm-size:empty{display:none}
+    .fm-more-btn{display:none;flex:none;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;border:1px solid var(--hairline);background:var(--surface-2);color:var(--text2);font-size:16px;line-height:1;cursor:pointer;padding:0}
+    .fm-more-btn[aria-expanded="true"]{border-color:var(--link-ink);color:var(--text-hi);background:rgba(120,180,255,.12)}
     .fm-row-act{display:flex;gap:5px;opacity:.6;transition:.15s} .fm-row:hover .fm-row-act,.fm-row:focus-within .fm-row-act{opacity:1}
     @media(hover:none){.fm-row-act{opacity:1}}
     .fm-row-act button{background:var(--surface-2);border:1px solid var(--hairline);color:var(--text3);cursor:pointer;font-size:13px;padding:3px 9px;border-radius:6px;white-space:nowrap} .fm-row-act button:hover{color:var(--text-hi);border-color:rgba(120,180,255,.5)}
@@ -1555,7 +1558,8 @@
     .kn-drawer{position:fixed;z-index:10001;top:0;right:0;width:min(520px,94vw);height:100vh;height:100dvh;background:var(--bg2);border-left:1px solid rgba(127,176,255,.25);box-shadow:-20px 0 60px rgba(0,0,0,.45);transform:translateX(105%);transition:transform .2s;display:flex;flex-direction:column}
     .kn-drawer.open{transform:translateX(0)}.kn-drawer-head{position:sticky;top:0;z-index:2;padding:12px 12px 12px 17px;border-bottom:1px solid var(--hairline);background:var(--bg2);display:flex;align-items:center;gap:10px}.kn-drawer-head b{flex:1;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kn-drawer-head button{width:36px;height:36px;display:grid;place-items:center;background:rgba(255,255,255,.035);border:1px solid var(--hairline);border-radius:8px;color:var(--text2);font-size:22px;line-height:1;cursor:pointer}.kn-drawer-head button:hover{border-color:var(--link-ink);color:var(--text-hi)}
     .kn-drawer-body{padding:16px 17px;overflow:auto;color:var(--text2);font-size:13px;line-height:1.5}.kn-detail-block{margin-top:16px}.kn-detail-block h4{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--text3);margin:0 0 7px}.kn-event{padding:8px 0;border-bottom:1px solid var(--surface-2)}
-    @media(max-width:850px){.fm-search-tools{align-items:stretch}.fm-search{flex-basis:100%;max-width:none}.fm-search-meta{width:100%;min-width:0}.fm-search-kind{display:none}.kn-health{grid-template-columns:repeat(2,1fr)}.kn-list{max-height:none}}`;
+    @media(max-width:850px){.fm-search-tools{align-items:stretch}.fm-search{flex-basis:100%;max-width:none}.fm-search-meta{width:100%;min-width:0}.fm-search-kind{display:none}.kn-health{grid-template-columns:repeat(2,1fr)}.kn-list{max-height:none}}
+    @media(max-width:700px){.fm-search-tools{gap:6px;margin-bottom:10px}.fm-search{padding:9px 12px}.fm-search input{font-size:16px}.fm-bar{gap:8px;margin-bottom:8px}.fm-crumb{flex-basis:100%;font-size:14px}.fm-actions{gap:5px}.fm-actions .s-btn-ghost{padding:6px 10px;font-size:13px}.fm-row{flex-wrap:wrap;gap:6px 8px;padding:10px}.fm-name{min-width:0;font-size:15px;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.fm-size{min-width:0;font-size:12px;margin-left:auto}.fm-more-btn{display:inline-flex}.fm-row:not(.fm-search-row) .fm-row-act{display:none;flex-basis:100%;justify-content:flex-end;flex-wrap:wrap;gap:6px;padding-top:6px;margin-top:2px;border-top:1px dashed var(--surface-2);opacity:1}.fm-row.act-open:not(.fm-search-row) .fm-row-act{display:flex}.fm-row-act button{padding:6px 11px;font-size:13px}.fm-search-row .fm-search-main{flex:1 1 calc(100% - 32px)}.fm-search-row .fm-row-act{flex-basis:100%;justify-content:flex-end;padding-top:6px;border-top:1px dashed var(--surface-2)}}`;
     const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
   }
 
@@ -1600,6 +1604,7 @@
           <button class="s-btn-ghost" id="fmNewFile">+ File</button>
           <label class="s-btn-ghost fm-uplabel">⤒ ${window.t("cs.fm_upload")}<input type="file" id="fmUpload" hidden multiple></label>
           <button class="s-btn-ghost" id="fmZipCur" title="${window.t("cs.fm_zip_title")}">⤓ ${window.t("cs.fm_zip_btn")}</button>
+          <button class="s-btn-ghost" id="fmDotToggle" style="display:none" title="Ẩn/hiện thư mục và file hệ thống bắt đầu bằng dấu chấm"></button>
           <button class="s-btn-ghost" id="fmRefresh">↻</button>
         </div>
       </div>
@@ -1619,6 +1624,35 @@
     const rawUrl = (rel, dl) => `/files/raw?brain=${encodeURIComponent(fbrain())}&path=${encodeURIComponent(rel)}${dl ? "&dl=1" : ""}`;
     let searchMode = "name", searchTimer = null, searchSeq = 0;
     let homeRel = "";   // tiền tố nhà brain (server trả trong /files/list) - để cắt cho gọn khi hiện đường dẫn
+    let showDot = false;
+    try { showDot = localStorage.getItem("javis_fm_show_dot") === "1"; } catch (e) {}
+    let lastItems = [];
+    const dotBtn = el.querySelector("#fmDotToggle");
+
+    function renderList(items) {
+      lastItems = items || [];
+      const dotCount = lastItems.filter(it => String(it.name || "").startsWith(".")).length;
+      if (dotBtn) {
+        if (!dotCount) dotBtn.style.display = "none";
+        else {
+          dotBtn.style.display = "";
+          dotBtn.textContent = showDot ? `Ẩn mục ẩn (${dotCount})` : `Hiện mục ẩn (${dotCount})`;
+        }
+      }
+      if (!lastItems.length) {
+        listEl.innerHTML = `<div class="empty" style="padding:20px;text-align:center;color:var(--text3)">${window.t("cs.fm_empty_dir")}</div>`;
+        return;
+      }
+      const visible = showDot ? lastItems : lastItems.filter(it => !String(it.name || "").startsWith("."));
+      if (!visible.length) {
+        listEl.innerHTML = `<div class="empty" style="padding:20px;text-align:center;color:var(--text3)">Đang ẩn ${dotCount} mục hệ thống (bắt đầu bằng dấu "."). <button class="s-btn-ghost" id="fmShowDotInline" style="margin-left:6px">Hiện lại</button></div>`;
+        const b = listEl.querySelector("#fmShowDotInline");
+        if (b) b.onclick = () => { showDot = true; try { localStorage.setItem("javis_fm_show_dot", "1"); } catch (e) {} renderList(lastItems); };
+        return;
+      }
+      listEl.innerHTML = "";
+      visible.forEach(it => listEl.appendChild(row(it)));
+    }
 
     function resetSearchUi() {
       if (searchTimer) clearTimeout(searchTimer);
@@ -1660,8 +1694,7 @@
       const upBtn = el.querySelector("#fmUp"); if (upBtn) upBtn.style.display = (upTarget === null || upTarget === undefined) ? "none" : "";
       crumb(d.root);
       const items = d.items || [];
-      if (!items.length) listEl.innerHTML = `<div class="empty" style="padding:20px;text-align:center;color:var(--text3)">${window.t("cs.fm_empty_dir")}</div>`;
-      else { listEl.innerHTML = ""; items.forEach(it => listEl.appendChild(row(it))); }
+      renderList(items);
       // Link trỏ vào chỗ không có gì: nói rõ đã tìm cái gì, đang đứng ở đâu, rồi tự đi tìm theo
       // TÊN (server khớp cả khi lệch dấu tiếng Việt) - tên trong chat hay khác tên trên đĩa.
       if (d.missing) khongThayFile(d.missing, d.home);
@@ -1864,7 +1897,22 @@
       div.innerHTML = `<span class="fm-ico">${it.type === "dir" ? ic("folder") : _fileIcon(it.ext)}</span>
         <span class="fm-name">${esc(it.name)}</span>
         <span class="fm-size">${it.type === "dir" ? "" : _humanSize(it.size)}</span>
+        <button class="fm-more-btn" type="button" aria-label="Thao tác" aria-expanded="false">⋯</button>
         <span class="fm-row-act">${acts}</span>`;
+      const moreBtn = div.querySelector(".fm-more-btn");
+      if (moreBtn) moreBtn.onclick = (e) => {
+        e.stopPropagation();
+        const willOpen = !div.classList.contains("act-open");
+        listEl.querySelectorAll(".fm-row.act-open").forEach(r => {
+          r.classList.remove("act-open");
+          const mb = r.querySelector(".fm-more-btn");
+          if (mb) mb.setAttribute("aria-expanded", "false");
+        });
+        if (willOpen) {
+          div.classList.add("act-open");
+          moreBtn.setAttribute("aria-expanded", "true");
+        }
+      };
       // Click TÊN: thư mục → mở vào; ảnh/pdf/text → xem trước; file khác → mở tab mới.
       const nameGo = it.type === "dir" ? () => load(rel)
         : (editable || viewable) ? () => moTrongTrang(rel, it)
@@ -1923,6 +1971,11 @@
     el.querySelector("#fmUp").onclick = () => { if (upTarget !== null && upTarget !== undefined) load(upTarget); };
     el.querySelector("#fmHome").onclick = () => load(undefined);   // undefined = về brain (điểm vào mặc định)
     el.querySelector("#fmRefresh").onclick = () => load(cur);
+    if (dotBtn) dotBtn.onclick = () => {
+      showDot = !showDot;
+      try { localStorage.setItem("javis_fm_show_dot", showDot ? "1" : "0"); } catch (e) {}
+      renderList(lastItems);
+    };
     el.querySelector("#fmZipCur").onclick = async (e) => {
       const b = e.currentTarget, old = b.textContent;
       b.textContent = window.t("cs.fm_zipping"); b.disabled = true;
@@ -1948,6 +2001,10 @@
     };
     // Sau khi nạp thư mục: cuộn tới đúng file mục tiêu + tô sáng để "tìm thấy vị trí" ngay.
     function revealFile(name) {
+      if (String(name || "").startsWith(".") && !showDot) {
+        showDot = true;
+        renderList(lastItems);
+      }
       let hit = null;
       listEl.querySelectorAll(".fm-row").forEach(r => {
         r.classList.remove("fm-target");

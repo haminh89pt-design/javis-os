@@ -8,10 +8,25 @@ let cancelledTurn = false;     // (giữ để tương thích - không còn dùn
 // "hội thoại mới" KHÔNG giết phiên đang chạy - nó chạy nền + tự lưu, vào Lịch sử bấm lại xem tiếp.
 const turns = {};              // sid -> { text, bubble, spoke, running }
 if (!window.JavisRunning) window.JavisRunning = new Set();   // sid đang generate → sidebar hiện icon đang chạy
+const _runningBrains = {};   // sid -> brain path/key
+window.JavisRunningBrains = function () {
+  const out = [];
+  Object.keys(_runningBrains).forEach(k => {
+    const b = _runningBrains[k];
+    if (b && !out.includes(b)) out.push(b);
+  });
+  return out;
+};
 function newSid() { try { return crypto.randomUUID().replace(/-/g, ""); } catch (e) { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); } }
-function setSessionRunning(sid, on) {
+function setSessionRunning(sid, on, brain) {
   if (!sid) return;
-  if (on) window.JavisRunning.add(sid); else window.JavisRunning.delete(sid);
+  if (on) {
+    window.JavisRunning.add(sid);
+    if (brain) _runningBrains[sid] = brain;
+  } else {
+    window.JavisRunning.delete(sid);
+    delete _runningBrains[sid];
+  }
   try { if (window.JavisChatSide && window.JavisChatSide.refresh) window.JavisChatSide.refresh(); } catch (e) {}
   emitTurnProgress(sid);
 }
@@ -1256,6 +1271,7 @@ function handleMessage(data) {
     adaptiveCapable = (data.capabilities || []).includes("adaptive_voice_v1");
     stopTag = data.stop_tag || null;
     if (window.JavisRunning) window.JavisRunning.clear();
+    Object.keys(_runningBrains).forEach(k => delete _runningBrains[k]);
     Object.keys(turns).forEach(sid => { if (turns[sid]) turns[sid].running = false; });
     _luotDaDung = {};   // socket mới: turn_done của lượt đã dừng trên socket cũ không còn tới
 
@@ -1263,13 +1279,15 @@ function handleMessage(data) {
       const sid = job.session_id;
       if (!sid) return;
       const old = turns[sid] || {};
+      const br = job.brain || old.brain || "";
       turns[sid] = {
         text: (job.text || old.text || ""),
         bubble: old.bubble || null,
         spoke: !!old.spoke,
         running: true,
+        brain: br,
       };
-      setSessionRunning(sid, true);
+      setSessionRunning(sid, true, br);
     });
     // Typed messages the old socket may have swallowed go out again now (the server drops a copy it already has).
     _resendUnacked();
@@ -1328,8 +1346,12 @@ function handleMessage(data) {
   const KHUNG_LUOT = ["status", "tool_call", "tool_result", "stream", "response", "error", "turn_done"];
   const t = !sid ? null
     : (turns[sid] || (KHUNG_LUOT.includes(data.type)
-        ? (turns[sid] = { text: "", bubble: null, spoke: false, running: true })
+        ? (turns[sid] = { text: "", bubble: null, spoke: false, running: true, brain: data.brain || "" })
         : null));
+  if (sid && t && t.running && data.brain && !_runningBrains[sid]) {
+    t.brain = data.brain;
+    setSessionRunning(sid, true, data.brain);
+  }
   // Khung của lượt MỚI đã về: server chỉ nhận tin mới khi job cũ đã dứt, và turn_done của job
   // cũ đi trước trên cùng socket, nên nó không thể còn tới nữa - thôi chờ (xem _luotDaDung).
   if (sid && _luotDaDung[sid] != null && data.type !== "turn_done" && KHUNG_LUOT.includes(data.type)
@@ -1464,7 +1486,7 @@ function handleMessage(data) {
   }
   if (data.type === "status") {
     if (t) t.running = true;
-    setSessionRunning(sid, true);
+    setSessionRunning(sid, true, data.brain || (t && t.brain) || "");
     if (isActive) { runActions(turn.turnStart()); showActivity(escapeHtml(data.content || "")); syncActiveUI(); }
   } else if (data.type === "tool_call") {
     if (t && window.JavisSteps) t.buoc = window.JavisSteps.nhan(t.buoc, data);
@@ -2143,8 +2165,9 @@ function sendMessage(text, opts) {
 
   chatInput.value = ""; chatInput.style.height = "auto";
   clearAttachments();
-  turns[sid] = { text: "", bubble: null, spoke: false, running: true, id: ++_luotSeq };
-  setSessionRunning(sid, true);
+  const _br = currentBrainPath();
+  turns[sid] = { text: "", bubble: null, spoke: false, running: true, id: ++_luotSeq, brain: _br };
+  setSessionRunning(sid, true, _br);
   runActions(turn.turnStart());
   showActivity(window.t("app.act_thinking"));   // hiện NGAY trong khung chat, không đợi server báo
   syncActiveUI();
@@ -4527,6 +4550,7 @@ let pendingAttachments = [];
 let _quote = null;
 const attachBar = document.getElementById("attachBar");
 const fileInput = document.getElementById("fileInput");
+const imageInput = document.getElementById("imageInput");
 const dropOverlay = document.getElementById("dropOverlay");
 
 // ---- File đang mở trong trình sửa, GHIM vào khung chat ----
@@ -4808,10 +4832,15 @@ fileInput.addEventListener("change", () => {
   [...fileInput.files].forEach(f => uploadFile(f));
   fileInput.value = "";
 });
+if (imageInput) imageInput.addEventListener("change", () => {
+  [...imageInput.files].forEach(f => uploadFile(f));
+  imageInput.value = "";
+});
 
 // The composer "+" menu (composer-plus.js, 0.153.0) shares the upload path and the attachment list.
 window.JavisAttach = {
   pick: () => fileInput.click(),
+  pickImage: () => (imageInput || fileInput).click(),
   upload: (f) => uploadFile(f),
   addBrainFile: (it) => {
     if (!it || !it.path || pendingAttachments.some(a => a.path === it.path)) return;

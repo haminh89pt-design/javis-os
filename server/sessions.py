@@ -1619,6 +1619,43 @@ class SessionStore:
         ws = self._read(q, [p + "%" for p in KENH_CONG_SU] + list(bparams) + skip_params)
         return {"chat": chat, "workspace": int(ws[0][0] or 0) if ws else 0}
 
+    def unread_elsewhere(self, exclude_brain: Any = None, since: float = 0.0, skip: Any = None,
+                         limit: int = 20) -> List[Dict[str, Any]]:
+        """Unread chats of the OTHER brains, newest first (owner, 22/11/2026): a chat that answered or asked back in a
+        brain not open on screen goes to the bell, and a press there switches to that brain. Same unread rule as the
+        history dot (UNREAD_SQL), so reading the chat anywhere clears it on every device. `exclude_brain`: every key of
+        the brain on screen (its own chats keep the red dot only). `since`: answers older than this are left out, so an
+        old forgotten chat does not ring. Each row carries the last answer, for the preview and the "asks back" mark."""
+        skip_sql, skip_params = _skip_sql(skip)
+        cond, bparams = loc_brain(exclude_brain)
+        # Ignore auto-saved memory notes (JAVIS_NHO) and reminder status cards (JAVIS_VIEC) when picking the latest
+        # real answer and deciding if a chat has a new unread reply for the bell.
+        real_ans = (
+            "m.role = 'assistant' "
+            "AND m.content NOT LIKE '%<!-- JAVIS_NHO:%' "
+            "AND m.content NOT LIKE '<!-- JAVIS_VIEC:%'"
+        )
+        where = (
+            f"s.archived = 0 AND {UNREAD_SQL} = 1 AND s.updated_at >= ? "
+            f"AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND {real_ans} "
+            f"AND m.ts > COALESCE((SELECT r.read_at FROM session_read r WHERE r.session_id = s.id), 0))"
+        )
+        params: list = [float(since or 0)]
+        if cond:
+            where += f" AND NOT ({cond})"
+            params += bparams
+        # Coding chats open on their own page with a repo picked; the bell has no way back into them.
+        for tien_to in KENH_BOT + KENH_TEAM + ("coding:",):
+            where += " AND s.channel NOT LIKE ?"
+            params.append(tien_to + "%")
+        rows = self._read(
+            f"SELECT s.id, s.title, s.brain, s.channel, s.updated_at, "
+            f"(SELECT m.content FROM messages m WHERE m.session_id = s.id AND {real_ans} "
+            f"ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_answer "
+            f"FROM sessions s WHERE {where}{skip_sql} ORDER BY s.updated_at DESC LIMIT ?",
+            tuple(params + skip_params + [max(1, min(int(limit or 20), 50))]))
+        return [dict(r) for r in rows]
+
     def count_unread(self, brain: Any = None, project: Optional[str] = None, skip: Any = None) -> int:
         """Unread chats of the Chat page's history (archived ones left out), optionally in one project or, with
         `project="none"`, in no project. Feeds the dot on "Chưa xếp nhóm" in the project picker (2026-11-20).

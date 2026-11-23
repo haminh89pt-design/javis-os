@@ -16,7 +16,10 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 import time
+
+os.environ.setdefault("JAVIS_STATE_DIR", tempfile.mkdtemp(prefix="javis-tgturnspeed-"))
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")

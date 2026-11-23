@@ -139,9 +139,15 @@
     navigator.serviceWorker.addEventListener("message", function (ev) {
       var d = ev.data || {};
       if (d.type === "javis-which-session") {
-        // sw.js asks which chat this tab shows before a "Javis has answered" notice: same chat = no notice.
+        // sw.js asks which chat this tab shows before a "Javis has answered" notice: same chat ON SCREEN = no notice.
+        // If the owner is on another page (Files, Tasks, Partners...), #chatArea is hidden so do not silence the push.
         var sid = "";
-        try { sid = (window.JavisSessions && window.JavisSessions.current()) || ""; } catch (e) {}
+        try {
+          var area = document.getElementById("chatArea");
+          if (area && area.getClientRects && area.getClientRects().length) {
+            sid = (window.JavisSessions && window.JavisSessions.current()) || "";
+          }
+        } catch (e) {}
         try { if (ev.ports && ev.ports[0]) ev.ports[0].postMessage({ session_id: sid }); } catch (e) {}
         return;
       }

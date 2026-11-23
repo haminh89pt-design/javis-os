@@ -53,4 +53,13 @@ check("brains-ui exposes setDefault and posts it to the server", () => {
   assert.ok(src.includes('post("/brains/default", { brain: value })'));
   assert.ok(/window\.JavisBrains = \{[^}]*setDefault/.test(src));
 });
+check("isBrainRunning matches default brain, path: entries, and Windows slashes", () => {
+  const def = { value: "brain", brainName: "Brain Default", brainPath: "C:\\Users\\PC\\JavisOS\\brains\\Brain Default" };
+  const other = { value: "path:C:\\Users\\PC\\JavisOS\\brains\\Clear-USB", brainName: "Clear-USB", brainPath: "C:\\Users\\PC\\JavisOS\\brains\\Clear-USB" };
+  assert.equal(BP.isBrainRunning(def, ["brain"]), true);
+  assert.equal(BP.isBrainRunning(def, ["C:/Users/PC/JavisOS/brains/Brain Default"]), true);
+  assert.equal(BP.isBrainRunning(other, ["C:\\Users\\PC\\JavisOS\\brains\\Clear-USB"]), true);
+  assert.equal(BP.isBrainRunning(other, ["c:/users/pc/javisos/brains/clear-usb/"]), true);
+  assert.equal(BP.isBrainRunning(other, ["brain"]), false);
+});
 if (process.exitCode) process.exit(process.exitCode);

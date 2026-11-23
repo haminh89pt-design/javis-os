@@ -22,5 +22,29 @@
     "path": "apps/bang/index.html",
     "nhan": "bang",
     "tao_luc": 1792148747.8242745
+  },
+  "NQW7CTKe1-ZQiCqPTBjHKRtp": {
+    "brain": "brain",
+    "path": "exports/KhongMotMinh_2026_TrinhChieu.html",
+    "nhan": "Kết nối không tổn thương",
+    "tao_luc": 1794876720.6881692
+  },
+  "vy4q0ToADMJsyn4ZfaSqwL_P": {
+    "brain": "brain",
+    "path": "exports/tthc-cong-an-xa-chi-dam/du-lieu-tthc-kiem-chung.md",
+    "nhan": "Dữ liệu kiểm chứng độc lập | Tra cứu TTHC Công an xã Chí Đám",
+    "tao_luc": 1795306102.8187482
+  },
+  "foZkYQOOvyEP1xylOFRJXpih": {
+    "brain": "brain",
+    "path": "exports/data-tthc.md",
+    "nhan": "Dữ liệu kiểm chứng độc lập | Tra cứu TTHC Công an xã Chí Đám",
+    "tao_luc": 1795306235.6082437
+  },
+  "zig3iXs0kY3-BLomNsakfc5p": {
+    "brain": "C:\\Users\\PC\\JavisOS\\brains\\Web TTHC",
+    "path": "exports/tthc-cong-an-xa-chi-dam/SPEC-tro-ly-hoi-dap.md",
+    "nhan": "SPEC: Trợ lý hỏi đáp TTHC (chỉ trả lời theo dữ liệu của web)",
+    "tao_luc": 1795330468.3924575
   }
 }

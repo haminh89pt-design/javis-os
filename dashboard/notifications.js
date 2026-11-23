@@ -21,7 +21,9 @@
                 thu: [], thuChuaDoc: 0, tab: "mine", view: "list", note: {}, policy: null,
                 // 0.408.0 (owner: "read notices must hide, Mark all read must clear them"): both tabs list unread only;
                 // `xemDaDoc` is the "Show N read" link at the bottom, for this opening of the panel only.
-                xemDaDoc: false, an: new Set(), flash: "" };
+                xemDaDoc: false, an: new Set(), flash: "",
+                // Owner, 22/11/2026: unread answers of chats in the OTHER brains (GET /sessions/unread-elsewhere).
+                khac: [], khacTai: false };
   // 0.403.0, Javis Core as the notification commander (docs/dev/2026-10-javis-core-chi-huy-thong-bao.md): notices
   // its rules kept quiet are `filtered` and live under "Filtered"; every card takes the owner's feedback in the
   // two buttons, "Needed" / "Not needed" (owner, 2026-10-29: emoji go on the notice once it is opened in Javis Core's
@@ -152,6 +154,10 @@
       state.thuChuaDoc = 0;
       docThu({ all: true }).then(render);
     }
+    if (state.khac.length) {
+      state.khac.forEach(function (k) { docPhienKhac(k.session_id); });
+      state.khac = [];
+    }
     if (unreadItems().length) {
       state.items.forEach(function (item) { state.read.add(String(item.id)); });
       saveRead();
@@ -233,6 +239,121 @@
     gs.value = v;
     gs.dispatchEvent(new Event("change"));
     return true;
+  }
+  // ---------- Chats of the other brains (owner, 22/11/2026) ----------
+  // "When a tab in another brain has answered, finished or needs to ask back, tell me in the bell; pressing it jumps to
+  // that brain". The brain on screen keeps its red dots only. Read state is the chat's own, so opening it on the laptop
+  // or the phone clears the card everywhere.
+  function brainHienTai() {
+    try { return (window.JavisSessions && window.JavisSessions.brain && window.JavisSessions.brain()) || "brain"; }
+    catch (e) { return "brain"; }
+  }
+  var khacDangTai = false, khacHenGio = null;
+  async function taiKhac() {
+    if (khacDangTai) return;
+    khacDangTai = true;
+    var skip = "";
+    try { skip = (window.JavisChatSide && window.JavisChatSide.unreadSkipQuery && window.JavisChatSide.unreadSkipQuery()) || ""; }
+    catch (e) { skip = ""; }
+    try {
+      var r = await fetch("/sessions/unread-elsewhere?brain=" + encodeURIComponent(brainHienTai()) + skip, { cache: "no-store" });
+      var d = r.ok ? await r.json() : null;
+      state.khac = d && Array.isArray(d.items) ? d.items : [];
+      state.khacTai = true;
+      render();
+    } catch (e) {}
+    khacDangTai = false;
+  }
+  function taiKhacSau(ms) {
+    clearTimeout(khacHenGio);
+    khacHenGio = setTimeout(taiKhac, ms == null ? 700 : ms);
+  }
+  function docPhienKhac(sid) {
+    try { fetch("/sessions/" + encodeURIComponent(sid) + "/read", { method: "POST" }).catch(function () {}); } catch (e) {}
+  }
+  function giaTriBrain(v) {
+    function gon(x) { return String(x || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
+    var gs = document.getElementById("graphSource");
+    if (!gs || !v) return v;
+    var muon = gon(v);
+    var o = Array.prototype.find.call(gs.options || [], function (op) { return gon(op.value) === muon; });
+    return o ? o.value : v;
+  }
+  function boKhac(sid) {
+    state.khac = state.khac.filter(function (k) { return k.session_id !== sid; });
+  }
+  function moKhac(k) {
+    boKhac(k.session_id);
+    render();
+    closePanel();
+    var item = { session_id: k.session_id, brain_ui: giaTriBrain(k.brain_ui), channel: k.channel };
+    if (chuyenBrainNeuCan(item)) { setTimeout(function () { moThuTiep(item); }, 450); return; }
+    moThuTiep(item);
+  }
+  function theKhac(k) {
+    var nhan = window.t(k.asks ? "noti.elsewhere_asks" : "noti.elsewhere_done");
+    return '<article class="noti-card unread noti-elsewhere' + (k.asks ? " asks" : "") + '" tabindex="0" role="button" data-khac-sid="' +
+      esc(k.session_id) + '">' +
+      '<div class="noti-card-top"><span class="noti-kind ' + (k.asks ? "question" : "answer") + '">' + esc(nhan) + "</span>" +
+      '<span class="noti-top-r"><span class="noti-time">' + esc(thoiGian(k.ts)) + "</span>" + nutX() + "</span></div>" +
+      "<h4>" + esc(k.title || window.t("noti.msg_title")) + "</h4>" +
+      (k.preview ? '<p class="noti-card-body">' + esc(k.preview) + "</p>" : "") +
+      '<span class="noti-cta">' + esc(window.t("noti.elsewhere_open", { brain: k.brain_name || "" })) + "</span></article>";
+  }
+  function noiKhac(list) {
+    list.querySelectorAll("[data-khac-sid]").forEach(function (card) {
+      function k() { return state.khac.find(function (x) { return x.session_id === card.dataset.khacSid; }); }
+      card.addEventListener("click", function (e) {
+        var it = k();
+        if (!it) return;
+        if (e.target.closest("[data-noti-x]")) {
+          e.stopPropagation();
+          boKhac(it.session_id);
+          docPhienKhac(it.session_id);
+          render();
+          return;
+        }
+        moKhac(it);
+      });
+      card.addEventListener("keydown", function (e) {
+        if (e.target !== card) return;
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); var it = k(); if (it) moKhac(it); }
+      });
+    });
+  }
+  // The ring (owner, 22/11/2026: "ring out loud like a phone's message tone"): when the bell gains a notice it did
+  // not have, or another tab (even in the same brain) finishes answering while not on screen, never on first load.
+  var daBiet = null;
+  var vuaKeu = {};
+  function dangXemPhien(sid) {
+    if (!sid || document.hidden) return false;
+    try {
+      var area = document.getElementById("chatArea");
+      if (!area || !area.getClientRects || !area.getClientRects().length) return false;
+      return !!(window.JavisSessions && window.JavisSessions.current && window.JavisSessions.current() === sid);
+    } catch (e) { return false; }
+  }
+  function rungChuongTin(sid) {
+    var now = Date.now();
+    if (sid && vuaKeu[sid] && now - vuaKeu[sid] < 10000) return;
+    if (sid) vuaKeu[sid] = now;
+    try { if (window.JavisSound && window.JavisSound.ring) window.JavisSound.ring("msg"); } catch (e) {}
+  }
+  function chuongKeu() {
+    if (!state.khacTai || !state.thuTai) return;
+    var now = Date.now();
+    var khacKeys = state.khac.map(function (k) { return { key: "s:" + k.session_id + ":" + Math.floor(k.ts || 0), sid: k.session_id }; });
+    var thuKeys = (state.thu || []).filter(function (x) { return x && !x.read && !x.filtered && !x.hidden; })
+      .map(function (x) { return { key: "t:" + x.id, sid: "" }; });
+    var all = khacKeys.concat(thuKeys);
+    if (daBiet === null) { daBiet = new Set(all.map(function (x) { return x.key; })); return; }
+    var moi = all.some(function (x) {
+      if (daBiet.has(x.key)) return false;
+      if (x.sid && vuaKeu[x.sid] && now - vuaKeu[x.sid] < 12000) return false;
+      return true;
+    });
+    all.forEach(function (x) { daBiet.add(x.key); });
+    if (moi) rungChuongTin("");
   }
   function moThu(item) {
     item.read = true;
@@ -383,8 +504,11 @@
     var linkLoc = !loc && nLoc ? '<button class="noti-load-more" type="button" data-noti-filtered>' +
       esc(window.t("noti.filtered_n", { count: nLoc })) + "</button>" : "";
     var head = (loc ? dauMuc("noti.filtered_title") : "") +
-      (state.flash ? '<p class="noti-flash" role="status">' + esc(state.flash) + "</p>" : "");
-    if (!ds.length) {
+      (state.flash ? '<p class="noti-flash" role="status">' + esc(state.flash) + "</p>" : "") +
+      (!loc && state.khac.length ? state.khac.map(theKhac).join("") : "");
+    if (!ds.length && !loc && state.khac.length) {
+      list.innerHTML = head + linkLoc + docRoi;
+    } else if (!ds.length) {
       // Everything read is not "no messages yet": say the list is clear, and keep the way back to the read ones.
       var trong = cungLoai.length ? esc(window.t("noti.all_clear")) : loc ? esc(window.t("noti.filtered_empty")) :
         esc(window.t("noti.inbox_empty")) + "<br>" + esc(window.t("noti.inbox_empty_sub"));
@@ -395,6 +519,7 @@
     noiDanhSach(list);
   }
   function noiDanhSach(list) {
+    noiKhac(list);
     var back = list.querySelector("[data-noti-back]");
     if (back) back.addEventListener("click", function () { state.view = "list"; render(); });
     var mo = list.querySelector("[data-noti-filtered]");
@@ -518,7 +643,8 @@
     var unread = unreadItems();
     // Chấm đỏ trên chuông đếm CẢ HAI tầng: thư riêng chưa đọc + tin chung chưa đọc. Chỉ đếm
     // một bên thì một kết quả công việc vừa về có thể không làm chuông đổi gì cả.
-    var tong = unread.length + state.thuChuaDoc;
+    var tong = unread.length + state.thuChuaDoc + state.khac.length;
+    chuongKeu();
     trigger.classList.toggle("has-unread", tong > 0);
     badge.hidden = tong === 0;
     badge.textContent = tong > 99 ? "99+" : String(tong);
@@ -538,7 +664,8 @@
       tabMine.setAttribute("aria-selected", state.tab === "mine" ? "true" : "false");
       tabNews.setAttribute("aria-selected", state.tab === "news" ? "true" : "false");
       var cM = byId("notiTabMineCount"), cN = byId("notiTabNewsCount");
-      if (cM) { cM.hidden = !state.thuChuaDoc; cM.textContent = String(state.thuChuaDoc); }
+      var nMine = state.thuChuaDoc + state.khac.length;
+      if (cM) { cM.hidden = !nMine; cM.textContent = String(nMine); }
       if (cN) { cN.hidden = !unread.length; cN.textContent = String(unread.length); }
     }
     if (state.tab === "mine") { veHomThu(list); return; }
@@ -616,6 +743,7 @@
       state.thuTai = true;
       render();
     } catch (e) {}
+    taiKhacSau(0);
   }
 
   async function load(force) {
@@ -728,6 +856,14 @@
       nut.disabled = true;
       var dangBat = await JavisPush.dangBat();
       var r = dangBat ? await JavisPush.tat() : await JavisPush.bat();
+      if (!dangBat && r && r.ok) {
+        var moi = byId("notificationPushEvery");
+        if (moi && !moi.checked) {
+          moi.checked = true;
+          var f = new FormData(); f.append("section", "push"); f.append("data", JSON.stringify({ turn_done: "all" }));
+          fetch("/settings", { method: "POST", body: f }).catch(function () {});
+        }
+      }
       nut.disabled = false;
       await veNutPush(r.ok ? "" : (r.error || window.t("noti.push_err")));
     });
@@ -769,6 +905,32 @@
     veNutPush();
     document.addEventListener("keydown", function (event) { if (event.key === "Escape") closePanel(); });
     document.addEventListener("visibilitychange", function () { if (!document.hidden) load(false); });
+    // Chats of the other brains: recount when a chat is read or answers, when the brain on screen changes, and every
+    // 20 seconds as a safety net (a turn the phone started never sends this laptop a chat event).
+    ["javis:session-read", "javis:chat-activity", "javis:agent-read"].forEach(function (ev) {
+      window.addEventListener(ev, function (e) {
+        if (ev === "javis:chat-activity") {
+          var d = (e && e.detail) || {};
+          if (d.type === "turn_saved" && d.session_id && !dangXemPhien(d.session_id)) {
+            rungChuongTin(d.session_id);
+          }
+          setTimeout(taiKhac, 2400);
+        }
+        taiKhacSau();
+      });
+    });
+    var chayTruoc = "";
+    window.addEventListener("javis:chat-turn", function () {
+      var now = "";
+      try { now = window.JavisRunning ? Array.from(window.JavisRunning).sort().join(",") : ""; } catch (e) { now = ""; }
+      if (now !== chayTruoc) { chayTruoc = now; taiKhacSau(); }
+    });
+    document.addEventListener("change", function (e) {
+      if (!e.target || e.target.id !== "graphSource") return;
+      daBiet = null;   // the brain just left now shows as "elsewhere": learn its chats again quietly, no ring
+      taiKhacSau(900);
+    });
+    setInterval(function () { taiKhac(); }, 20000);
     load(true);
 
     // Deep-link từ thông báo đẩy: /?mo_thu=<id>. Mở panel rồi nhảy thẳng vào mẩu thư đó.
@@ -786,12 +948,25 @@
     } catch (e) {}
   }
 
-  // A "Javis has answered" push opens its chat (/?mo_phien=<id>). The chat code may still be loading on a cold start.
+  // A "Javis has answered" push opens its chat (/?mo_phien=<id>), switching to that chat's brain first when needed.
+  // The chat code and the brain picker may still be loading on a cold start from another app.
   function moPhien(sid) {
     var lan = 0;
     (function thu() {
-      if (window.JavisSessions && window.JavisSessions.open) {
-        try { window.JavisSessions.open(sid); } catch (e) {}
+      var gs = document.getElementById("graphSource");
+      if (window.JavisSessions && window.JavisSessions.open && (!gs || (gs.options && gs.options.length))) {
+        var co = state.khac.find(function (x) { return x.session_id === sid; });
+        if (co) { moKhac(co); return; }
+        fetch("/sessions/" + encodeURIComponent(sid) + "?limit=1&tools=0", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (d && !d.error && (d.brain_ui || d.channel)) {
+              moKhac({ session_id: sid, brain_ui: d.brain_ui || "", channel: d.channel || "" });
+              return;
+            }
+            try { window.JavisSessions.open(sid); } catch (e) {}
+          })
+          .catch(function () { try { window.JavisSessions.open(sid); } catch (e) {} });
         return;
       }
       if (++lan < 40) setTimeout(thu, 250);

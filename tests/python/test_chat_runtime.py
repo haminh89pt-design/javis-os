@@ -124,6 +124,32 @@ def test_folding_never_edits_an_event_another_page_holds():
     assert len(this_page) == 2   # different fields: kept apart
 
 
+def test_job_brain_appears_in_snapshot_and_published_events():
+    async def scenario():
+        runtime = ChatRuntime()
+        release = asyncio.Event()
+        received = []
+
+        async def work():
+            await release.wait()
+
+        task = asyncio.create_task(work())
+        runtime.register_job("sid-b", task, "chat:b", brain="C:/brains/Clear-USB")
+        runtime.add_client("tab-1", lambda event: _collect(received, event))
+
+        assert runtime.snapshot() == [
+            {"session_id": "sid-b", "text": "", "brain": "C:/brains/Clear-USB"}
+        ]
+        await runtime.publish({"type": "status", "session_id": "sid-b", "content": "working"})
+        assert received[-1]["brain"] == "C:/brains/Clear-USB"
+
+        release.set()
+        await task
+        runtime.finish_job("sid-b", task)
+
+    asyncio.run(scenario())
+
+
 if __name__ == "__main__":
     # CI chạy TỪNG FILE như script (`python tests/python/test_x.py`), không gọi pytest.
     # Thiếu block này thì file chỉ định nghĩa hàm rồi thoát 0 - test "xanh" mà chưa từng

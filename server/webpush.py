@@ -379,7 +379,7 @@ async def gui_het(tieu_de: str, than: str, url: str = "/", tag: str = "javis", p
                 body = ma_hoa(payload, s["p256dh"], s["auth"])
                 h = header_vapid(ep)
                 h.update({"Content-Encoding": "aes128gcm", "TTL": str(TTL_GIAY),
-                          "Content-Type": "application/octet-stream", "Urgency": "normal"})
+                          "Content-Type": "application/octet-stream", "Urgency": "high"})
                 r = await c.post(ep, content=body, headers=h)
                 muc["ma"] = r.status_code
                 if r.status_code in (404, 410):

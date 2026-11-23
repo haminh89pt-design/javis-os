@@ -44,7 +44,24 @@
     });
     return out;
   }
-  var api = { moveItem: moveItem, orderFromOptions: orderFromOptions };
+  function normBrain(s) {
+    return String(s || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+  function isBrainRunning(entry, runningBrains) {
+    if (!entry || !runningBrains || !runningBrains.length) return false;
+    var val = normBrain(entry.value);
+    var bp = normBrain(entry.brainPath || (entry.dataset && entry.dataset.brainPath));
+    var bn = normBrain(entry.brainName || (entry.dataset && entry.dataset.brainName));
+    for (var i = 0; i < runningBrains.length; i++) {
+      var b = normBrain(runningBrains[i]);
+      if (!b) continue;
+      if (b === val || ("path:" + b) === val) return true;
+      if (bp && b === bp) return true;
+      if (val === "brain" && (b === "brain" || (bn && b === bn))) return true;
+    }
+    return false;
+  }
+  var api = { moveItem: moveItem, orderFromOptions: orderFromOptions, isBrainRunning: isBrainRunning };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (!root || typeof document === "undefined") return;
   root.JavisBrainPicker = api;
@@ -72,7 +89,8 @@
       var grp = o.parentNode && o.parentNode.tagName === "OPTGROUP" ? o.parentNode.label : "";
       var name = o.dataset.brainLabel || o.textContent.replace(/\s+·\s+[\d.,]+\+?\s*$/, "").trim();
       out.push({ value: o.value, label: name, notes: o.dataset.notes || "", group: grp,
-                 brainName: o.dataset.brainName || "", movable: !grp && !!o.dataset.brainName,
+                 brainName: o.dataset.brainName || "", brainPath: o.dataset.brainPath || "",
+                 movable: !grp && !!o.dataset.brainName,
                  custom: !!o.dataset.custom, pending: !!o.dataset.pending,
                  managed: !grp && !o.dataset.pending && (o.value === "brain" || !!o.dataset.brain) });
     });
@@ -155,7 +173,7 @@
   root.addEventListener("javis:i18n", drawButton);
 
   // ---- the panel ----
-  var open = false, reorder = false, query = "", work = null, saving = false;
+  var open = false, reorder = false, query = "", work = null, saving = false, actsOpen = null;
   var shade = null, pop = null, listEl = null, searchEl = null, headBtn = null, hintEl = null, errEl = null, footEl = null;
   // edit: the row form open now, {kind: "new" | "rename" | "delete" | "forget", value, text, err, busy}.
   // view "import": the panel shows the upload form instead of the list. note: one line of news (what just happened).
@@ -237,23 +255,38 @@
     return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u0110\u0111]/g, "d").toLowerCase();
   }
 
-  function rowHtml(x, i, n) {
+  function runningBrains() {
+    try { return typeof root.JavisRunningBrains === "function" ? (root.JavisRunningBrains() || []) : []; }
+    catch (e) { return []; }
+  }
+  function runningKey(list) {
+    return (list || []).slice().sort().join("|");
+  }
+  var lastRunningKey = "";
+
+  function rowHtml(x, i, n, runList) {
     var on = x.value === sel.value;
-    var sub = countText(x);
+    var running = !reorder && isBrainRunning(x, runList);
     if (reorder) {
       return '<div class="bp-row bp-move" data-i="' + i + '" data-value="' + esc(x.value) + '">' +
         '<span class="bp-grip" title="' + esc(t("bpick.drag", null, "Drag to move")) + '">' + icon("arrow-up-down") + "</span>" +
-        '<span class="bp-name"><span class="bp-label">' + esc(x.label) + "</span>" +
-        (sub ? '<span class="bp-sub">' + esc(sub) + "</span>" : "") + "</span>" +
+        '<span class="bp-name"><span class="bp-label">' + esc(x.label) + "</span></span>" +
         '<button type="button" class="bp-arrow" data-move="-1" aria-label="' + esc(t("bpick.up", null, "Move up")) + '"' + (i === 0 ? " disabled" : "") + ">" + icon("arrow-up") + "</button>" +
         '<button type="button" class="bp-arrow" data-move="1" aria-label="' + esc(t("bpick.down", null, "Move down")) + '"' + (i === n - 1 ? " disabled" : "") + ">" + icon("arrow-down") + "</button>" +
         "</div>";
     }
-    return '<div class="bp-row' + (on ? " on" : "") + '" role="option" tabindex="0" aria-selected="' + on + '" data-value="' + esc(x.value) + '">' +
+    var acts = actsHtml(x);
+    var expanded = !!acts && actsOpen === x.value;
+    var moreBtn = acts
+      ? '<button type="button" class="bp-more-dot' + (expanded ? " on" : "") + '" data-act="toggle-acts" aria-expanded="' + expanded +
+        '" title="' + esc(t("bpick.actions", null, "Actions")) + '" aria-label="' + esc(t("bpick.actions", null, "Actions")) + '"></button>'
+      : "";
+    return '<div class="bp-row' + (on ? " on" : "") + (running ? " bp-running" : "") + (expanded ? " acts-open" : "") + '" role="option" tabindex="0" aria-selected="' + on + '" data-value="' + esc(x.value) + '">' +
+      '<div class="bp-card-main">' +
       '<span class="bp-dot">' + esc((x.label || "?").trim().charAt(0).toUpperCase()) + "</span>" +
-      '<span class="bp-name"><span class="bp-label">' + esc(x.label) + "</span>" +
-      (sub ? '<span class="bp-sub">' + esc(sub) + "</span>" : "") + "</span>" +
-      '<span class="bp-acts">' + actsHtml(x) + "</span></div>" + formHtml(x);
+      '<span class="bp-name"><span class="bp-label">' + esc(x.label) + "</span></span>" +
+      moreBtn + "</div>" +
+      (expanded ? '<span class="bp-acts">' + acts + "</span>" : "") + "</div>" + formHtml(x);
   }
 
   function actBtn(act, ic, label, disabled) {
@@ -358,6 +391,7 @@
   function drawList() {
     if (!pop) return;
     drawHead();
+    listEl.classList.toggle("bp-grid", !reorder && view === "list");
     if (reorder) {
       listEl.innerHTML = work.map(function (x, i) { return rowHtml(x, i, work.length); }).join("");
       return;
@@ -378,19 +412,26 @@
   function drawRows() {
     var q = fold(query.trim());
     var all = entries().filter(function (x) { return !q || fold(x.label).indexOf(q) >= 0; });
+    var runList = runningBrains();
+    lastRunningKey = runningKey(runList);
     var html = "", lastGroup = "";
     all.forEach(function (x) {
       if (x.group && x.group !== lastGroup) { html += '<div class="bp-group">' + esc(x.group) + "</div>"; lastGroup = x.group; }
-      html += rowHtml(x);
+      html += rowHtml(x, 0, 0, runList);
     });
     listEl.innerHTML = newFormHtml() + (html || '<div class="bp-empty">' + esc(t("bpick.empty", null, "No brain matches.")) + "</div>");
   }
+  root.addEventListener("javis:chat-turn", function () {
+    if (!open || reorder || view !== "list") return;
+    var k = runningKey(runningBrains());
+    if (k !== lastRunningKey) drawList();
+  });
 
   function place() {
     if (isPhone()) { pop.classList.add("sheet"); pop.style.left = pop.style.top = pop.style.width = ""; return; }
     pop.classList.remove("sheet");
     var r = btn.getBoundingClientRect();
-    var w = Math.max(360, Math.min(420, r.width + 170));
+    var w = Math.min(root.innerWidth - 16, Math.max(440, Math.min(500, r.width + 240)));
     var left = Math.min(Math.max(8, r.left), root.innerWidth - w - 8);
     pop.style.width = w + "px";
     pop.style.left = left + "px";
@@ -400,7 +441,7 @@
   function show() {
     build();
     open = true; reorder = false; query = ""; searchEl.value = ""; errEl.hidden = true;
-    edit = null; view = "list"; note = ""; if (!imp.busy) imp = { file: null, name: "", busy: false, msg: "", err: false };
+    edit = null; actsOpen = null; view = "list"; note = ""; if (!imp.busy) imp = { file: null, name: "", busy: false, msg: "", err: false };
     drawList();
     place();
     shade.classList.add("open"); pop.classList.add("open");
@@ -414,14 +455,14 @@
     }
     var cur = listEl.querySelector(".bp-row.on");
     if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
-    // The counts: the current brain first, then the others (each answer redraws the list).
-    var all = entries();
     askCounts(sel.value);
-    all.forEach(function (x) { if (x.value !== sel.value) askCounts(x.value); });
   }
   function close() {
     if (!open) return;
-    open = false; reorder = false; work = null; edit = null;
+    open = false; reorder = false; work = null; edit = null; actsOpen = null;
+    if (pop && document.activeElement && pop.contains(document.activeElement) && document.activeElement.blur) {
+      try { document.activeElement.blur(); } catch (e) {}
+    }
     shade.classList.remove("open"); pop.classList.remove("open");
     btn.setAttribute("aria-expanded", "false");
     document.removeEventListener("keydown", onKey, true);
@@ -443,6 +484,7 @@
       if (reorder) { reorder = false; work = null; drawList(); }
       else if (edit) { edit = null; drawList(); }
       else if (view === "import" && !imp.busy) { view = "list"; drawList(); }
+      else if (actsOpen) { actsOpen = null; drawList(); }
       else close();
     }
   }
@@ -485,7 +527,7 @@
     if (reorder) return;
     var a = e.target.closest && e.target.closest("[data-act]");
     if (a) { e.stopPropagation(); if (!a.disabled) onAct(a.getAttribute("data-act"), a.closest(".bp-row")); return; }
-    if (e.target.closest && e.target.closest(".bp-form, .bp-import")) return;
+    if (e.target.closest && e.target.closest(".bp-acts, .bp-form, .bp-import")) return;
     var row = e.target.closest && e.target.closest(".bp-row");
     if (row) pick(row.dataset.value);
   }
@@ -501,6 +543,12 @@
   function onAct(act, row) {
     var value = row ? row.dataset.value : (edit && edit.value);
     var x = value != null ? entryOf(value) : null;
+    if (act === "toggle-acts" && x) {
+      actsOpen = actsOpen === x.value ? null : x.value;
+      if (edit && edit.value !== actsOpen) edit = null;
+      drawList();
+      return;
+    }
     if (act === "cancel") { edit = null; drawList(); return; }
     if (act === "export" && x) { exportBrain(x); return; }
     if (act === "rename" && x) { toggleEdit("rename", x.value, x.label); return; }

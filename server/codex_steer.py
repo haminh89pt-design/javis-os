@@ -449,7 +449,20 @@ def _fingerprint(cli, args: List[str]) -> str:
     except OSError:
         binary = str(cli.cli_path)
     # The hub turn key changes with every lane, so it is left out: the slot keeps its own lane.
-    args = [a for a in args if not a.startswith("mcp_servers.javis.http_headers.X-Javis-Turn")]
+    # Strip the `-c <turn_key>` pair together so `_args(cli, turn_key)` and `_args(cli, None)` hash identically.
+    cleaned: List[str] = []
+    i = 0
+    while i < len(args):
+        if (args[i] == "-c" and i + 1 < len(args)
+                and str(args[i + 1]).startswith("mcp_servers.javis.http_headers.X-Javis-Turn")):
+            i += 2
+            continue
+        if str(args[i]).startswith("mcp_servers.javis.http_headers.X-Javis-Turn"):
+            i += 1
+            continue
+        cleaned.append(args[i])
+        i += 1
+    args = cleaned
     import claude_cli as cc
     home = str(getattr(cli, "codex_home", None) or cc._codex_home())
     raw = json.dumps([binary, args, home, cli.cwd, cli.sandbox or "", cli.model or "", str(cli.session_id or ""),

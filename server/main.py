@@ -5431,7 +5431,8 @@ async def _fast_path_core(plan, provider: str, api_key: str, model: str, reasoni
                 # lời. Vẫn ghi vào trace để trang chẩn đoán nói được đường tắt đã hỏng vì gì.
                 _CONTEXT_RUNTIME.record_runtime_event(
                     runtime_trace, "fast_path.stream_error",
-                    {"provider": provider, "model": actual_model})
+                    {"provider": provider, "model": actual_model,
+                     "error": _tg_sanitize_audit_text(str(ev.get("content") or ""))[:240]})
             elif gui_loi:
                 await gui_loi(ev["content"])
     if im_lang_khi_loi and not final_text.strip():
@@ -16699,16 +16700,19 @@ async def _bao_luot_dai_xong(conv_sid: str, brain, turn_tag: str, user_message: 
     item = await _bo_vao_hom_thu(f"{WEB_CHAT_PREFIX}{conv_sid}", body, kind="answer",
                                  label=turn_done_notice.label(elapsed, user_message), source="job",
                                  brain=_brain_key(brain), dedup=f"turn:{turn_tag}", push_if_away=True)
+    if isinstance(item, dict) and (item.get("hidden") or item.get("filtered")):
+        _bao_luot_xong_ngan(conv_sid, text, force=True)
     return bool(item)
 
 
-def _bao_luot_xong_ngan(conv_sid: str, final_text: str) -> bool:
-    """A short dashboard turn ended and the owner turned on "notify every answer" (push.turn_done = "all"): push only,
-    no bell entry. The phone stays quiet when a tab in front of the owner shows this chat (sw.js asks the tab).
-    True when a push was scheduled."""
+def _bao_luot_xong_ngan(conv_sid: str, final_text: str, *, force: bool = False) -> bool:
+    """A short dashboard turn ended and the owner turned on "notify every answer" (push.turn_done = "all"), or the turn
+    asks back / finished a long job: push only, no bell entry. The phone stays quiet when a tab in front of the owner
+    shows this chat (sw.js asks the tab). True when a push was scheduled."""
     try:
         st = cfgmod.read_settings()
-        if not turn_done_notice.every_turn(st) or not conv_sid or not webpush.so_sub():
+        asks = _ask_back(final_text)
+        if not (force or asks or turn_done_notice.every_turn(st)) or not conv_sid or not webpush.so_sub():
             return False
         import chat_bridge as _cb
         if _cb.co_viec(conv_sid):
@@ -16716,12 +16720,29 @@ def _bao_luot_xong_ngan(conv_sid: str, final_text: str) -> bool:
         body = turn_done_notice.push_text(channel_context.strip_control_blocks(final_text))
         if not body:
             return False
+        title = "Javis"
+        try:
+            sess = get_store().get_session(conv_sid) or {}
+            bkey = (_brain_key(sess.get("brain") or "") or str(sess.get("brain") or "")) if sess.get("brain") else ""
+            bname = brain_label.display(_brain_root(bkey)) if bkey else ""
+            stitle = str(sess.get("title") or "").strip()
+            head = (localefmt.chu("Chờ bạn trả lời", "Waiting for your reply") if asks
+                    else localefmt.chu("Đã trả lời", "Answered"))
+            if bname:
+                title = f"{head} · {bname}"
+            elif asks:
+                title = f"Javis · {head}"
+            if stitle and not body.lower().startswith(stitle.lower()):
+                body = turn_done_notice.push_text(f"{stitle}: {body}")
+        except Exception:
+            pass
         if (st.get("push") or {}).get("preview") == "hidden":
+            title = "Javis"
             body = localefmt.chu("Javis đã trả lời xong.", "Javis has answered.")
         # Not awaited: a dead subscription waits up to 15 s and the turn is already over. One notice per chat: a newer
         # answer replaces the older one (tag).
         t = asyncio.create_task(webpush.gui_het(
-            "Javis", body, f"/?mo_phien={conv_sid}", tag=f"javis-turn-{conv_sid[:24]}",
+            title, body, f"/?mo_phien={conv_sid}", tag=f"javis-turn-{conv_sid[:24]}",
             phien_hop_le=_phien_con_hieu_luc(), quiet_if_visible=True, session_id=conv_sid))
         _PUSH_TASKS.add(t)
         t.add_done_callback(_PUSH_TASKS.discard)
@@ -22582,6 +22603,7 @@ async def _chat_socket(ws):
             nhưng thân là _luot_quy_trinh. Lỗi bất ngờ vẫn thành một tin trong chat: luật của
             trang Cộng sự là chạy quy trình không bao giờ kết thúc trong im lặng."""
             ws = _SendProxy(conv_sid, runtime_trace)
+            _t0_wf = time.time()
             _trace_token = context_runtime.bind_trace(runtime_trace)
             _luot_token = turn_context.bind(turn_context.make("dashboard", chat_id=conv_sid, la_chu=True))
 
@@ -22590,6 +22612,12 @@ async def _chat_socket(ws):
             try:
                 _kq = await _luot_quy_trinh(store, conv_sid, user_message, brain, slug, emit, resume=resume)
                 _CONTEXT_RUNTIME.finish(runtime_trace, "COMPLETED")
+                try:
+                    await _bao_luot_dai_xong(conv_sid, brain, turn_tag, user_message,
+                                             _kq if isinstance(_kq, str) else "",
+                                             time.time() - _t0_wf)
+                except Exception as _e:  # noqa: BLE001 - a missed bell never fails the workflow
+                    print(f"[workflow notice] {type(_e).__name__}: {_e}", file=sys.stderr)
                 # Gọi từ khung Trò chuyện bằng lệnh "/" thì kết quả phải quay VỀ khung đó.
                 try:
                     await _bao_ve_khung_goc(goc_chat, brain, "workflow", slug, conv_sid, _kq)
@@ -23044,6 +23072,7 @@ async def _chat_socket(ws):
                 conv_sid, task, turn_tag,
                 runtime_task_id=runtime_trace.task_id if runtime_trace else "",
                 runtime_step_id=runtime_trace.step_id if runtime_trace else "",
+                brain=brain,
             )
             try:
                 await _CHAT_RUNTIME.publish({"type": "steer_turn", "session_id": conv_sid, "ids": list(ids or [])})
@@ -23076,6 +23105,7 @@ async def _chat_socket(ws):
                 conv_sid, task, turn_tag,
                 runtime_task_id=runtime_trace.task_id if runtime_trace else "",
                 runtime_step_id=runtime_trace.step_id if runtime_trace else "",
+                brain=brain,
             )
 
         async def _start_resumed_turn(conv_sid, user_message, brain, attempt, notice,
@@ -23105,6 +23135,7 @@ async def _chat_socket(ws):
                 conv_sid, task, turn_tag,
                 runtime_task_id=runtime_trace.task_id if runtime_trace else "",
                 runtime_step_id=runtime_trace.step_id if runtime_trace else "",
+                brain=brain,
             )
 
         async def _resume_cut_turns():
@@ -23249,7 +23280,8 @@ async def _chat_socket(ws):
                                 "code": str(payload.get("code") or "")}))
                     _CHAT_RUNTIME.register_job(_sid, task, _tag,
                         runtime_task_id=_trace.task_id if _trace else "",
-                        runtime_step_id=_trace.step_id if _trace else "")
+                        runtime_step_id=_trace.step_id if _trace else "",
+                        brain=_brain_r)
                     continue
                 if action == "resume_now":
                     # Nút "Chạy lại ngay" trên thẻ hết lượt: không đợi mốc reset.
@@ -23488,6 +23520,7 @@ async def _chat_socket(ws):
                         conv_sid, task, turn_tag,
                         runtime_task_id=runtime_trace.task_id if runtime_trace else "",
                         runtime_step_id=runtime_trace.step_id if runtime_trace else "",
+                        brain=brain,
                     )
                     if _pending_voice_receipt:
                         await send_client(_pending_voice_receipt)
@@ -23943,6 +23976,60 @@ def sessions_unread_summary(brain: str = Query(None), skip: str = Query("")):
     `workspace`: chats with a partner or a workflow (Partners page). Teams count on their own (`GET /teams/unread`).
     `skip`: chats still running or open on screen, not counted (_unread_skip)."""
     return {"ok": True, **get_store().unread_summary(_brain_keys(brain), skip=_unread_skip(skip))}
+
+
+_ELSEWHERE_WINDOW_S = 3 * 86400   # an unread answer older than this no longer rings in the bell
+
+
+def _ask_back(text: str) -> bool:
+    """The answer ends by asking the owner something: a JAVIS_ASK button block, or a last line that is a question."""
+    t = str(text or "")
+    if "JAVIS_ASK" in t:
+        return True
+    t = re.sub(r"<!--.*?-->", "", t, flags=re.S).strip()
+    last = t.splitlines()[-1].strip() if t else ""
+    return last.rstrip("*_` )").endswith("?")
+
+
+def _answer_preview(text: str) -> str:
+    """One plain line of an answer for a bell card: no hidden blocks, no markdown marks."""
+    t = re.sub(r"<!--.*?-->", "", str(text or ""), flags=re.S)
+    t = re.sub(r"```.*?```", " ", t, flags=re.S)
+    t = re.sub(r"[#>*_`|]+", "", t)
+    return " ".join(t.split())[:160]
+
+
+@app.get("/sessions/unread-elsewhere")
+def sessions_unread_elsewhere(brain: str = Query(None), skip: str = Query("")):
+    """Chats of the OTHER brains that answered or asked back and are not read yet (owner, 22/11/2026: "when a tab in
+    another brain has answered, finished or needs to ask back, tell me in the bell; pressing it jumps to that brain").
+    The brain on screen keeps its red dots only. Read state is the chat's own (session_read), so opening the chat on the
+    laptop or the phone clears it everywhere. Chats still running are left out until their turn ends."""
+    store = get_store()
+    rows = store.unread_elsewhere(_brain_keys(brain), since=time.time() - _ELSEWHERE_WINDOW_S,
+                                  skip=_unread_skip(skip), limit=20)
+    items = []
+    for r in rows:
+        sid = str(r.get("id") or "")
+        try:
+            if _CHAT_RUNTIME.get_job(sid):
+                continue
+        except Exception:
+            pass
+        bkey = str(r.get("brain") or "")
+        try:
+            bkey = _brain_key(bkey) or bkey   # older chats hold an alias or an unresolved path
+        except Exception:
+            pass
+        try:
+            ten = brain_label.display(_brain_root(bkey))
+        except Exception:
+            ten = ""
+        last = str(r.get("last_answer") or "")
+        items.append({"session_id": sid, "title": str(r.get("title") or ""), "brain": bkey,
+                      "brain_ui": _brain_ui_value(bkey), "brain_name": ten, "channel": str(r.get("channel") or ""),
+                      "ts": float(r.get("updated_at") or 0), "asks": _ask_back(last), "preview": _answer_preview(last)})
+    return {"ok": True, "items": items}
 
 
 @app.get("/sessions/{session_id}")
@@ -26711,22 +26798,28 @@ def _tg_brain(chat_id):
     return _read_loop_config().get("brain", "brain")
 
 
-def _tg_set_brain(chat_id, brain_path):
-    """Đổi brain cho 1 phiên Telegram + reset ngữ cảnh (brain khác = bộ nhớ/skill khác,
-    giữ mạch cũ sẽ trộn tri thức 2 vault). Ghi cả phiên sống lẫn map BỀN để sống qua restart."""
+def _tg_set_brain(chat_id, brain_path) -> bool:
+    """Đổi brain cho 1 phiên Telegram + reset ngữ cảnh khi thật sự đổi sang brain KHÁC.
+    Chọn lại đúng brain đang mở thì giữ nguyên hội thoại/phiên (trả False); đổi sang brain mới
+    thì reset ngữ cảnh (trả True) để nạp đúng bộ nhớ/skill và không trộn tri thức 2 vault."""
+    cur_brain = _tg_brain(chat_id)
+    same_brain = bool(cur_brain and _brain_key(cur_brain) == _brain_key(brain_path))
     sess = _tg_session(chat_id)
     sess["brain"] = str(brain_path)
-    sess.pop("bus_feedback_case", None)
     try:
         _TG_BRAIN_MAP[str(chat_id or "default")] = Path(str(brain_path)).name
         _tg_save_brain_map()
     except Exception:
         pass
+    if same_brain:
+        return False
+    sess.pop("bus_feedback_case", None)
     _tg_ngat_mach(sess)    # cả bốn engine, không riêng Claude Code + Codex như bản cũ
     sess["or"] = None
     sess["last"] = None
     sess["sid"] = None     # brain khác = hội thoại khác → mở phiên mới trong kho, đừng trộn
     _tg_quen_sid(sess)     # ...và cắt cả liên kết BỀN, kẻo restart xong lại nối về brain cũ
+    return True
 
 
 def _tg_chat_busy(chat) -> bool:
@@ -28107,10 +28200,18 @@ def _tg_codex_keep_warm_effort(cli):
     if cur not in _CLAUDE_EFFORT_RANK:
         return None
     goc = list(cli.extra_config)
+    idx = next((i for i, x in enumerate(goc) if str(x).startswith(pre)), -1)
     try:
         import codex_steer
         for muc in [m for m, r in _CLAUDE_EFFORT_RANK.items() if r > _CLAUDE_EFFORT_RANK[cur]]:
-            cli.extra_config[:] = [x for x in goc if not str(x).startswith(pre)] + [pre + muc]
+            # Giữ nguyên vị trí `model_reasoning_effort=` trong `extra_config` (trước `service_tier=`
+            # theo thứ tự `_codex_do_sau` -> `_codex_fast`), nếu đổi chỗ thì fingerprint không bao giờ khớp.
+            updated = [x for x in goc if not str(x).startswith(pre)]
+            if 0 <= idx <= len(updated):
+                updated.insert(idx, pre + muc)
+            else:
+                updated.append(pre + muc)
+            cli.extra_config[:] = updated
             if codex_steer._fingerprint(cli, codex_steer._args(cli, None)) == held.fingerprint:
                 return (cur, muc)
     except Exception:  # noqa: BLE001 - keep the adapted level
@@ -28628,9 +28729,22 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                     _fp_buf.append(chunk)
                     await _p(_tg_nhap_preview("".join(_fp_buf)))
 
-            # One no-tool model call: greetings/short chat run with thinking off ("low" on Codex).
+            # One no-tool model call: greetings/short chat run with thinking off ("low" on Codex / Antigravity).
+            _fp_model = api_model or mcfg.get("claude_model") or "mặc định"
+            if prov == "antigravity-cli" and _fp_model:
+                _fp_agy_cat = ((mcfg.get("catalog") or cfgmod.read_settings().get("model", {}).get("catalog") or {})
+                               .get("antigravity-cli") or ())
+                _fp_agy = _tg_agy_model_theo_muc(_fp_model, "low", _fp_agy_cat)
+                if _fp_agy != _fp_model:
+                    try:
+                        _CONTEXT_RUNTIME.record_runtime_event(
+                            runtime_trace, "effort.agy_variant",
+                            {"from": _fp_model, "to": _fp_agy, "fast_path": True})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    _fp_model = _fp_agy
             _txt, _mdl, _ = await _fast_path_core(
-                _fp, prov, api_key, api_model or mcfg.get("claude_model") or "mặc định",
+                _fp, prov, api_key, _fp_model,
                 _fp_effort, runtime_trace, text, im_lang_khi_loi=True, channel=channel,
                 gui_stream=None if _is_st else _fp_stream)
             if _is_st:
@@ -28943,10 +29057,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             # NOT for a dedicated bot (0.102.1): its model is the Agent's, and writing the owner's MAIN
             # model because a customer bot's Agent named a stale model changed the owner's own brain.
             # Nor for an agent turn (POST /chat with `agent`): same reason, the stale model is the agent's.
+            _tg_pinned_codex = False
             if not _bot_full and not agent:
                 try:
                     _fix = cfgmod.read_settings()
-                    _set_main_model(_fix, "openai-oauth", actual_model)
+                    if channel == "telegram" and _tg_ghim(_fix.get("model") or {}, chat_id):
+                        _tg_pinned_codex = True
+                        _tg_dat_model(_fix, "openai-oauth", actual_model, chat_id)
+                    else:
+                        _set_main_model(_fix, "openai-oauth", actual_model)
                     cfgmod.write_settings(_fix)
                 except Exception as _e:
                     print(f"[codex model self-heal] {_e}", file=__import__('sys').stderr)
@@ -28960,6 +29079,12 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                     f"⚠ Model '{api_model}' of agent '{agent['slug']}' does not run through Codex (ChatGPT "
                     f"account) - this turn fell back to '{actual_model or 'the Codex default'}'. Change the model "
                     f"in the agent's settings to stop this notice.") + "\n\n"
+            elif _tg_pinned_codex:
+                canh_bao = localefmt.chu(
+                    f"⚠ Model '{api_model}' không chạy được qua Codex (tài khoản ChatGPT) - "
+                    f"đã tự đổi ghim Telegram sang '{actual_model}'. Gõ /model để đổi nếu muốn.",
+                    f"⚠ Model '{api_model}' does not run through Codex (ChatGPT account) - switched this Telegram "
+                    f"chat pin to '{actual_model}' automatically. Use /model to change it.") + "\n\n"
             else:
                 canh_bao = localefmt.chu(
                     f"⚠ Model '{api_model}' không chạy được qua Codex (tài khoản ChatGPT) - "
@@ -29478,15 +29603,19 @@ def _tg_prov_ready(pid, m):
     return True if kf is None else bool(m.get(kf))
 
 
-async def _tg_provider_cho_model(mid, m):
+async def _tg_provider_cho_model(mid, m, chat_key=""):
     """Model id này thuộc nhà cung cấp nào. Trả (provider chốt được, danh sách ứng viên).
 
-    Ưu tiên provider ĐANG DÙNG khi nó cũng có id đó: `/model sonnet` lúc đang ở Claude Code thì
-    ý người dùng là đổi model trong cùng nhà cung cấp, không phải nhảy sang Claude API. Nhiều
-    nhà cùng có mà không nhà nào đang dùng thì KHÔNG đoán - trả danh sách để hỏi lại, vì đoán
-    trượt ở đây là âm thầm đổi cả đường tiền (gói thuê bao so với API tính theo lượt gọi).
+    Ưu tiên provider ĐANG DÙNG (ưu tiên ghim riêng của chat Telegram nếu có `chat_key`) khi nó
+    cũng có id đó: `/model sonnet` lúc đang ở Claude Code thì ý người dùng là đổi model trong cùng
+    nhà cung cấp, không phải nhảy sang Claude API. Nhiều nhà cùng có mà không nhà nào đang dùng
+    thì KHÔNG đoán - trả danh sách để hỏi lại, vì đoán trượt ở đây là âm thầm đổi cả đường tiền
+    (gói thuê bao so với API tính theo lượt gọi).
     """
-    cur_prov, _ = _model_current()
+    if chat_key:
+        cur_prov, _, _ = _tg_model_hieu_luc(chat_key)
+    else:
+        cur_prov, _ = _model_current()
     ung_vien = []
     for pid, _lb in _tg_providers():
         if not _tg_prov_ready(pid, m):
@@ -29523,9 +29652,10 @@ def _model_current():
 # Lối tắt ở màn đầu /model (key, nhãn, provider). Key cũng là mảnh tên để tìm model trong danh sách của nhà đó:
 # KHÔNG ghi cứng id model, model nào nhà đang đưa ra là model đó (chủ repo chọn 2026-11-16).
 _TG_SHORTCUTS = (("opus", "Opus 5.5", "anthropic-cli"), ("sonnet", "Sonnet 5.5", "anthropic-cli"),
-                 ("astra", "Astra 6", "openai-oauth"), ("terra", "Terra 6.1", "openai-oauth"),
-                 ("bamzdwi/deepseek-v4.1-flash-1017-ultrafast", "DeepSeek V4.1 Flash 1017 Ultrafast", "openai-compat"))
-_TG_HYDROGEN = ("hydrogen", "Hydrogen", "antigravity-cli")
+                 ("6.2-astra", "Astra 6.2", "openai-oauth"), ("6.2-sol", "Sol 6.2", "openai-oauth"),
+                 ("terra", "Terra 6.1", "openai-oauth"))
+_TG_AGY_FAMILIES = (("hydrogen", "Hydrogen", "antigravity-cli"), ("neon", "Neon", "antigravity-cli"))
+_TG_HYDROGEN = _TG_AGY_FAMILIES[0]
 
 
 async def _tg_shortcut_model(provider, token):
@@ -29571,11 +29701,23 @@ def _model_level_kb(provider, model, current=""):
     return {"inline_keyboard": rows}
 
 
-def _model_hydrogen_kb(current_model=""):
-    row = [{"text": ("✓ " if current_model == f"gemini-4-hydrogen-{lv}" else "") + lv, "callback_data": f"mh:{lv}"}
-           for lv in ("low", "medium", "high")]
-    return {"inline_keyboard": [row, [{"text": "‹ Quay lại", "callback_data": "mp:back"},
-                                      {"text": "✕ Đóng", "callback_data": "mx"}]]}
+def _model_agy_variant_kb(family, current_model="", ids=None):
+    pid = _TG_HYDROGEN[2]
+    cat = list(ids) if ids is not None else list(_TG_MODEL_LISTS.get(pid) or ())
+    levels = ["low", "medium", "high"]
+    if f"gemini-4-{family}-xhigh" in cat or current_model == f"gemini-4-{family}-xhigh":
+        levels.append("xhigh")
+    btns = [{"text": ("✓ " if current_model == f"gemini-4-{family}-{lv}" else "") + lv,
+             "callback_data": f"mv:{family}:{lv}"}
+            for lv in levels]
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)] if len(btns) >= 4 else [btns]
+    rows.append([{"text": "‹ Quay lại", "callback_data": "mp:back"},
+                 {"text": "✕ Đóng", "callback_data": "mx"}])
+    return {"inline_keyboard": rows}
+
+
+def _model_hydrogen_kb(current_model="", ids=None):
+    return _model_agy_variant_kb("hydrogen", current_model=current_model, ids=ids)
 
 
 async def _model_provider_kb(chat_key=""):
@@ -29588,7 +29730,8 @@ async def _model_provider_kb(chat_key=""):
     ready = [(pid, lb) for pid, lb in _tg_providers() if _tg_prov_ready(pid, m)]
     lists = await asyncio.gather(*(_tg_models_for(pid) for pid, _ in ready))
     rows, row = [], []
-    for key, lb, pid in _TG_SHORTCUTS + (_TG_HYDROGEN,):
+    agy_keys = {k for k, _, _ in _TG_AGY_FAMILIES}
+    for key, lb, pid in _TG_SHORTCUTS + _TG_AGY_FAMILIES:
         if _tg_prov_ready(pid, m):
             resolved = await _tg_shortcut_model(pid, key)
             if resolved:
@@ -29597,7 +29740,7 @@ async def _model_provider_kb(chat_key=""):
                     and (
                         cur_mdl == resolved
                         or (pid == "anthropic-cli" and str(cur_mdl).lower() == key)
-                        or (key == _TG_HYDROGEN[0] and str(cur_mdl).startswith("gemini-4-hydrogen-"))
+                        or (key in agy_keys and str(cur_mdl).startswith(f"gemini-4-{key}-"))
                     )
                 )
                 btn_lbl = (f"✓ {lb}" if is_cur_sc else lb)
@@ -30629,9 +30772,20 @@ async def _tg_callback(data, chat=None):
         if i < 0 or i >= len(brains):
             return {"alert": "Danh sách brain đã đổi - gõ /brain lại"}
         hit = brains[i]
-        _tg_set_brain(chat_key, hit["path"])
+        changed = _tg_set_brain(chat_key, hit["path"])
+        label = hit.get("label") or hit["name"]
+        if not changed:
+            return {
+                "text": f"**🧠 Đang ở sẵn brain:** {label}\n"
+                        "_(Giữ nguyên hội thoại hiện tại, không reset.)_",
+                "reply_markup": {"inline_keyboard": [[
+                    {"text": "🎛 Bảng điều khiển", "callback_data": "mn:home"},
+                    {"text": "🧠 Đổi brain khác", "callback_data": "mn:go:main:brain"},
+                ]]},
+                "alert": "Đang ở sẵn brain này",
+            }
         return {
-            "text": f"**🧠 Đã chuyển sang brain:** {hit.get('label') or hit['name']}\n"
+            "text": f"**🧠 Đã chuyển sang brain:** {label}\n"
                     "_(Hội thoại đã reset để nạp đúng bộ nhớ và skill của brain mới.)_",
             "reply_markup": {"inline_keyboard": [[
                 {"text": "🎛 Bảng điều khiển", "callback_data": "mn:home"},
@@ -31043,10 +31197,14 @@ async def _tg_callback(data, chat=None):
     if data.startswith("mk:"):
         key = data.split(":", 1)[1]
         s = cfgmod.read_settings(); m = s["model"]
-        if key == _TG_HYDROGEN[0]:
-            if not _tg_prov_ready(_TG_HYDROGEN[2], m) or not await _tg_shortcut_model(_TG_HYDROGEN[2], key):
-                return {"alert": "Hydrogen chưa có - gõ /model lại"}
-            return {"text": "Hydrogen - chọn mức:", "reply_markup": _model_hydrogen_kb(_tg_model_hieu_luc(chat_key)[1])}
+        agy_hit = next((x for x in _TG_AGY_FAMILIES if x[0] == key), None)
+        if agy_hit:
+            agy_key, agy_label, agy_pid = agy_hit
+            if not _tg_prov_ready(agy_pid, m) or not await _tg_shortcut_model(agy_pid, agy_key):
+                return {"alert": f"{agy_label} chưa có - gõ /model lại"}
+            return {"text": f"{agy_label} - chọn mức:",
+                    "reply_markup": _model_agy_variant_kb(agy_key, _tg_model_hieu_luc(chat_key)[1],
+                                                          ids=_TG_MODEL_LISTS.get(agy_pid))}
         hit = next((x for x in _TG_SHORTCUTS if x[0] == key), None)
         if not hit or not _tg_prov_ready(hit[2], m):
             return {"alert": "Lối tắt không dùng được - gõ /model lại"}
@@ -31058,15 +31216,21 @@ async def _tg_callback(data, chat=None):
             mdl = mdl.lower()
         _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
         return _model_picked_reply(pid, mdl, chat_key)
-    if data.startswith("mh:"):
-        lv = data.split(":", 1)[1]
+    if data.startswith("mh:") or data.startswith("mv:"):
+        if data.startswith("mh:"):
+            family, lv = "hydrogen", data.split(":", 1)[1]
+        else:
+            parts = data.split(":", 2)
+            family = parts[1] if len(parts) > 2 else ""
+            lv = parts[2] if len(parts) > 2 else ""
         pid = _TG_HYDROGEN[2]
         s = cfgmod.read_settings()
-        mdl = f"gemini-4-hydrogen-{lv}"
+        mdl = f"gemini-4-{family}-{lv}"
         ids = _TG_MODEL_LISTS.get(pid)
         if ids is None:
             ids = await _tg_models_for(pid)
-        if lv not in ("low", "medium", "high") or not _tg_prov_ready(pid, s["model"]) or mdl not in ids:
+        valid_families = {k for k, _, _ in _TG_AGY_FAMILIES}
+        if family not in valid_families or lv not in ("low", "medium", "high", "xhigh") or not _tg_prov_ready(pid, s["model"]) or mdl not in ids:
             return {"alert": "Biến thể này chưa có - gõ /model lại"}
         _tg_dat_model(s, pid, mdl, chat_key); cfgmod.write_settings(s)
         return _model_picked_reply(pid, mdl, chat_key)
@@ -31217,7 +31381,7 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
             # biết 3 provider, và giờ chúng gán nhầm một cách im lặng: gõ tên model của
             # Antigravity (vd `gemini-3-flash-high`) thì rơi vào nhánh cuối rồi bị đặt làm model
             # CLAUDE, lượt chat sau mới báo lỗi mà chẳng ai hiểu vì sao.
-            _pid, _ung_vien = await _tg_provider_cho_model(a, m)
+            _pid, _ung_vien = await _tg_provider_cho_model(a, m, chat_key=chat_key)
             if _pid:
                 _tg_dat_model(s, _pid, a, chat_key); cfgmod.write_settings(s)
                 return {"reply": f"✅ {_tg_prov_label(_pid)}: {a}."}
@@ -31403,8 +31567,11 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
             if not hit:
                 names = ", ".join(b.get("label") or b["name"] for b in brains[:15])
                 return {"reply": f"⚠ Không thấy brain '{a}'. Có: {names}"}
-            _tg_set_brain(chat_key, hit["path"])
-            return {"reply": f"🧠 Đã chuyển phiên này sang brain: {hit.get('label') or hit['name']}\n"
+            changed = _tg_set_brain(chat_key, hit["path"])
+            label = hit.get("label") or hit["name"]
+            if not changed:
+                return {"reply": f"🧠 Đang ở sẵn brain: {label} (giữ nguyên hội thoại hiện tại)."}
+            return {"reply": f"🧠 Đã chuyển phiên này sang brain: {label}\n"
                              "(hội thoại reset để nạp đúng bộ nhớ/skill của brain mới)"}
         # Không tham số → menu nút bấm chọn brain
         return {"reply": _tg_brain_header(chat_key), "reply_markup": _tg_brain_kb(brains, chat_key)}
@@ -38260,6 +38427,7 @@ async def plan_limits_get(goi: int = 0):
     from the sign-in Javis holds, Grok from its own auth file. Antigravity keeps no plan name."""
     import plan_limits
     await asyncio.to_thread(plan_limits.quet_codex)
+    plan_limits.lam_moi_agy()   # Antigravity: `agy -p /usage` in the background, this call reads the last result
     d = await asyncio.to_thread(plan_limits.doc)
     # On an API key a brain bills per token: no plan, so no ring for it.
     grok_k = await asyncio.to_thread(grok_cli.auth_status)

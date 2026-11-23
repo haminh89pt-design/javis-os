@@ -159,6 +159,10 @@ check("css: cột lệnh dùng chung bề rộng --slash-cmdw", /\.slash-cmd \{[
 check("css: nền tô lệnh mở bằng box-shadow, không padding (gương phải khớp chữ thật)", (() => {
   const m = css.match(/\.ci-hl \.ci-cmd \{([^}]*)\}/); return !!m && m[1].includes("box-shadow") && !/padding/.test(m[1]);
 })());
+check("css: lớp gương .ci-hl và .sug-ghost không bị .hud-voice > * đẩy lệch trong grid",
+  /\.hud-voice\s*>\s*\.ci-hl\s*,\s*\.hud-voice\s*>\s*\.sug-ghost\s*\{[^}]*grid-column:\s*auto[^}]*grid-row:\s*auto/.test(css));
+check("js: syncHl theo dõi cả input.offsetLeft và cộng clientLeft/clientTop",
+  slashSrc.includes("input.offsetLeft") && slashSrc.includes("input.clientLeft") && slashSrc.includes("input.clientTop"));
 
 // ---- 19/11/2026: lệnh gõ GIỮA hay CUỐI câu (chủ repo: "...làm luôn giúp anh /goal" mà Javis chỉ chat thường) ----
 S.setKnownSkills(["viet-email"]);

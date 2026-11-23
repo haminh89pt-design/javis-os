@@ -459,7 +459,8 @@
     // đang tô, mỗi khung hình soi lại giá trị: lệch là vẽ lại ngay, không để gương hiện chữ cũ.
     var hl = null, hlKey = "", hlLoop = 0;
     var CHEP = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing",
-      "textIndent", "textTransform", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "tabSize"];
+      "textIndent", "textTransform", "textAlign", "direction", "paddingTop", "paddingRight", "paddingBottom",
+      "paddingLeft", "tabSize"];
     function syncHl() {
       var input = document.getElementById("chatInput");
       if (!input) return;
@@ -479,13 +480,13 @@
       } else if (hl.nextSibling !== input) {
         input.parentNode.insertBefore(hl, input);
       }
-      var key = v + "|" + input.scrollTop + "|" + input.clientWidth + "|" + input.clientHeight + "|" + input.offsetTop;
+      var key = v + "|" + input.scrollTop + "|" + input.clientWidth + "|" + input.clientHeight + "|" + input.offsetTop + "|" + input.offsetLeft;
       if (key !== hlKey || hl.hidden) {
         hlKey = key;
         var cs = getComputedStyle(input);
         CHEP.forEach(function (p) { hl.style[p] = cs[p]; });
-        hl.style.top = input.offsetTop + "px";
-        hl.style.left = input.offsetLeft + "px";
+        hl.style.top = (input.offsetTop + input.clientTop) + "px";
+        hl.style.left = (input.offsetLeft + input.clientLeft) + "px";
         hl.style.width = input.clientWidth + "px";
         hl.style.height = input.clientHeight + "px";
         hl.innerHTML = esc(v.slice(0, r.start)) + '<mark class="ci-cmd">' + esc(v.slice(r.start, r.end)) + "</mark>" +

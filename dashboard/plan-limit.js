@@ -73,9 +73,31 @@
   var LOC = function () { return (window.JavisI18n && window.JavisI18n.locale()) || "vi-VN"; };
   var data = null, provider = "", model = "", busy = null, lastFetch = 0, names = {};
 
+  // Antigravity keeps one allowance per model group (Gemini Models, Claude and GPT models, Gemini 4 Argon). The ring
+  // follows the group of the model in use; the popover lists every group.
+  function agyKey(m) {
+    m = String(m || "").toLowerCase();
+    return /claude|gpt/.test(m) ? "claude" : (/argon/.test(m) ? "argon" : "gemini models");
+  }
+  function agyForModel(d, m) {
+    var key = agyKey(m), out = Object.assign({}, d), top = -1;
+    ["five_hour", "seven_day"].forEach(function (k) { delete out[k]; });
+    d.nhom.forEach(function (g) {
+      if (String(g.nhom || "").toLowerCase().indexOf(key) < 0) return;
+      var pct = 100 - g.con_lai;
+      out[g.cua_so] = { pct: pct, resets_at: g.resets_at, moi: !!g.resets_at && g.resets_at * 1000 <= Date.now() };
+      top = Math.max(top, pct);
+    });
+    if (top < 0) return d;
+    var n = data && data.nguong;
+    out.max = out.meter_max = top;
+    out.muc = out.meter_muc = level(top, n && n.canh_bao, n && n.sat);
+    return out;
+  }
   function cur() {
     var b = brainOf(provider, data && data.plan);
     var d = b && data ? data[b] : null;
+    if (b === "agy" && d && d.nhom && d.nhom.length) d = agyForModel(d, model);
     return { brain: b, d: d, het: !!(d && hetApplies(d.het, model)) };
   }
   function resetText(w) {
@@ -167,6 +189,22 @@
       var rs = r.querySelector(".lim-reset");
       if (rs) rs.textContent = resetText(ws[i]);
     });
+    var raw = c.brain === "agy" && data && data.agy && data.agy.nhom;
+    if (raw && raw.length) {
+      var order = [], by = {};
+      raw.forEach(function (g) { if (!by[g.nhom]) { by[g.nhom] = {}; order.push(g.nhom); } by[g.nhom][g.cua_so] = g.con_lai; });
+      var box = document.createElement("div");
+      box.className = "lim-groups";
+      order.forEach(function (name) {
+        var p = document.createElement("p"), g = by[name], parts = [];
+        if (g.five_hour != null) parts.push(tw("lim.session") + " " + g.five_hour + "%");
+        if (g.seven_day != null) parts.push(tw("lim.week") + " " + g.seven_day + "%");
+        p.className = "lim-grp";
+        p.textContent = name + ": " + parts.join(" · ");
+        box.appendChild(p);
+      });
+      pop.querySelector(".lim-at").before(box);
+    }
     var at = new Date((d.at || 0) * 1000);
     pop.querySelector(".lim-at").textContent = tw("lim.at", { time: at.toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit" }) +
       (Date.now() - at.getTime() > 86400000 ? " " + at.toLocaleDateString(LOC()) : "") });

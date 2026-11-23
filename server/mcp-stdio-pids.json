@@ -1,1 +1,1 @@
-{"50d5c45ec598": {"pid": 6040, "args": ["-y", "--prefer-offline", "https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.11.0", "mcp", "start"], "server_pid": 7380, "server_start": "", "owner": "0bc828171c6b4c81a62812862bb71b79", "ts": 1794806271.791188}}
+{"50d5c45ec598": {"pid": 3108, "args": ["-y", "--prefer-offline", "https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.14.0", "mcp", "start"], "server_pid": 4540, "server_start": "", "owner": "cf511ae0a4244fae8a15c3d9f81e07d5", "ts": 1795417103.527827}}

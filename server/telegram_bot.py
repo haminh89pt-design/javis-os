@@ -850,11 +850,12 @@ class TelegramBot(HangLuot):
         return bool(chat and policy and policy(chat))
 
     async def _tg_call(self, client, method, payload=None, *, important=False, files=None, data=None,
-                       retry_connect=False):
+                       retry_connect=False, retry_429=None):
         """One Bot API call with the stage A3 rules. Returns Telegram's JSON as a dict, never raises.
 
-        - 429: an important call (final answer, file) waits exactly `retry_after` (up to MAX_RETRY_AFTER_S) and
-          tries again; a status edit gives up at once, because it runs inside the engine's progress callback.
+        - 429: an important call (final answer, file) or an explicit `retry_429=True` send waits exactly
+          `retry_after` (up to MAX_RETRY_AFTER_S) and tries again; a status edit gives up at once, because it runs
+          inside the engine's progress callback.
         - Network error or 5xx: an important call retries IMPORTANT_RETRIES times with a growing pause; anything
           else returns at once. The returned dict then carries `_network` (or `_rate_limited`) so the caller knows
           a plain-text resend would fail the same way.
@@ -872,10 +873,13 @@ class TelegramBot(HangLuot):
                     data = {**message, "disable_notification": "true"}
                 else:
                     payload = {**message, "disable_notification": True}
+        allow_429 = bool(important) if retry_429 is None else bool(retry_429)
         tries = IMPORTANT_RETRIES + 1 if important else 1
         connect_tries = max(tries, CONNECT_RETRIES + 1) if retry_connect else tries
+        rate_tries = max(tries, 2) if allow_429 else tries
+        max_attempts = max(connect_tries, rate_tries)
         last = {"ok": False, "description": "no attempt"}
-        for i in range(connect_tries):
+        for i in range(max_attempts):
             kw = {"files": files, "data": data} if files is not None else {"json": payload}
             if files is None and isinstance(client, _ASYNC_CLIENT_CLS):
                 kw["timeout"] = _send_timeout()
@@ -914,7 +918,7 @@ class TelegramBot(HangLuot):
                 except (TypeError, ValueError):
                     wait = 1.0
                 d["_rate_limited"] = True
-                if important and wait <= MAX_RETRY_AFTER_S and i + 1 < tries:
+                if allow_429 and wait <= MAX_RETRY_AFTER_S and i + 1 < rate_tries:
                     print(f"[telegram {method}] 429, waiting {wait:.0f}s", file=sys.stderr)
                     await asyncio.sleep(wait)
                     continue
@@ -1023,7 +1027,7 @@ class TelegramBot(HangLuot):
                     payload["text"] = formatted_text
                     payload["parse_mode"] = pmode
                 d = await self._tg_call(client, "sendMessage", payload, important=important,
-                                        retry_connect=True)
+                                        retry_connect=True, retry_429=True)
                 if d.get("ok"):
                     if not self.giau_trang_thai and base.get("reply_markup"):
                         try:
@@ -2574,8 +2578,10 @@ class TelegramBot(HangLuot):
 
                 _fwd = str(meta.get("forwarded_from") or "").strip()
 
-                async def _nap_media(_m=msg, _f=_fwd):
+                async def _nap_media(_m=msg, _f=_fwd, _meta=meta):
                     ing = await self._ingest_attachment(client, _m) or ""
+                    if _m.get("_video_path") and not _meta.get("video_path"):
+                        _meta["video_path"] = _m["_video_path"]
                     out_txt = _caption_command_text(ing, _m.get("caption"))
                     if _f and out_txt and not out_txt.startswith("/"):
                         out_txt = f"[Chuyển tiếp từ {_f}]\n{out_txt}"
@@ -2591,8 +2597,10 @@ class TelegramBot(HangLuot):
                 _txt_goc = text
                 _fwd = str(meta.get("forwarded_from") or "").strip()
 
-                async def _nap_anh_rep(_ar=media_rep, _tg=_txt_goc, _f=_fwd):
+                async def _nap_anh_rep(_ar=media_rep, _tg=_txt_goc, _f=_fwd, _meta=meta):
                     phu = await self._ingest_attachment(client, _ar) or ""
+                    if _ar.get("_video_path") and not _meta.get("video_path"):
+                        _meta["video_path"] = _ar["_video_path"]
                     combined = (_tg + "\n" + phu) if phu else _tg
                     if _f and not combined.startswith("/"):
                         combined = f"[Chuyển tiếp từ {_f}]\n{combined}"
@@ -2674,11 +2682,13 @@ class TelegramBot(HangLuot):
             cap = (cap_msg.get("caption") or "").strip()
             parts = []
             for m in msgs:
-                t = await self._ingest_attachment(client, {k: v for k, v in m.items() if k != "caption"})
+                m_no_cap = {k: v for k, v in m.items() if k != "caption"}
+                t = await self._ingest_attachment(client, m_no_cap)
                 if t:
                     parts.append(t)
-                if m.get("_video_path") and not cap_msg.get("_video_path"):
-                    cap_msg["_video_path"] = m["_video_path"]
+                vp = m_no_cap.get("_video_path") or m.get("_video_path")
+                if vp and not cap_msg.get("_video_path"):
+                    cap_msg["_video_path"] = vp
             ingested = "\n".join(parts)
             if cap.startswith("/"):
                 text = cap + ("\n" + ingested if ingested else "")

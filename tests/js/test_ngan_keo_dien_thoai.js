@@ -62,7 +62,7 @@ function El(id) {
 }
 El.prototype.addEventListener = function (t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); };
 El.prototype.fire = function (t, ev) { (this.listeners[t] || []).forEach(function (f) { f(ev || { target: { closest: function () { return null; } } }); }); };
-var els = { navToggle: new El("navToggle"), navBackdrop: new El("navBackdrop") };
+var els = { navToggle: new El("navToggle"), navBackdrop: new El("navBackdrop"), graphSource: new El("graphSource") };
 var body = new El("body");
 var now = 1000;
 var mqListeners = [];
@@ -91,6 +91,9 @@ check("bấm lại nút menu thì đóng", !open());
 els.navToggle.fire("click"); now += 10;
 (docListeners.keydown || []).forEach(function (f) { f({ key: "Escape" }); });
 check("phím Esc đóng ngay, không chờ", !open());
+els.navToggle.fire("click"); now += 500;
+els.graphSource.fire("change");
+check("đổi brain trên điện thoại thì tự đóng ngăn kéo", !open() && els.navBackdrop.hidden === true);
 els.navToggle.fire("click"); now += 500;
 mqListeners.forEach(function (f) { f(); });
 check("trình duyệt báo đổi khổ mà vẫn là điện thoại: ngăn kéo không tự đóng", open());

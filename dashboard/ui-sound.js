@@ -59,6 +59,16 @@
       ARP = [2637, 3136, 3520, 4186, 5274];                                    // then glass chimes as it melts
       for (i = 0; i < ARP.length; i++) sfxTone(ac, out, ARP[i], t + 0.17 + i * 0.055, 0.45, "sine", 0.09);
       sfxPlay(ac, dest, "lit", t + 0.42);                                       // and the fire comes back
+    } else if (kind === "msg") {
+      // A new notice in the bell (owner, 22/11/2026: "ring like a phone's message tone"): a bright two-note chime, then a
+      // softer echo of it, loud enough to hear across the room.
+      out.gain.value = 0.8;
+      var NOTES = [[1319, 0], [1760, 0.13], [1319, 0.42], [1760, 0.55]];
+      for (i = 0; i < NOTES.length; i++) {
+        var v = i < 2 ? 0.34 : 0.16;
+        sfxTone(ac, out, NOTES[i][0], t + NOTES[i][1], 0.38, "sine", v);
+        sfxTone(ac, out, NOTES[i][0] * 2, t + NOTES[i][1], 0.2, "triangle", v * 0.25);
+      }
     } else if (kind === "cel") {
       ARP = [523, 659, 784, 1047];
       for (i = 0; i < ARP.length; i++) sfxTone(ac, out, ARP[i], t + i * 0.09, i === 3 ? 0.9 : 0.32, "triangle", 0.21);
@@ -72,6 +82,17 @@
     var ac = audioCtx(); if (!ac) return;
     try { sfxPlay(ac, ac.destination, kind, ac.currentTime + 0.01); } catch (e) { /* no sound is fine */ }
   }
+  // A notice ring: same on/off switch, but it also sounds on a tab in the background, the very moment a notice matters.
+  function ring(kind) {
+    if (!on()) return;
+    var ac = audioCtx(); if (!ac) return;
+    try { sfxPlay(ac, ac.destination, kind || "msg", ac.currentTime + 0.01); } catch (e) { /* no sound is fine */ }
+  }
+  // Browsers keep audio locked until the first tap or key press; unlock it then, so a later ring is not swallowed.
+  function unlock() { if (AC_ !== false) audioCtx(); }
+  ["pointerdown", "keydown", "touchstart"].forEach(function (ev) {
+    document.addEventListener(ev, unlock, { capture: true, passive: true });
+  });
   // The button says what is true NOW (like the light/dark one): a speaker with waves when on, crossed out when off.
   function sync() {
     var b = document.getElementById("soundToggle");
@@ -98,7 +119,7 @@
     window.addEventListener("javis:i18n", sync);
     window.addEventListener("storage", function (e) { if (e.key === KEY) sync(); });   // other tabs follow
   }
-  window.JavisSound = { on: on, set: set, play: play, _sfxPlay: sfxPlay };
+  window.JavisSound = { on: on, set: set, play: play, ring: ring, _sfxPlay: sfxPlay };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 })();

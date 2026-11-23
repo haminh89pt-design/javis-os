@@ -150,6 +150,10 @@
     if (railEl) railEl.addEventListener("click", function (e) {
       if (e.target.closest(".rail-item") && mq.matches) closeNav();  // chọn mục điều hướng -> đóng
     });
+    var graphSource = document.getElementById("graphSource");
+    if (graphSource) graphSource.addEventListener("change", function () {
+      if (mq.matches) closeNav();  // đổi brain xong -> đóng ngăn kéo để không che giao diện
+    });
 
     // ---- 6) Bung/thu khoang não (mobile-only) ----
     // Khoang não trên điện thoại chỉ cao hơn 200px một chút. Kể cả sau khi đã siết lề canh

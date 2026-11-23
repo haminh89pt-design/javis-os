@@ -56,6 +56,7 @@ class ChatJob:
     text: str = ""
     runtime_task_id: str = ""
     runtime_step_id: str = ""
+    brain: str = ""
 
 
 class ChatRuntime:
@@ -110,10 +111,13 @@ class ChatRuntime:
         return fut
 
     def register_job(self, session_id: str, task: asyncio.Task, tag: str,
-                     runtime_task_id: str = "", runtime_step_id: str = "", turn: Optional[dict] = None) -> None:
+                     runtime_task_id: str = "", runtime_step_id: str = "", turn: Optional[dict] = None,
+                     brain: str = "") -> None:
+        b = str(brain or (turn.get("brain") if isinstance(turn, dict) else "") or "")
         self._jobs[session_id] = ChatJob(
             task=task, tag=tag,
             runtime_task_id=runtime_task_id, runtime_step_id=runtime_step_id,
+            brain=b,
         )
         # Before the task can run (no await since it was created), so the row exists before the job can end.
         if turn is not None and self.on_start is not None:
@@ -178,6 +182,8 @@ class ChatRuntime:
                     item["task_id"] = job.runtime_task_id
                 if job.runtime_step_id:
                     item["step_id"] = job.runtime_step_id
+                if job.brain:
+                    item["brain"] = job.brain
                 out.append(item)
         return out
 
@@ -186,6 +192,8 @@ class ChatRuntime:
         session_id = str(event.get("session_id") or "")
         job = self.get_job(session_id) if session_id else None
         if job:
+            if job.brain and "brain" not in event:
+                event = {**event, "brain": job.brain}
             kind = event.get("type")
             if kind == "stream":
                 job.text += str(event.get("content") or "")

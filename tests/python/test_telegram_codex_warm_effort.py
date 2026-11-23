@@ -97,6 +97,30 @@ try:
     _slots["k"] = _Slot(_fp("high"))
     check("chưa có thread (lượt đầu): không đụng", main._tg_codex_keep_warm_effort(_Cli("low", session_id=None)) is None)
     check("không có mức -c: không đụng", main._tg_codex_keep_warm_effort(_Cli(None)) is None)
+
+    # Thứ tự thật trong production (`_codex_do_sau` trước `_codex_fast`) + `hub_turn=True` có `turn_key`:
+    # trước bản vá 2026-11-21, `_fingerprint` để sót `-c` trần của `turn_key` và helper đẩy
+    # `model_reasoning_effort=` xuống sau `service_tier=` khiến mọi lượt Telegram đều lệch vân tay.
+    c_prod_hi = _Cli("medium")
+    c_prod_hi.hub_turn = True
+    c_prod_hi.extra_config = ["model_reasoning_effort=medium", "service_tier=default"]
+    fp_hub = codex_steer._fingerprint(
+        c_prod_hi,
+        codex_steer._args(c_prod_hi, 'mcp_servers.javis.http_headers.X-Javis-Turn="lane-abc"'),
+    )
+    fp_no_key = codex_steer._fingerprint(c_prod_hi, codex_steer._args(c_prod_hi, None))
+    check("hub turn_key: _fingerprint bỏ trọn cặp -c + turn_key nên khớp _args(cli, None)",
+          fp_hub == fp_no_key, (fp_hub[:12], fp_no_key[:12]))
+
+    _slots["k"] = _Slot(fp_hub)
+    c_prod_lo = _Cli("low")
+    c_prod_lo.hub_turn = True
+    c_prod_lo.extra_config = ["model_reasoning_effort=low", "service_tier=default"]
+    r_prod = main._tg_codex_keep_warm_effort(c_prod_lo)
+    check("thứ tự production (effort trước service_tier) + hub turn_key: giữ được warm slot",
+          r_prod == ("low", "medium")
+          and c_prod_lo.extra_config == ["model_reasoning_effort=medium", "service_tier=default"],
+          (r_prod, c_prod_lo.extra_config))
 finally:
     warm_pool.POOL.peek = _peek_cu
 

@@ -1,9 +1,13 @@
 """Stage A1: slow commands and inline callbacks must not block other chats or /stop."""
 from _paths import ROOT, SERVER  # noqa: E402,F401
 import asyncio
+import os
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
+
+os.environ.setdefault("JAVIS_STATE_DIR", tempfile.mkdtemp(prefix="javis-tgcmdnb-"))
 
 import httpx
 

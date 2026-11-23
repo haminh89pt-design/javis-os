@@ -102,7 +102,7 @@ check("không có gì để nói thì im, không bịa lý do",
       main._vi_sao_khong_co_model("anthropic-cli", _m) == "")
 
 # Lý do phải ĐI RA TỚI người dùng, không dừng ở server.
-_r = asyncio.get_event_loop().run_until_complete(
+_r = asyncio.run(
     main.provider_models_index("openai-oauth", refresh=True))
 check("/provider/models trả kèm lý do khi danh sách rỗng",
       _r.get("live") is False and bool(_r.get("error")), _r)
@@ -141,7 +141,7 @@ def _bot(commands=None):
 
 _b = _bot()
 _cl = _FakeClient({"ok": True})
-asyncio.get_event_loop().run_until_complete(_b._day_menu_lenh(_cl))
+asyncio.run(_b._day_menu_lenh(_cl))
 _scopes = [(g.get("scope") or {}).get("type", "default") for _, g in _cl.goi]
 check("đặt menu cho CẢ BA phạm vi, không chỉ mặc định",
       _scopes == ["default", "all_private_chats", "all_group_chats"], _scopes)
@@ -154,7 +154,7 @@ check("đặt trót lọt thì không báo lỗi gì", _b.loi_menu_lenh == "")
 # Telegram từ chối = HTTP 200 + ok:false. Đây đúng là chỗ bản cũ nuốt mất.
 _b2 = _bot()
 _cl2 = _FakeClient({"ok": False, "description": "BOT_COMMAND_INVALID"})
-asyncio.get_event_loop().run_until_complete(_b2._day_menu_lenh(_cl2))
+asyncio.run(_b2._day_menu_lenh(_cl2))
 check("CANARY: ok:false (HTTP 200, không có exception) vẫn bị bắt là hỏng",
       bool(_b2.loi_menu_lenh) and "BOT_COMMAND_INVALID" in _b2.loi_menu_lenh, _b2.loi_menu_lenh)
 check("câu báo nói rõ hậu quả: bot vẫn chạy, chỉ là không tự sổ danh sách",
@@ -167,7 +167,7 @@ class _ClientNo:
 
 
 _b3 = _bot()
-asyncio.get_event_loop().run_until_complete(_b3._day_menu_lenh(_ClientNo()))
+asyncio.run(_b3._day_menu_lenh(_ClientNo()))
 check("mạng rớt cũng vào cùng một chỗ báo lỗi, không nổ ra ngoài",
       "OSError" in _b3.loi_menu_lenh)
 
@@ -188,7 +188,7 @@ check("thẻ bot chuyên trách hiện lỗi đó",
 # Bot chuyên trách vẫn phải giữ menu RIÊNG của khách, không bị kéo về menu quản trị.
 _b4 = _bot(commands=[{"command": "help", "description": "Bot này giúp được gì"}])
 _cl4 = _FakeClient({"ok": True})
-asyncio.get_event_loop().run_until_complete(_b4._day_menu_lenh(_cl4))
+asyncio.run(_b4._day_menu_lenh(_cl4))
 check("CANARY: menu truyền riêng vào không bị thay bằng menu quản trị",
       all(len(g["commands"]) == 1 for _, g in _cl4.goi))
 

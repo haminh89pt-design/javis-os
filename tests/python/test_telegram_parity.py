@@ -194,8 +194,10 @@ async def _retry():
     return c.calls, waited
 
 calls, waited = run(_retry())
-check("429: waits retry_after and the SAME (Markdown) message goes again",
-      waited == [3] and len(calls) == 2 and all(x[1].get("parse_mode") == "MarkdownV2" for x in calls), (calls, waited))
+check("429: waits retry_after and the SAME formatted message goes again",
+      waited == [3] and len(calls) == 2
+      and all(x[1].get("parse_mode") in ("HTML", "MarkdownV2") for x in calls)
+      and calls[0][1].get("parse_mode") == calls[1][1].get("parse_mode"), (calls, waited))
 parts = tb._chunks(("Đoạn một **đậm**.\n\n" * 400))
 check("long answers split under the limit", all(len(x) <= tb.MAX_CHUNK for x in parts) and len(parts) > 1)
 check("split at paragraph breaks, never through **bold**", all(x.count("**") % 2 == 0 for x in parts))
