@@ -5480,7 +5480,7 @@ async def _fast_path_core(plan, provider: str, api_key: str, model: str, reasoni
         "policy_version": plan.policy_version,
     })
     _fp_msgs = list(plan.messages)
-    if (channel == "telegram" and provider in _TG_HUMAN_STYLE_PROVIDERS and _fp_msgs
+    if (channel_context.wants_human_style(channel) and _fp_msgs
             and _fp_msgs[0].get("role") == "system" and isinstance(_fp_msgs[0].get("content"), str)):
         # Small talk is where a stiff AI voice stands out (17/11/2026): the lean capsule gets the texting style too.
         _fp_msgs[0] = {**_fp_msgs[0], "content": _fp_msgs[0]["content"] + "\n".join(channel_context.HUMAN_TEXTING_STYLE)}
@@ -28720,8 +28720,6 @@ class _EngineStreamTimeout(Exception):
         self.seconds = seconds
 
 
-_TG_HUMAN_STYLE_PROVIDERS = ("openai-compat", "deepseek")
-
 _TG_ENGINE_FIRST_TIMEOUT_S = {
     "openai": 30.0,
     "gemini": 30.0,
@@ -29250,9 +29248,9 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             channel, meta, telegram_running=(channel == "telegram"), port=_javis_port(),
             brain_root=_brain_root(brain), session_in_turn=_tg_owner_stable,
             global_summary="" if _tg_owner_stable else _glob_sum,
-            # 17/11/2026: API engines have no Bash, so no curl recipes; flash models get the human texting style.
+            # 17/11/2026: API engines have no Bash, so no curl recipes. 24/11/2026: every model gets the texting style.
             lean=(channel == "telegram" and kind == "api"),
-            human_style=(channel == "telegram" and prov in _TG_HUMAN_STYLE_PROVIDERS))
+            human_style=channel_context.wants_human_style(channel))
         if _tg_owner_stable:
             _pref_parts = []
             _facts_hdr = _turn_facts_header(brain, "", _lang_qd.lang, first=not sess.get("_facts_sent"))
