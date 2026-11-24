@@ -253,6 +253,7 @@ import agent_notify  # 0.205.0: unread and mute for private partner chats
 import steer_inbox  # 0.206.0: messages the owner sends while a turn runs
 import codex_steer  # 0.213.0: Codex chat turns on app-server take those messages mid-way
 import warm_pool  # 0.382.0: engine processes kept warm between the owner's chat turns
+import agy_warm  # 2026-11-24: Antigravity chat turns on a warm agy that resumes its conversation
 import claude_warm  # 0.382.0: Claude Code chat turns on a warm process
 import codex_realtime  # ChatGPT Live: một Codex app-server sống lâu, realtime trên gói ChatGPT (0.65.17)
 import voice_persona  # a voice call from a partner's chat speaks as that partner
@@ -1239,6 +1240,19 @@ def _javis_core_block(session_id: str) -> str:
 # Stable prompt (0.445.0, #975): the clock line points at the per-message header instead of holding the time.
 # The text lives in context_compiler since #1329, so the token-saving path writes the very same line.
 _STABLE_CLOCK_NOTE = context_compiler.STABLE_CLOCK_NOTE
+
+
+def _cold_reason(cold, rotated=False, lost=False) -> str:
+    """The reason a chat turn ran cold, as stored in `engine.first_output`. The engine only knows the turn had no
+    thread to resume ("new_thread"); main knows which of the three it was: Javis rotated a long thread
+    ("thread_rotated"), the old thread was gone and the turn was retried ("thread_lost"), or the chat is new
+    ("new_chat"). Any other reason (idle_expired, config_changed, evicted...) is kept as the engine gave it."""
+    reason = str(cold or "unknown")
+    if lost:
+        return "thread_lost"
+    if reason == "new_thread":
+        return "thread_rotated" if rotated else "new_chat"
+    return reason
 
 
 def _with_turn_context(cli, plan, prompt, sysprompt):
@@ -4752,14 +4766,29 @@ async def _cli_sub_doc(g, prompt, model):
     """Một lượt engine CLI (Antigravity hoặc Grok) -> hợp đồng sự kiện của `_api_stream`.
 
     Dùng chung được vì hai engine đã phát cùng một hợp đồng {tool_call, final, usage, error};
-    viết lại là hai bản dễ lệch nhau."""
+    viết lại là hai bản dễ lệch nhau.
+
+    2026-11-24: the engines' `delta` pieces go out as `text` as they come, the way
+    `_claude_sub_doc` streams Claude Code. Before, this path dropped them and even a one-line
+    answer appeared only once the CLI had exited. `final` then only adds what the pieces did not
+    carry (a warning the engine appends at the end), never the whole answer a second time."""
     yield {"type": "meta", "model": model}
+    streamed = ""
     async for ev in g.query(prompt):
         et = ev.get("type")
-        if et == "final":
+        if et == "delta":
             txt = ev.get("content") or ""
             if txt:
+                streamed += txt
                 yield {"type": "text", "content": txt}
+        elif et == "final":
+            txt = ev.get("content") or ""
+            if txt and not streamed:
+                yield {"type": "text", "content": txt}
+            elif txt:
+                shown = streamed.strip()
+                if txt.startswith(shown) and txt[len(shown):].strip():
+                    yield {"type": "text", "content": txt[len(shown):]}
         elif et == "tool_call":
             yield {"type": "tool_call", "tool": ev.get("name") or "",
                    "detail": tool_label.chi_tiet(ev), **turn_plan.fields(ev),
@@ -6019,12 +6048,16 @@ def _cli_do_sau_khac(cli, mod, reasoning, message):
 
     Chốt chặn ĐẦU TIÊN cho ca "model tự mang mức nghĩ trong tên" (Antigravity:
     `gemini-3.8-flash-medium`): với model đó, cờ `--effort` đúng cú pháp vẫn làm CLI thoát mã 1
-    kèm "conflicts with --effort", mất trọn lượt chat. Nên hỏi module trước, và rơi về câu nhắc
-    trong prompt y như mọi bản CLI không có cờ - chọn model coi như đã chọn mức nghĩ rồi.
+    kèm "conflicts with --effort", mất trọn lượt chat. Nên hỏi module trước.
+
+    Such a model gets the message untouched (owner's measurement, 2026-11-24): picking
+    `gemini-4-hydrogen-high` already picked the depth, and the old fallback that appended the
+    "think it through" line on top tripled its thinking tokens (428 -> 1,492) and pushed the first
+    word from 5.4 s to 11.6 s, even for an owner who chose -low or -medium to go fast.
     """
     khoa = getattr(mod, "model_khoa_effort", None)
     if khoa and khoa(getattr(cli, "model", "") or ""):
-        return _nhac_suy_nghi(reasoning, message)
+        return message
     co = _co_effort_lui(mod, reasoning)
     if co:
         try:
@@ -6889,6 +6922,7 @@ async def antigravity_logout():
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
     antigravity_cli.forget_status()
+    warm_pool.POOL.drop_kind(agy_warm.KIND)   # a warm agy keeps the sign-in it started with
     _PROV_MODELS_CACHE.pop("antigravity-cli", None)
     _PIN_LIMITED.pop("antigravity-cli", None)
     try:
@@ -6903,6 +6937,7 @@ async def antigravity_reconnect():
     """Switch the Antigravity card back on and ask `agy` again whether it is signed in."""
     await asyncio.to_thread(cfgmod.update_settings, {"model": {antigravity_cli._OFF_KEY: False}})
     antigravity_cli.forget_status()
+    warm_pool.POOL.drop_kind(agy_warm.KIND)   # a warm agy keeps the sign-in it started with
     _PROV_MODELS_CACHE.pop("antigravity-cli", None)
     d = await asyncio.to_thread(antigravity_cli.auth_status, True)
     return {"ok": True, "connected": bool(d.get("connected")), "error": d.get("error", "")}
@@ -9804,6 +9839,30 @@ def _safe_brain_name(name: str) -> str:
 
 _BRAINS_MD_CAP = 5000       # trần đếm .md mỗi brain cho dropdown chọn brain
 
+# The note count of each brain, remembered for a minute (speed review 2026-11-23). GET /brains counted every brain's
+# .md files again on every call: 302 ms (p95 519 ms) on a real 5,420-note vault, and the dashboard calls it twice while
+# it opens. Memory is one number per brain folder that exists, never per chat. A count can be up to a minute behind a
+# note that was just written; a brain that just appeared is counted at once, and a failed count is never remembered.
+_BRAIN_NOTE_COUNT_TTL_S = 60.0
+_brain_note_counts: dict = {}               # (brain path, cap) -> (count, time.monotonic() of the count)
+_brain_note_counts_lock = __import__("threading").Lock()  # two reads at once (the dashboard's start-up) count each brain once
+
+
+def _brain_note_count(path: str, cap: int) -> int:
+    """`_count_md(path, cap)`, served from memory while it is fresh. Raises what the count raises."""
+    key = (path, cap)
+    hit = _brain_note_counts.get(key)
+    if hit is not None and 0 <= time.monotonic() - hit[1] < _BRAIN_NOTE_COUNT_TTL_S:
+        return hit[0]
+    with _brain_note_counts_lock:
+        hit = _brain_note_counts.get(key)       # the read that held the lock may just have counted it
+        if hit is not None and 0 <= time.monotonic() - hit[1] < _BRAIN_NOTE_COUNT_TTL_S:
+            return hit[0]
+        started = time.monotonic()
+        count = _count_md(path, cap)
+        _brain_note_counts[key] = (count, started)
+        return count
+
 
 def _list_brains_sync() -> dict:
     """Phần quét đĩa của GET /brains. Tách ra để chạy trong to_thread.
@@ -9831,7 +9890,7 @@ def _list_brains_sync() -> dict:
             if not p.is_dir() or p.name.startswith("."):
                 continue
             try:
-                notes = _count_md(str(p), _BRAINS_MD_CAP)
+                notes = _brain_note_count(str(p), _BRAINS_MD_CAP)
             except Exception:
                 notes = 0
             try:
@@ -9845,6 +9904,10 @@ def _list_brains_sync() -> dict:
                         "is_default": is_default})
     except Exception as e:
         return {"dir": str(base), "brains": [], "error": str(e)}
+    # Counts of brains that are gone are dropped, so the memory never outgrows the list of brains.
+    listed = {b["path"] for b in out}
+    for key in [k for k in list(_brain_note_counts) if k[0] not in listed]:
+        _brain_note_counts.pop(key, None)
     # 0.431.0: the owner's order first (brain picker, Reorder), then by display label read like a person does.
     try:
         order = (cfgmod.read_settings() or {}).get(brain_order.SETTINGS_KEY) or []
@@ -16877,6 +16940,9 @@ async def _nhan_nuoi_tien_trinh(tag: str, brain: str, owner_chat: str, final_tex
         # Còn nhóm sống thì đợi một nhịp ân hạn: tiến trình phụ của engine (MCP stdio) hay nán
         # lại vài trăm mili giây rồi mới thoát; nhận nuôi ngay là báo nhầm. Không có gì sống
         # thì không đợi, lượt thường không chậm thêm chút nào.
+        # An engine that answered before exiting (Antigravity) is waited for first, so its own
+        # shutdown is never taken for left-behind work. The answer is already on screen by now.
+        await asyncio.to_thread(tien_trinh_nen.wait_engine_exit, tag)
         if tien_trinh_nen.co_nhom_song(tag):
             await asyncio.sleep(2.0)
         hua = bool(background_status.detect_promise(final_text or ""))
@@ -21366,23 +21432,42 @@ async def _chat_socket(ws):
             _t_turn0 = time.monotonic()
             _first_out = {}
 
+            def _note_warm(ev):
+                """What the engine said once the message was sent: served warm, or cold and why (2026-11-23)."""
+                _first_out["warm"] = bool(ev.get("warm"))
+                _first_out["opened_ahead"] = bool(ev.get("opened_ahead"))
+                _first_out.pop("cold", None)
+                _first_out.pop("cold_parts", None)
+                if not _first_out["warm"]:
+                    _first_out["cold"] = _cold_reason(ev.get("cold"), rotated=_first_out.get("rotated"),
+                                                      lost=_first_out.get("lost"))
+                    if ev.get("cold_parts"):
+                        _first_out["cold_parts"] = list(ev["cold_parts"])
+
             def _note_first_output(engine_name, warm=None):
                 """0.382.0: how long the owner waited for the engine's first sign of life (text, tool or error), and
-                whether a warm process served it. Once per turn; the numbers behind the speed work."""
+                whether a warm process served it. Once per turn; the numbers behind the speed work.
+                2026-11-23: a cold turn also says why, so the next speed fix aims at the real cause."""
                 if "ms" in _first_out:
                     if warm is not None:
                         _first_out["warm"] = warm
                     return
                 _first_out["ms"] = int((time.monotonic() - _t_turn0) * 1000)
                 _first_out.setdefault("warm", bool(warm))
+                _payload = {"engine": engine_name, "ms": _first_out["ms"], "warm": _first_out["warm"]}
+                if _first_out["warm"] and _first_out.get("opened_ahead"):
+                    _payload["opened_ahead"] = True     # a new thread, served by the process opened ahead for it
+                if not _first_out["warm"] and _first_out.get("cold"):
+                    _payload["cold"] = _first_out["cold"]
+                    if _first_out.get("cold_parts"):
+                        _payload["cold_parts"] = _first_out["cold_parts"]
                 try:
-                    _CONTEXT_RUNTIME.record_runtime_event(
-                        runtime_trace, "engine.first_output",
-                        {"engine": engine_name, "ms": _first_out["ms"], "warm": _first_out["warm"]})
+                    _CONTEXT_RUNTIME.record_runtime_event(runtime_trace, "engine.first_output", _payload)
                 except Exception:  # noqa: BLE001 - a timing note must never break a turn
                     pass
                 print(f"[turn timing] {conv_sid[:12]} engine={engine_name} first_output_ms={_first_out['ms']} "
-                      f"warm={_first_out['warm']}", file=sys.stderr)
+                      f"warm={_first_out['warm']}"
+                      + (f" cold={_payload['cold']}" if _payload.get("cold") else ""), file=sys.stderr)
             # 0.190.0: what the brain's memory looks like before the turn, for the "Đã nhớ · Hoàn tác" line and the
             # empty-claim check after it (memory_receipt).
             # Users, 07/11/2026: these walks run in a thread. A brain on a synced drive (Google Drive, OneDrive) can
@@ -21802,14 +21887,19 @@ async def _chat_socket(ws):
                 steer_inbox.INBOX.set_live(conv_sid, False)   # 0.206.0: one-shot CLI, messages wait for the end
                 # ===== Gói Google qua ANTIGRAVITY CLI (`agy`) - tool native + MCP hub =====
                 #
-                # CỐ Ý chưa nối lại mạch hội thoại của CLI như nhánh Gemini/Codex ngay trên.
-                # `agy` có `--conversation <uuid>`, nhưng chưa ai đo được nó trên máy thật, mà
-                # lưu một id sai vào SQLite thì lượt sau nối vào mạch không tồn tại và hỏng câm.
-                # Nên mỗi lượt mở mạch mới và mồi lại bằng transcript đã lưu - tốn token hơn
-                # nhưng KHÔNG mất ngữ cảnh. Đo được cờ đó rồi thì nâng lên đúng khuôn Gemini.
+                # 2026-11-24 (agy 1.5.15, measured): the chat resumes agy's own conversation
+                # (`--conversation`) on a process kept warm between turns (agy_warm.py, warm_pool). The
+                # instructions and the transcript go only into the FIRST message of a thread; a continued
+                # thread gets the per-turn facts and the new message. agy opens a new conversation without
+                # a word for an id it does not know, so agy_warm checks the id in `init` before sending and
+                # falls back to the whole context. JAVIS_AGY_RESUME=0 restores one process per turn.
                 actual_model = api_model or None
+                # Stable prompt (#975) for plain chats, as on the Claude Code lane: the clock and the
+                # session line travel in the per-turn header, since a continued thread keeps its first
+                # message's prompt.
+                _a_stable = not _persona
                 sysprompt, _sub_plan = await _subscription_system_prompt(
-                    "antigravity-cli", actual_model or "", kind)
+                    "antigravity-cli", actual_model or "", kind, stable=_a_stable)
                 acli = antigravity_cli.AntigravityCLI(cwd=_cwd_luot_chat(_row0, brain), model=actual_model,
                                                       tag=turn_tag, instructions=sysprompt)
                 acli.mode = _muc_quyen_luot_chat(_row0, user_message)
@@ -21828,29 +21918,73 @@ async def _chat_socket(ws):
                         "model": actual_model or "", "session_id": conv_sid,
                         **_ctx_frame(runtime_trace, _ctx_in, _ctx_cache)}))
                 else:
+                    _a_thread = ((_row0.get(sessions.AGY_THREAD_COLUMN) or "").strip()
+                               if agy_warm.enabled() else "")
+                    if _a_thread and compaction.nen_mach_thue_bao(
+                            _row0.get("last_input_tokens"), msg_count=_row0.get("msg_count"),
+                            rotated_at=_row0.get("thread_rotated_msg")):
+                        _a_thread = ""
+                        await asyncio.to_thread(store.clear_agy_conversation_id, conv_sid)
+                        await asyncio.to_thread(store.mark_thread_rotated, conv_sid)
+                        _CONTEXT_RUNTIME.record_runtime_event(
+                            runtime_trace, "thread.rotated",
+                            {"engine": "antigravity-cli",
+                             "last_input_tokens": int(_row0.get("last_input_tokens") or 0),
+                             "threshold": compaction.SUBSCRIPTION_THREAD_MAX_TOKENS})
+                        _first_out["rotated"] = True
+                        await ws.send_text(json.dumps({
+                            "type": "tool_call", "tool": "javis_nen_mach",
+                            "content": localefmt.chu("⚙ Mạch hội thoại đã dài, Javis mở mạch mới.",
+                                                     "⚙ The conversation thread got long, Javis started a new one.")}))
+                    acli.session_id = _a_thread or None
+                    acli.stream_turns = True
+                    acli.warm_key = conv_sid     # the process stays for the next turn (warm_pool)
                     _a_cur = _cli_do_sau_khac(acli, antigravity_cli, reasoning, user_message)
                     _a_raw = [{"role": _m["role"], "content": _m["content"]}
                               for _m in (await asyncio.to_thread(store.get_messages, conv_sid))[:-1]
                               if _m["role"] in ("user", "assistant") and _m.get("content")]
-                    # Ngân sách RIÊNG cho agy (xem compaction.AGY_BOOTSTRAP_MAX_CHARS): gói này
-                    # gửi lại nguyên mỗi lượt, và trên Windows nó thành file ngữ cảnh mà model
-                    # phải tự đọc - dài quá là đọc cụt rồi trả lời câu hỏi cũ.
+                    # Ngân sách RIÊNG cho agy (xem compaction.AGY_BOOTSTRAP_MAX_CHARS): a new thread (and
+                    # the one-shot fallback) carries this whole package; on Windows the one-shot path turns
+                    # it into a context file the model must read itself.
                     _a_prompt = compaction.bootstrap_prompt(
                         _a_raw, _a_cur, max_chars=compaction.AGY_BOOTSTRAP_MAX_CHARS,
                         summary=_row0.get("compact_summary") or "")
+                    if _a_stable:
+                        # First message of a thread: every per-turn fact plus the plan's turn context (#1329).
+                        _a_head = "\n".join(x for x in (
+                            _turn_facts_header(brain, conv_sid or "", _lang_qd.lang, first=True),
+                            getattr(_sub_plan, "turn_context", "") or "") if x)
+                        _a_prompt = (_a_head + "\n" + _a_prompt) if _a_head else _a_prompt
+                        _a_next = _turn_facts_header(brain, conv_sid or "", _lang_qd.lang, first=False)
+                        acli.resume_prompt = (_a_next + "\n" + _a_cur) if _a_next else _a_cur
+                    else:
+                        # An agent chat keeps its own prompt with its own clock: a continued thread only
+                        # needs the send time in front of the message.
+                        acli.resume_prompt = _gio_luot_noi_mach(acli, _a_cur, _lang_qd.lang)
                     _CONTEXT_RUNTIME.observe_payload(
                         runtime_trace,
                         [{"role": "system", "content": sysprompt},
-                         {"role": "user", "content": _a_prompt}],
+                         {"role": "user", "content": acli.resume_prompt if _a_thread else _a_prompt}],
                         provider="antigravity-cli", model=actual_model or "")
                     async for ev in acli.query(_a_prompt):
                         et = ev.get("type")
+                        if et == "session":
+                            # The stream path says whether a warm process served the turn and, if not, why.
+                            _note_warm({"warm": ev.get("warm"), "cold": ev.get("cold")})
+                            continue
+                        if "warm" not in _first_out:
+                            _note_warm({"warm": False, "cold": "one_shot_process"})
+                        _note_first_output("antigravity-cli", _first_out.get("warm"))
                         if et == "tool_call":
                             await ws.send_text(json.dumps({
                                 "type": "tool_call", "tool": ev.get("name", ""),
                                 "detail": tool_label.chi_tiet(ev), **turn_plan.fields(ev),
                                 "content": localefmt.chu(f"⚙ Đang gọi: {ev.get('name', '')}",
                                                          f"⚙ Calling: {ev.get('name', '')}")}))
+                        elif et == "tool_result":
+                            # Marks the step done; without it every step kept spinning until the turn ended.
+                            await ws.send_text(json.dumps({"type": "tool_result",
+                                                           "content": str(ev.get("content") or "")[:200]}))
                         elif et == "delta":
                             # 0.438.6: chữ xem trước, hiện ngay từng mẩu; `final` mới là câu trả lời.
                             if ev.get("content"):
@@ -21859,10 +21993,21 @@ async def _chat_socket(ws):
                         elif et == "final":
                             final_text = ev.get("content") or ""
                         elif et == "usage":
-                            await asyncio.to_thread(store.set_last_input_tokens, conv_sid, int(ev.get("input_tokens") or 0))
+                            # The thread's size at the turn's last model call (input + cached), which the
+                            # rotation check above reads on the next turn.
+                            await asyncio.to_thread(
+                                store.set_last_input_tokens, conv_sid,
+                                int(ev.get("context_tokens") or 0)
+                                or int(ev.get("input_tokens") or 0) + int(ev.get("cached") or 0))
                         elif et == "error":
                             await ws.send_text(_limit_frame(
                                 ev.get("content") or "", "antigravity-cli", actual_model or ""))
+                    # Keep the thread only when it answered on the stream path; a one-shot or failed turn
+                    # leaves the next one to open a new thread with the whole context.
+                    if getattr(acli, "resumable", False) and acli.session_id:
+                        await asyncio.to_thread(store.set_agy_conversation_id, conv_sid, acli.session_id)
+                    elif _a_thread:
+                        await asyncio.to_thread(store.clear_agy_conversation_id, conv_sid)
                     final_text = _chuan_hoa_link_file(_brain_root(brain), final_text)
                     await ws.send_text(json.dumps({
                         "type": "response", "content": final_text, "engine": "antigravity-cli",
@@ -21927,6 +22072,7 @@ async def _chat_socket(ws):
                         _codex_ctx, msg_count=_row0.get("msg_count"),
                         rotated_at=_row0.get("thread_rotated_msg")):
                     stored_codex_thread = ""
+                    _first_out["rotated"] = True
                     await asyncio.to_thread(store.clear_codex_thread_id, conv_sid)
                     await asyncio.to_thread(store.mark_thread_rotated, conv_sid)
                     _CONTEXT_RUNTIME.record_runtime_event(
@@ -21984,7 +22130,7 @@ async def _chat_socket(ws):
                         async for ev in ccli.query(prompt):
                             et = ev["type"]
                             if et == "session":
-                                _first_out["warm"] = bool(ev.get("warm"))
+                                _note_warm({"warm": ev.get("warm"), "cold": ev.get("cold")})
                             else:
                                 _note_first_output("codex", _first_out.get("warm"))
                             if et == "session":
@@ -22053,6 +22199,7 @@ async def _chat_socket(ws):
                                 "the context from saved history.")
                         }))
                         ccli.session_id = None
+                        _first_out["lost"] = True
                         _fallback = compaction.bootstrap_prompt(
                             _codex_raw, _codex_current,
                             summary=_row0.get("compact_summary") or "")
@@ -22449,25 +22596,28 @@ async def _chat_socket(ws):
                 # Cùng luật với Codex: mạch phình quá ngưỡng thì thôi --resume, mở mạch mới.
                 # Claude Code cũng tự quản transcript nên Javis chỉ có đúng con số token vào
                 # của lượt trước làm dấu hiệu.
+                _claude_context = compaction.subscription_context_tokens(_row0, "claude-code")
                 _cli_xoay_mach = bool(cli.session_id) and compaction.nen_mach_thue_bao(
-                    _row0.get("last_input_tokens"), msg_count=_row0.get("msg_count"),
+                    _claude_context, msg_count=_row0.get("msg_count"),
                     rotated_at=_row0.get("thread_rotated_msg"))
                 if _cli_xoay_mach:
                     cli.session_id = None
+                    _first_out["rotated"] = True
                     await asyncio.to_thread(store.mark_thread_rotated, conv_sid)
                     _CONTEXT_RUNTIME.record_runtime_event(
                         runtime_trace, "thread.rotated",
                         {"engine": "claude-code",
-                         "last_input_tokens": int(_row0.get("last_input_tokens") or 0),
+                         "last_input_tokens": _claude_context,
+                         "basis": "last_request" if _row0.get("last_context_provider") == "claude-code" else "turn_total",
                          "threshold": compaction.SUBSCRIPTION_THREAD_MAX_TOKENS})
                     await ws.send_text(json.dumps({
                         "type": "tool_call", "tool": "javis_nen_mach",
                         "content": localefmt.chu(
                             "⚙ Mạch hội thoại đã dài "
-                            f"({int(_row0.get('last_input_tokens') or 0):,} token mỗi lượt), "
+                            f"({_claude_context:,} token), "
                             "Javis mở mạch mới.",
                             "⚙ The conversation thread got long "
-                            f"({int(_row0.get('last_input_tokens') or 0):,} tokens per turn), "
+                            f"({_claude_context:,} tokens), "
                             "Javis started a new one."),
                     }))
                 # Stable prompt (0.445.0, #975): plain chats only. An agent DM keeps its own prompt, which has
@@ -22527,10 +22677,15 @@ async def _chat_socket(ws):
                     """Một lần gọi `claude`. Trả True nếu mạch cũ không còn (resume trượt)."""
                     nonlocal final_text, _streamed, _cli_sid, _cost, _ctx_in, _ctx_cache, _cli_err
                     resume_failed = False
+                    last_request_input = 0
+                    await asyncio.to_thread(store.clear_last_context_input_tokens, conv_sid, "claude-code")
                     async for event in claude_warm.query(cli, prompt, conv_sid):
                         etype = event["type"]
+                        if etype == "request_context":
+                            last_request_input = event.get("input_tokens", 0)
+                            continue
                         if etype == "warm":
-                            _first_out["warm"] = bool(event.get("warm"))
+                            _note_warm(event)
                             continue
                         _note_first_output("claude-code", _first_out.get("warm"))
                         if etype in ("tool_call", "tool_result"):
@@ -22560,6 +22715,8 @@ async def _chat_socket(ws):
                             _cost = event.get("cost_usd")
                             if _cli_sid:
                                 store.set_cli_session_id(conv_sid, _cli_sid)
+                                if last_request_input > 0 and not event.get("is_error") and not event.get("resume_failed"):
+                                    await asyncio.to_thread(store.set_last_context_input_tokens, conv_sid, last_request_input, "claude-code")
                                 # 0.202.0: this chat may be kept warm across a short break (off by default).
                                 try:
                                     if claude_auth.on_plan():
@@ -22601,6 +22758,7 @@ async def _chat_socket(ws):
                             "the context from saved history.")
                     }))
                     cli.session_id = None
+                    _first_out["lost"] = True
                     _cli_raw2 = [{"role": _m["role"], "content": _m["content"]}
                                  for _m in (await asyncio.to_thread(store.get_messages, conv_sid))[:-1]
                                  if _m["role"] in ("user", "assistant") and _m.get("content")]
@@ -22734,6 +22892,17 @@ async def _chat_socket(ws):
             if final_text:
                 await _persist_turn(store, conv_sid, brain, user_message, final_text,
                                     turn_started=(_mem_snap or {}).get("t0") or 0)
+                # 2026-11-23: two weeks of real turns showed 38% of Claude turns cold because Javis had just rotated
+                # the thread, so the process kept for the old thread never matched. The answer is saved, so the
+                # rule the next turn will apply can be read now: when it will rotate, the idle process is swapped
+                # for one opened ahead on a new thread (same slot, old one closed first, no extra RAM).
+                try:
+                    _row_end = await asyncio.to_thread(store.get_session, conv_sid) or {}
+                    if prov == "anthropic-cli" and compaction.next_turn_rotates(compaction.subscription_context_tokens(_row_end, "claude-code"), _row_end.get("msg_count"),
+                                                    _row_end.get("thread_rotated_msg")):
+                        await claude_warm.prepare_new_thread(conv_sid)
+                except Exception as _e:  # noqa: BLE001 - a missed head start only costs the seconds it would save
+                    print(f"[warm new thread] {type(_e).__name__}: {_e}", file=sys.stderr)
                 if not _limit_state.get("quota"):
                     # 20/11/2026: the plan just answered, so an older "ran out" mark on the ring goes (or, when it was
                     # another model's refusal, stays on that model only). Before, only a fresh meter report lifted it,

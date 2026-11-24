@@ -8,6 +8,29 @@ English entries start at 0.66.0. Every earlier release is described in the Vietn
 
 Format: each release is a `## [x.y.z] - date` block, with changes grouped under `### Added / Fixed / Improved / Security`.
 
+## [0.632.0] - 2026-11-24
+### Improved
+- **Antigravity answers as fast as Claude and ChatGPT from the second turn on.** Each chat keeps an Antigravity process running and resumes its own conversation, so later turns neither restart it nor reread all the rules and history: the first word arrives after about 2 to 3 seconds instead of 10 or more.
+- **Antigravity remembers the whole of a long chat,** files it read and commands it ran included, instead of only the last 45,000 characters of history.
+- On Windows a long question no longer detours through a context file. If Antigravity loses the thread, Javis sends the full context again within the same turn; set `JAVIS_AGY_RESUME=0` to go back to the old way.
+
+## [0.631.6] - 2026-11-24
+### Improved
+- **Antigravity answers a few seconds sooner every turn.** The answer is final as soon as the model is done, without waiting 2 to 3 more seconds for Antigravity to shut down; a model with its depth in its name (such as `-high`) no longer gets Javis's extra "think it through" line, so the first word comes nearly twice as fast.
+- **Antigravity's progress block says what each step does:** "Run command: git status", "Read file: wiki/a.md", the real tool name instead of `call_mcp_tool`, and a finished step stops spinning.
+- **Text streams in on Telegram and dedicated bots** with Antigravity or Grok, instead of appearing all at once at the end of the turn.
+
+## [0.631.5] - 2026-11-24
+### Fixed
+- Claude conversations no longer open new threads unnecessarily when a turn uses many tools, helping keep context and the process warm.
+
+## [0.631.4] - 2026-11-23
+### Improved
+- **Javis restarts about 13 seconds faster.** The Docker image now ships its code precompiled, so an update no longer leaves you waiting before you can use it.
+- **The chat turn right after Javis trims a long conversation no longer starts from cold.** Javis opens the new session ahead of time as soon as it knows the next turn needs one. Switch it off with `JAVIS_WARM_NEW_THREAD=0`.
+- **The dashboard opens lighter.** The code for the Partners page, the Skill editor and the Messenger card loads only when you open those pages, about 10% less code to run at start. The three counters on the home screen also stop downloading the whole agent list.
+- **Javis now records why a chat turn had to wait** (new chat, just trimmed, idle too long, settings changed), so the next fix lands on the real slow spot.
+
 ## [0.631.3] - 2026-11-23
 ### Improved
 - **Windows installer signing can be tried with SignPath's test certificate.** The test-signed file is kept on the workflow run for checking, and the release keeps the unsigned file until the production certificate arrives.

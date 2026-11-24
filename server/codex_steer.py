@@ -578,10 +578,13 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
     loop = asyncio.get_running_loop()
     check_warm = bool(warm_key and cli.session_id)
     held = warm_pool.POOL.peek(warm_key) if check_warm else None
-    slot = warm_pool.POOL.take(warm_key, "codex", fp) if check_warm else None
+    why: dict = {}
+    slot = warm_pool.POOL.take(warm_key, "codex", fp, why) if check_warm else None
     if slot is None and check_warm and warm_pool.budget_mb() > 0:
-        _reason = _cold_miss_reason(held, "codex", fp, loop)
+        _reason = why.get("cold") or _cold_miss_reason(held, "codex", fp, loop)
         print(f"[codex warm] {str(warm_key)[:12]}: cold_miss ({_reason})", file=sys.stderr)
+    if slot is None and not why.get("cold"):
+        why["cold"] = "new_thread" if warm_key else "no_key"     # no thread to resume, or a lane that keeps none
     proc = rpc = None
     seen: list = []
     started = False
@@ -673,7 +676,8 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
         # The process tree before any command of this turn: a command that ran and exited leaves it unchanged, so the
         # process can stay warm (13/11/2026: every owner Telegram turn with a shell command made the next one cold).
         tree_before = asyncio.ensure_future(asyncio.to_thread(_descendants, proc.pid)) if warm_key else None
-        yield {"type": "session", "session_id": thread_id, "warm": slot is not None}
+        yield {"type": "session", "session_id": thread_id, "warm": slot is not None,
+               **({} if slot is not None else {"cold": why.get("cold")})}
 
         IDLE = tran_watchdog("JAVIS_CLAUDE_IDLE_TIMEOUT", "0")
         TOOL_IDLE = tran_watchdog("JAVIS_CLAUDE_TOOL_TIMEOUT", "0")

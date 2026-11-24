@@ -6,6 +6,29 @@ Lịch sử phiên bản Javis OS. Bản mới nhất ở trên cùng. Xem ngay 
 
 Định dạng: mỗi phiên bản là một khối `## [x.y.z] - ngày`, bên dưới nhóm thay đổi theo `### Thêm mới / Sửa lỗi / Cải thiện / Bảo mật`.
 
+## [0.632.0] - 2026-11-24
+### Cải thiện
+- **Antigravity trả lời nhanh như Claude và ChatGPT từ lượt thứ hai.** Mỗi cuộc chat giữ một tiến trình Antigravity chạy sẵn và nối tiếp đúng mạch hội thoại, nên lượt sau không phải khởi động lại, không phải đọc lại toàn bộ luật và lịch sử: chữ đầu về sau khoảng 2 đến 3 giây thay vì 10 giây trở lên.
+- **Antigravity nhớ trọn cuộc chat dài,** kể cả file đã đọc và lệnh đã chạy ở các lượt trước, thay vì chỉ thấy 45.000 ký tự lịch sử gần nhất.
+- Trên Windows, câu hỏi dài không còn phải đi vòng qua file ngữ cảnh. Nếu Antigravity làm mất mạch, Javis tự gửi lại đủ ngữ cảnh ngay trong lượt đó; đặt `JAVIS_AGY_RESUME=0` để quay về cách cũ.
+
+## [0.631.6] - 2026-11-24
+### Cải thiện
+- **Antigravity trả lời sớm hơn vài giây mỗi lượt.** Câu trả lời chốt ngay khi model nói xong, không còn đợi Antigravity tự tắt thêm 2 đến 3 giây; với model đã ghi sẵn mức nghĩ trong tên (như `-high`), Javis không chèn thêm câu ép nghĩ, chữ đầu về nhanh gần gấp đôi.
+- **Khối tiến trình của Antigravity ghi rõ từng bước:** "Chạy lệnh: git status", "Đọc file: wiki/a.md", tên công cụ thật thay cho `call_mcp_tool`, và bước nào xong thì thôi quay.
+- **Chữ hiện dần ở Telegram và bot chuyên trách** khi dùng Antigravity hoặc Grok, thay vì đợi hết lượt mới hiện một lần.
+
+## [0.631.5] - 2026-11-24
+### Sửa lỗi
+- Hội thoại Claude ít bị mở luồng mới không cần thiết khi một lượt dùng nhiều công cụ, giúp giữ ngữ cảnh và tiến trình ấm.
+
+## [0.631.4] - 2026-11-23
+### Cải thiện
+- **Javis khởi động lại nhanh hơn khoảng 13 giây.** Bản cài bằng Docker đã biên dịch sẵn mã, nên sau mỗi lần cập nhật không còn phải chờ lâu mới dùng được.
+- **Lượt chat ngay sau khi Javis gom gọn một cuộc dài không còn phải chờ khởi động lại từ đầu.** Javis mở sẵn phiên mới ngay khi biết lượt kế sẽ cần. Tắt bằng `JAVIS_WARM_NEW_THREAD=0`.
+- **Mở dashboard nhẹ hơn.** Mã của trang Cộng sự, trình sửa Skill và thẻ Messenger chỉ tải khi mở tới các trang đó, bớt khoảng 10% mã phải chạy lúc mở. Ba con số đếm ở màn chính cũng thôi tải trọn danh sách agent.
+- **Javis ghi lại vì sao một lượt chat phải chờ lâu** (cuộc mới, vừa gom gọn, để yên quá lâu, đổi cấu hình), để lần sau sửa đúng chỗ chậm.
+
 ## [0.631.3] - 2026-11-23
 ### Cải thiện
 - **Ký số bộ cài Windows chạy thử được với chứng chỉ test của SignPath.** Bản ký thử nằm ở trang lượt chạy để tải về kiểm tra, còn bản phát hành vẫn giữ file chưa ký cho tới khi có chứng chỉ thật.
