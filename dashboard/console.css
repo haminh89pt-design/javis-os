@@ -1373,6 +1373,23 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
 .amb-off-list[hidden], #connNone[hidden] { display: none; }
 #mcpTabDaNoi.searching .conn-guide, #mcpTabDaNoi.searching #ambWrap .mp-empty, #mcpTabDaNoi.searching #ambWrap .amb-hidden { display: none !important; }
 #mcpMessenger:not(:empty) { margin-top: 18px; }
+/* The Javis Gate card (gate-brain.js, #1726): one select, the brain the Gate uses when the outside AI names none.
+   Label and select share one row on a wide screen; on a phone the select takes the whole line under its label. */
+#mcpGate:not(:empty) { margin-top: 12px; }
+.gate-card .prov-head { align-items: center; }
+.gate-open { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+  border-radius: 10px; color: var(--text2); }
+.gate-open:hover, .gate-open:focus-visible { background: var(--surface-2); color: var(--text); }
+.gate-open .ic { width: 18px; height: 18px; }
+.gate-brain-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.gate-brain-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; color: var(--text2); }
+.gate-brain-row .gate-brain-sel { flex: 1 1 220px; max-width: 360px; width: auto; min-width: 0; margin: 0;
+  font-size: 16px; min-height: 44px; }
+.gate-brain-msg:empty { display: none; }
+.gate-brain-msg { margin-top: 8px; }
+@media (max-width: 600px) {
+  .gate-brain-row .gate-brain-sel { flex-basis: 100%; max-width: 100%; }
+}
 .amb-off { opacity: .7; }
 @media (max-width: 700px) {
   .cat-grid { grid-template-columns: 1fr; }
@@ -1884,6 +1901,8 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
   border: 1px solid color-mix(in srgb, var(--danger-ink, #b3261e) 32%, transparent); }
 .pkm-canh.do .pkm-canh-tieu { color: var(--danger-ink, #b3261e); }
 .pkm-canh code { font-size: 12px; overflow-wrap: anywhere; }
+/* What a pack's inbox channel may do: one short line per power, plain bullets on the card's left edge. */
+.pkm-ds { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 .pkm-canh .mp-input { width: 100%; margin-top: 4px; background: var(--sunken);
   border: 1px solid var(--border); color: var(--text); border-radius: 9px; padding: 10px 12px;
   font: inherit; font-size: 14px; }

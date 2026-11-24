@@ -8,6 +8,106 @@ English entries start at 0.66.0. Every earlier release is described in the Vietn
 
 Format: each release is a `## [x.y.z] - date` block, with changes grouped under `### Added / Fixed / Improved / Security`.
 
+## [0.641.0] - 2026-11-24
+### Added
+- **Pin messages to the top of a chat, like Zalo.** A pin bar above the chat shows the newest pin. "+N pinned" opens the whole list, and "..." offers "Move to top" and "Unpin". Tapping a pin goes to that message, even an old one not loaded yet.
+- **Chatbot page:** any message, the customer's or yours, can be pinned. On a computer, hover a message and press the pin beside its time. On a phone, hold the message. A pinned message in a Zalo group survives the trim of old group messages.
+- **Partners and Chat:** pinned answers (the pin under an answer) show in the same pin bar, which stays at the top while the chat scrolls.
+### Fixed
+- **The status line above a Chatbot page chat is no longer half hidden** when its sentence wraps to two lines.
+
+## [0.640.0] - 2026-11-24
+### Added
+- **Conversations get a quick row: All, Messages, Comments.** A Facebook Page no longer mixes comments with Messenger chats, and each choice shows how many chats it holds.
+- **A phone button keeps the customers who left a phone number.** It replaces "Has phone/email" in the Filter menu, and a saved old filter moves over by itself.
+
+## [0.639.1] - 2026-11-24
+### Fixed
+- **Photos and voice messages sent to Zalo Bot no longer turn into 0-byte files.** When Zalo's server does not have the file yet, Javis waits a moment and asks again, still through the server's proxy as before. If it still fails, the bot says plainly it has not seen or heard it and asks the customer to resend, without guessing.
+- **Files and videos sent over Zalo that the Zalo server is still preparing get a few more seconds**, instead of being reported as an expired link.
+- **Videos without a duration in their header are sampled across the whole clip**, not reduced to one frame at the first second.
+
+## [0.639.0] - 2026-11-24
+### Added
+- **Pick the default brain for Javis Gate.** The Javis Gate card on the Connections page has a brain selector: when claude.ai or ChatGPT does not name a brain, it reads and writes this one, instead of whichever brain you touched last. Leave it on "Brain used last" and nothing changes.
+- **Outside AIs write to the right brain.** With several brains, ChatGPT and Claude ask you which one before writing, and every write result says which brain it went to.
+
+## [0.638.1] - 2026-11-24
+### Fixed
+- **Stop now stops for good.** Messages typed while Javis was answering no longer start a new turn right after Stop; their line reads "Not run: the turn was stopped" and they stay in the chat to send again.
+- **The stopped turn's "when done, continue" instruction and the chat's quota auto re-run are dropped too.** Background work keeps running and still reports when it ends; jobs of earlier turns and GitHub fix rounds are left as they were.
+
+## [0.638.0] - 2026-11-24
+### Added
+- **Ask Javis to send images and files to a customer from chat.** Say "send Lan the price list" and Javis takes the image or file already in the brain (for example in `attachments/`) and sends it into that customer's chat, on its own channel, with a message if you want one. Sent images show in the inbox as with the + button.
+- Only files inside the brain in use can be sent, never hidden folders. Messenger keeps its 24-hour rule as for text: past it, Javis says why and sends nothing.
+
+## [0.637.1] - 2026-11-24
+### Fixed
+- **A background job's card in the chat now warns when its result was not checked.** The Tasks page already showed the yellow label, but the card in the chat still showed a green "done".
+
+## [0.637.0] - 2026-11-24
+### Added
+- **Javis hears voice messages when it reads personal Zalo history.** A background job or brain reading `zalo_get_history` now sees what each voice message said, heard by the same ears as Telegram. Each message is heard once, so a job checking every 5 minutes costs nothing extra. Without an ear the message says why, so the sender is asked to type instead of guessed at.
+
+## [0.636.0] - 2026-11-24
+### Added
+- **Store packs can add inbox channels.** A pack listing `provides.channels: [channels/<name>.py]` adds a channel to the Chatbot and Conversations pages without core edits. It loads only while the pack is enabled and its code still matches what the owner agreed to; changed code needs consent again. A pack can never replace a built-in channel, and a broken one only loses itself.
+- **The install screen says what a channel may do.** Before agreeing, the owner sees that the pack adds an inbox channel, receives customer messages and replies under the shop's name, opens a public webhook, and runs code on the server.
+
+## [0.635.1] - 2026-11-24
+### Fixed
+- **Empty background run outputs no longer count as done.** When a non-silent run returns blank output, the job gets one bounded retry and then blocks for review instead of reporting completion.
+- **Unverified acceptance results surface an explicit warning.** When the automatic checker fails or returns invalid output, the completion notice and task card switch to a warning and explain that the result was not verified.
+- **Preset completion criteria still run without preparation.** Jobs created with fixed acceptance criteria are checked against them even when the preparation step did not run.
+
+## [0.635.0] - 2026-11-24
+### Added
+- **A + button in the inbox reply box sends images and files to the customer.** Pick one or more, see them above the box, press Send and they go out on the customer's own channel (Messenger, Telegram, WhatsApp, personal Zalo, Zalo OA, Lark, Slack, WeChat). The typed words go as the caption of the first one. What was sent shows in the chat right away. A Facebook comment takes images; an Instagram comment takes text only, so it has no + button. Up to 25 MB per file.
+### Improved
+- **The reply box hint is shorter**, "Type a reply, Enter to send", so it no longer wraps in a narrow chat.
+- A comment thread's post card is only read again when the chat is opened, not while scrolling back through older messages.
+
+## [0.634.1] - 2026-11-24
+### Fixed
+- **Personal Zalo bots no longer go quiet for 10 minutes after a long answer.** Later parts of the bot's own message were filed as the owner typing, so the bot stepped aside and skipped customers. Customer bots also find an Agent's documents when the path was saved from the drive (computers without sign-in).
+- **Chatbot stats no longer count Javis's own messages as manual replies.** Messages sent with the inbox tool or a Zalo tool count as A.I., and the bot on duty no longer steps aside for them.
+- **Codex can call Javis tools again.** Since Codex 0.163, background jobs on Codex had every hub tool refused; that works now. Background Codex jobs also start when the hub is off.
+- **Notes from claude.ai land in the brain you are using.** Javis Gate no longer opens its notes conversation in the brain of a chat pinned long ago.
+
+## [0.634.0] - 2026-11-24
+### Improved
+- **Antigravity shows its thinking while you wait.** The chat used to sit still for 12 to 18 seconds and then drop the whole answer at once. Now what the model is weighing appears from about second 4 to 7, updates every few seconds, and folds into the steps block.
+- **Chats start and resume about 1 second faster.** Antigravity now runs through `agy`'s ACP mode, and existing chats carry on as before.
+- An older `agy` without ACP keeps the previous way on its own, nothing to do.
+
+## [0.633.3] - 2026-11-24
+### Fixed
+- **Record actual model execution and fallback evidence for background jobs.** Background job records and card payloads now retain the actual provider, model, original provider, and fallback reason across execution, failure, and input-wait paths, and clear stale fallback fields on clean retries.
+
+## [0.633.2] - 2026-11-24
+### Fixed
+- **Team jobs no longer falsely mark as done when an assignment directive is malformed.** When a plan contains a broken or unclosed assignment block, the job stops with a clear error instead of finishing with zero work steps.
+
+## [0.633.1] - 2026-11-24
+### Fixed
+- **Zalo bots no longer send work files by mistake.** At Full access (the owner's own chat with the bot included), files written during the turn such as logs, `.md` files and scripts in `/tmp` went out as images. A bot now sends only the images its reply embeds with `![](...)`.
+- **Zalo OA bots can see the photos customers send.** A photo Zalo serves without an extension is saved as `.jpg`/`.png`; a photo not ready yet is fetched again, and if it stays empty the bot asks the customer to resend instead of saying it cannot see it.
+- **Self-learning no longer overwrites a memory and flags fewer false conflicts.** An existing memory is never replaced by a summary. Shared labels like "GROUP:" or the heading the core writes for learned lessons no longer mark two unrelated memories as conflicting.
+
+## [0.633.0] - 2026-11-24
+### Added
+- **Facebook and Instagram comment threads show their post.** A card under the chat head shows the post's picture, its first lines and a button that opens it, as Pancake does. A post with only a picture or video takes its attachment's title; when the Page may not read the post, the card still links to the comment. Older comment threads get their card the first time they are opened.
+
+## [0.632.2] - 2026-11-24
+### Improved
+- **The GitHub card now describes the Javis OS app's new permissions.** The app asks for read and write on nearly every repository permission (not Administration), so Javis can rerun a CI job. If you installed the app earlier, accept the new permissions in the request GitHub sends you.
+
+## [0.632.1] - 2026-11-24
+### Fixed
+- **The ChatGPT model list comes from the account in use.** With account 1 (a Free plan) switched off and a Plus account on, the Models page used to show only the 3 models of the switched-off account. The picker now shows every model of the account that answers your chats.
+- **Opening the model picker loads a fresh list.** It used to keep an old list once it had one, so reloading the page or signing out changed nothing.
+
 ## [0.632.0] - 2026-11-24
 ### Improved
 - **Antigravity answers as fast as Claude and ChatGPT from the second turn on.** Each chat keeps an Antigravity process running and resumes its own conversation, so later turns neither restart it nor reread all the rules and history: the first word arrives after about 2 to 3 seconds instead of 10 or more.

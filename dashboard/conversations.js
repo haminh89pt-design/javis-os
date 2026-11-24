@@ -63,12 +63,16 @@
   var _host = null, _timer = null, _tab = "inbox";
   var _items = [], _stats = {}, _dauVet = "";
   var _kenhLoc = "", _botLoc = "", _q = "";
+  var _files = {};                      // conversation id -> images or files picked with + and not sent yet (2026-11-24)
+  var MAX_FILE = 25 * 1024 * 1024;      // the server's limit (routes/conversations.py MAX_SENT_FILE)
   var _privFor = 0;                     // id of the comment thread whose composer is set to "Message privately" (0.446.0)
   // The mic of the reply box (owner, 2026-11-05: "thêm nút chép lời để nói bằng giọng nói rồi chép lại, khỏi phải gõ").
   // dictate.js does the listening; the state lives here because the 5-second redraw rebuilds the box.
   var _dict = null, _dictState = "idle", _dictBase = "", _dictHeard = "", _dictConv = 0, _dictSend = false;
   var _statusLoc = "", _typeLoc = "";   // bộ lọc (0.65.3), lưu ở trình duyệt qua JavisConvFilters
-  var _contactLoc = "";     // 2026-10-25: "1" = only chats where the customer left a phone number or email
+  // The quick row (owner, 2026-11-24): messages or comment threads ("" = both), chats with a phone number only, and the
+  // server's numbers for them (quick_counts), null before the first answer.
+  var _kind = "", _phone = "", _quick = null;
   // Chatbot v5 (2026-10-28, docs/dev/2026-10-chatbot-v5-spec.md): who is handling the chat (the quick filters), the ticked
   // channel accounts (the channel picker) and tags any/none (the Filter menu). Saved with the rest by JavisConvFilters.
   var _who = "you", _accs = [], _tagsAny = [], _tagsNone = [], _whoCounts = null;
@@ -94,6 +98,9 @@
   var _chon = null;         // id hội thoại đang mở
   var _msgs = [], _conv = null, _dauVetTin = "", _silence = null;   // _silence: vì sao bot im ở tin khách cuối
   var _running = false;     // bot của cuộc chat đang mở có đang chạy không (server cấp)
+  // Pinned messages of the open chat (2026-11-24, pin-bar.js): the list from the server (first = the bar's), whether
+  // the whole list is open, whose "..." menu is open, and the fingerprint of what the bar last drew.
+  var _pins = [], _pinsOpen = false, _pinMenu = "", _pinSig = null;
   var _soTrang = 1, _conDS = false, _dangTaiDS = false;   // phân trang danh sách: số trang đã tải, còn trang sau không
   var _conCu = false, _dangTaiCu = false, _vetMeta = "";   // khung tin: còn tin cũ không, đang tải tin cũ, chữ ký phần đầu khung
   var _actNote = null;      // {text, err}: dòng nói kết quả của lần bấm gần nhất, sống qua các lần vẽ lại khung
@@ -179,6 +186,22 @@
     return x.indexOf("cmt:") === 0 ? "fbc" : x.indexOf("igc:") === 0 ? "igc" : x.indexOf("ig:") === 0 ? "ig" : "";
   }
   function isComment(c) { var k = chatKind(c); return k === "fbc" || k === "igc" || k === "thc"; }
+  // The post a comment thread sits under (2026-11-24, as Pancake shows it): a card under the head with the post's
+  // picture and first words, opening the post on Facebook or Instagram. The server keeps it in `metadata.post`.
+  function postCardHtml(c) {
+    var p = isComment(c) && c.metadata && c.metadata.post;
+    if (!p || !(p.url || p.text || p.image)) return "";
+    var url = /^https:\/\//.test(String(p.url || "")) ? String(p.url) : "";
+    var img = /^https:\/\//.test(String(p.image || "")) ? String(p.image) : "";
+    var inner =
+      '<span class="ib-post-img">' + ic("file-text") + (img ? '<img src="' + esc(img) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : "") + '</span>' +
+      '<span class="ib-post-t"><small>' + esc(window.t("ht.post_under")) + '</small>' +
+        '<span class="ib-post-x">' + esc(p.text || window.t("ht.post_open")) + '</span></span>' +
+      (url ? '<span class="ib-post-go">' + ic("external-link") + '</span>' : "");
+    return url
+      ? '<a class="ib-post" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(window.t("ht.post_open")) + '">' + inner + '</a>'
+      : '<div class="ib-post">' + inner + '</div>';
+  }
   // Only a private direct-message chat has one customer, so only it has a customer profile. The server says which
   // (`profile_chat`, see conversations.is_profile_chat): a group and a comment thread do not.
   function hasProfile(c) { return !!(c && c.profile_chat); }
@@ -358,15 +381,15 @@
       // saved filters are put aside so they cannot hide the chat the owner wants to see.
       _botLoc = _cho.bot_id || ""; _kenhLoc = _cho.channel || "";
       _accs = _cho.account_key ? [_cho.account_key] : [];
-      _who = ""; _statusLoc = ""; _typeLoc = ""; _tagsAny = []; _tagsNone = []; _contactLoc = ""; _q = "";
-      _when = null; _lastBy = ""; _pinned = "";
+      _who = ""; _statusLoc = ""; _typeLoc = ""; _tagsAny = []; _tagsNone = []; _q = "";
+      _when = null; _lastBy = ""; _pinned = ""; _kind = ""; _phone = "";
       _cho = null;
       saveFilters();
     } else if (F) {
       var saved = F.load();
-      _botLoc = saved.bot; _statusLoc = saved.status; _typeLoc = saved.type; _kenhLoc = saved.channel; _contactLoc = saved.contact;
+      _botLoc = saved.bot; _statusLoc = saved.status; _typeLoc = saved.type; _kenhLoc = saved.channel;
       _who = saved.who; _accs = saved.accs; _tagsAny = saved.tagsAny; _tagsNone = saved.tagsNone;
-      _when = saved.when; _lastBy = saved.lastBy; _pinned = saved.pinned;
+      _when = saved.when; _lastBy = saved.lastBy; _pinned = saved.pinned; _kind = saved.kind; _phone = saved.phone;
     }
     _pick = false; _fm = false; _wm = false;
     body.innerHTML =
@@ -386,6 +409,8 @@
                   esc(window.t("ib.quick_aria")) + '"></button>' +
                 '<button type="button" class="ib-picker" aria-haspopup="dialog" aria-expanded="false"></button>' +
               '</div>' +
+              // The quick row (owner, 2026-11-24): All / Messages / Comments, and Has phone.
+              '<div class="ib-krow"></div>' +
               '<div class="ib-activef"></div>' +
               '<div class="ib-pop ib-wm" role="menu" aria-label="' + esc(window.t("ib.quick_aria")) + '" hidden></div>' +
               '<div class="ib-pop ib-pk" role="dialog" aria-label="' + esc(window.t("ib.pk_aria")) + '" hidden></div>' +
@@ -417,6 +442,14 @@
       onFilterChange();
       focusOpener(".ib-whobtn");
     };
+    body.querySelector(".ib-krow").onclick = function (e) {
+      var b = e.target.closest && e.target.closest("button");
+      if (!b) return;
+      if (b.classList.contains("ib-kphone")) _phone = _phone ? "" : "1";
+      else if (b.dataset.kind != null) _kind = b.dataset.kind;
+      else return;
+      onFilterChange();     // paintHead redraws the row and gives the focus back to the button pressed
+    };
     body.querySelector(".ib-activef").onclick = function (e) {
       var b = e.target.closest && e.target.closest("button[data-k]");
       if (!b) return;
@@ -440,8 +473,9 @@
   }
 
   function filterState() {
-    return { bot: _botLoc, status: _statusLoc, type: _typeLoc, channel: _kenhLoc, contact: _contactLoc,
-             who: _who, accs: _accs, tagsAny: _tagsAny, tagsNone: _tagsNone, when: _when, lastBy: _lastBy, pinned: _pinned };
+    return { bot: _botLoc, status: _statusLoc, type: _typeLoc, channel: _kenhLoc,
+             who: _who, accs: _accs, tagsAny: _tagsAny, tagsNone: _tagsNone, when: _when, lastBy: _lastBy, pinned: _pinned,
+             kind: _kind, phone: _phone };
   }
   function saveFilters() { if (window.JavisConvFilters) window.JavisConvFilters.save(filterState()); }
   function onFilterChange() { saveFilters(); paintHead(); tai(); }
@@ -460,7 +494,8 @@
   function youByAcc() { return (_whoCounts && _whoCounts.you_by_account) || {}; }
   function logoPick(ch) { return logoKenh(ch, "20px"); }
 
-  // The head of the list: picker summary, quick filters with counts, chips for the active filters, the Filter count.
+  // The head of the list: picker summary, quick filters with counts, the quick row, chips for the active filters, the
+  // Filter count.
   function paintHead() {
     var V = window.JavisInboxV5, F = window.JavisConvFilters;
     if (!_host || !V) return;
@@ -482,6 +517,17 @@
       var wh = V.whoButtonHtml(_who, _whoCounts, ic);
       if (wb.dataset.sig !== wh) { wb.innerHTML = wh; wb.dataset.sig = wh; }
       wb.classList.toggle("w-you", _who === "you");
+    }
+    var kr = _host.querySelector(".ib-krow");
+    if (kr) {
+      // Redrawn only when it changed (the 5-second refresh brings new numbers); a button that had the focus keeps it.
+      var kh = V.quickRowHtml(filterState(), _quick, ic);
+      if (kr.dataset.sig !== kh) {
+        var ae = document.activeElement, back = ae && kr.contains(ae) ? (ae.classList.contains("ib-kphone") ? ".ib-kphone" :
+          '.ib-kopt[data-kind="' + (ae.dataset.kind || "") + '"]') : "";
+        kr.innerHTML = kh; kr.dataset.sig = kh;
+        if (back) focusOpener(back);
+      }
     }
     var st = filterState();
     var chips = V.activeChips(st, _tags, _botList);
@@ -506,7 +552,6 @@
     else if (k === "type") _typeLoc = "";
     else if (k === "bot") _botLoc = "";
     else if (k === "status") _statusLoc = "";
-    else if (k === "contact") _contactLoc = "";
     else if (k === "channel") _kenhLoc = "";
     else if (k === "when") _when = null;
     else if (k === "lastBy") _lastBy = "";
@@ -595,14 +640,13 @@
     } else if (t.name === "ib-type") _typeLoc = t.dataset.v;
     else if (t.name === "ib-bot") _botLoc = t.dataset.v;
     else if (t.name === "ib-st") _statusLoc = t.dataset.v;
-    else if (t.classList.contains("ib-fm-contact")) _contactLoc = t.checked ? "1" : "";
     else if (t.classList.contains("ib-fm-pinned")) _pinned = t.checked ? "1" : "";
     else if (t.name === "ib-time") _when = t.dataset.v ? { preset: t.dataset.v } : null;
     else if (t.name === "ib-last") _lastBy = t.dataset.v;
     else return;
     onFilterChange();
     var sel = t.dataset.tag != null ? 'input[data-tag="' + t.dataset.tag + '"]' : t.name ? 'input[name="' + t.name + '"][data-v="' + t.dataset.v + '"]'
-      : t.classList.contains("ib-fm-pinned") ? ".ib-fm-pinned" : ".ib-fm-contact";
+      : ".ib-fm-pinned";
     paintPops();
     var again = _host && _host.querySelector(".ib-fm " + sel);
     if (again) again.focus();
@@ -625,9 +669,11 @@
     } else if (b.classList.contains("ib-fm-done")) { setPop(""); focusOpener(".ib-fbtn"); }
   }
 
-  // "Clear" in the Filter menu, and the same button on an empty list the filters emptied.
-  function clearMenuFilters() {
-    _tagsAny = []; _tagsNone = []; _typeLoc = _botLoc = _statusLoc = _contactLoc = _lastBy = _pinned = ""; _when = null;
+  // "Clear" in the Filter menu, and the same button on an empty list the filters emptied (`quick`: that one also resets
+  // the quick row, which can empty the list as well).
+  function clearMenuFilters(quick) {
+    _tagsAny = []; _tagsNone = []; _typeLoc = _botLoc = _statusLoc = _lastBy = _pinned = ""; _when = null;
+    if (quick === true) { _kind = ""; _phone = ""; }
     onFilterChange();
   }
 
@@ -718,9 +764,10 @@
       _facets = d.facets || null;
       _botList = d.bots || [];
       if (d.who_counts) _whoCounts = d.who_counts;
+      if (d.quick_counts) _quick = d.quick_counts;
       if (d.tags) _tags = d.tags;
       if (d.channels) _kenhDS = d.channels;
-      var vet = JSON.stringify([_items, _stats, _facets, _botList, _conDS, _tags, _whoCounts]);
+      var vet = JSON.stringify([_items, _stats, _facets, _botList, _conDS, _tags, _whoCounts, _quick]);
       if (im && vet === _dauVet) return;
       _dauVet = vet;
     } catch (e) {
@@ -784,8 +831,8 @@
       _rowIds = null;
       closeRowMenu(false);
       var coNguon = _tk.some(function (a) { return a.ghi; });
-      var loc = !!(_q || _kenhLoc || _botLoc || _accs.length || _statusLoc || _typeLoc || _tagsAny.length || _tagsNone.length || _contactLoc ||
-        _when || _lastBy || _pinned);
+      var loc = !!(_q || _kenhLoc || _botLoc || _accs.length || _statusLoc || _typeLoc || _tagsAny.length || _tagsNone.length ||
+        _when || _lastBy || _pinned || _kind || _phone);
       // Only the quick "who" filter hides everything (no chat needs you right now): say it kindly, one tap shows them all.
       if (_who && !loc && (_whoCounts ? ["you", "ai", "owner", "log"].some(function (w) { return _whoCounts[w]; }) : coNguon)) {
         box.innerHTML = '<div class="ht-empty">' + ic(_who === "you" ? "circle-check" : "messages-square") +
@@ -794,8 +841,8 @@
         box.querySelector(".ib-see-all").onclick = function () { _who = ""; onFilterChange(); };
         return;
       }
-      // The Filter menu emptied the list: one tap clears it, rather than pointing at channels.
-      var menuLoc = window.JavisConvFilters.activeCount(Object.assign(filterState(), { channel: "" })) > 0;
+      // The Filter menu or the quick row emptied the list: one tap clears them, rather than pointing at channels.
+      var menuLoc = window.JavisConvFilters.activeCount(Object.assign(filterState(), { channel: "" })) > 0 || !!(_kind || _phone);
       box.innerHTML = '<div class="ht-empty">' + ic("messages-square") +
         '<b>' + esc(loc || _who ? window.t("ht.khong_khop") : window.t("ht.chua_co")) +
           (!coNguon && !menuLoc ? infoBtn() : "") + '</b>' +
@@ -807,7 +854,7 @@
       var nut = box.querySelector(".ht-mo-kenh");
       if (nut) nut.onclick = function () { chonTab("kenh"); };
       var bo = box.querySelector(".ib-empty-clear");
-      if (bo) bo.onclick = clearMenuFilters;
+      if (bo) bo.onclick = function () { clearMenuFilters(true); };
       return;
     }
     var F = window.JavisConvFilters;
@@ -1338,7 +1385,7 @@
   // ---------------------------------------------------------------- một hội thoại
   async function mo(id) {
     closeRowMenu(false);
-    if (id !== _chon) { _tagPop = false; _tagEdit = 0; _tagErr = ""; _draftEdit = null; _noteEdit = null; _msheet = false; dropMic(); }
+    if (id !== _chon) { _pinsOpen = false; _pinMenu = ""; _tagPop = false; _tagEdit = 0; _tagErr = ""; _draftEdit = null; _noteEdit = null; _msheet = false; dropMic(); }
     luuCache();
     _chon = id;
     _dauVetTin = "";
@@ -1351,9 +1398,11 @@
     var cu = _cacheTin[id];
     if (cu) {
       _conv = cu.conv; _msgs = cu.msgs.slice(); _conCu = cu.conCu; _silence = cu.silence; _running = cu.running;
+      _pins = cu.pins || [];
       _vetMeta = metaSig(); _dauVetTin = "x";
       veThread();
     } else {
+      _pins = [];
       var th = _host.querySelector(".ht-thread");
       if (th) th.innerHTML = '<div class="ht-empty ht-thread-empty pg-loading">' + esc(window.t("common.loading")) + '</div>';
     }
@@ -1378,7 +1427,7 @@
     if (!_chon || !_msgs.length || !_conv || _conv.id !== _chon) return;
     var cat = _msgs.length > CACHE_TIN;
     _cacheTin[_chon] = { conv: _conv, msgs: cat ? _msgs.slice(-CACHE_TIN) : _msgs.slice(), conCu: _conCu || cat,
-                         silence: _silence, running: _running };
+                         silence: _silence, running: _running, pins: _pins };
     _cacheThu = _cacheThu.filter(function (k) { return k !== _chon; }).concat([_chon]);
     while (_cacheThu.length > CACHE_CHAT) delete _cacheTin[_cacheThu.shift()];
   }
@@ -1417,7 +1466,7 @@
                         (dau ? "limit=" + TIN_TRANG : "after=" + _msgs[_msgs.length - 1].id + "&limit=200") + (docLuon ? "&read=1" : ""));
       if (cho) await cho;
       if (_chon !== id) return;
-      _conv = d.conversation; _silence = d.bot_silence || null; _running = !!d.bot_running;
+      _conv = d.conversation; _silence = d.bot_silence || null; _running = !!d.bot_running; _pins = d.pins || [];
       if (dau) { _msgs = d.messages || []; _conCu = !!d.has_more; }
       else {
         // Hai lượt hỏi chồng nhau (nhịp và một hành động) có thể cùng nhận một tin: chỉ nhận tin mới hơn tin cuối THẬT lúc này.
@@ -1464,6 +1513,7 @@
       return;
     }
     if (moi.length) chenTin(moi);
+    if (pinSig() !== _pinSig) drawPins();
   }
 
   // Chữ ký của mọi thứ ngoài danh sách tin mà phần đầu khung dựa vào. Tin cuối do ai gửi cũng nằm đây vì nó bật/tắt nút "Trả lời giúp tin này".
@@ -1471,7 +1521,8 @@
     var c = _conv || {}, u = _msgs[_msgs.length - 1] || {};
     return JSON.stringify([c.id, c.mode, c.bot_id, c.bot_name, c.title, c.customer_name, c.channel, c.chat_type, c.account_name,
       c.tags || [], c.contact || "", c.note || "", c.profile_at || 0, c.who, c.who_code, c.ai_allowed, c.ai_pending, c.draft || null, c.reply_when,
-      c.yield_min, !!(c.metadata && c.metadata.blocked), !!(c.metadata && c.metadata.left), _silence, _running, u.sender_type]);
+      c.yield_min, !!(c.metadata && c.metadata.blocked), !!(c.metadata && c.metadata.left), _silence, _running, u.sender_type,
+      (c.metadata && c.metadata.post) || null]);
   }
 
   // Chèn tin mới vào cuối khung, trước dòng "Bot im" nếu có. Đang ở đáy thì trượt theo tin mới; đang đọc tin cũ thì đứng yên.
@@ -1576,14 +1627,18 @@
         '<button type="button" class="s-btn-ghost ib-info-btn" aria-expanded="' + infoOpen() + '" aria-label="' + esc(window.t("ib.info_t")) +
           '" title="' + esc(window.t("ib.info_t")) + '">' + ic("info") + '</button>' +
       '</div>' +
+      postCardHtml(c) +
       '<div class="ib-aibar w-' + who + '"' + (calm ? " hidden" : "") + '>' +
         '<span class="ib-say"><span class="ib-dot w-' + who + '"></span><span><b>' + esc(V ? V.whoLabel(who) : "") + ':</b> ' +
           esc(V ? V.whoSentence(c) : "") + '</span></span>' +
         (threeModes ? (c.mode === "human" ? '<button type="button" class="ib-link ib-back-ai">' + esc(window.t("ib.back_ai")) + '</button>' : "") : bar) +
       '</div>' +
+      pinBarSlot() +
       '<div class="ht-msgs">' + nutTinCu() + _msgs.map(renderMessage).join("") + renderSilenceLine(c) + '</div>' +
       (guiDuoc ? veCompose(c) : '<div class="ht-foot">' + esc(window.t("ht.kenh_khong_gui", { kenh: nhanKenh(c.channel) })) + '</div>') +
       '<div class="ib-msheet"' + (_msheet && threeModes ? "" : " hidden") + '>' + (_msheet && threeModes && V ? V.modeSheetHtml(c, ic) : "") + '</div>';
+    var postImg = box.querySelector(".ib-post-img img");
+    if (postImg) postImg.onerror = function () { postImg.remove(); };
     box.querySelector(".ht-back").onclick = dongThread;
     box.querySelector(".ib-info-btn").onclick = function () { setInfo(!infoOpen()); };
     box.querySelector(".ib-htag-add").onclick = function () { _tagPop = true; _tagEdit = 0; _tagErr = ""; setInfo(true); };
@@ -1654,6 +1709,14 @@
       ta.oninput = grow;
       if (nhapDo) grow();
       box.querySelector(".ht-send").onclick = function () { gui(c); };
+      var plus = box.querySelector(".ib-plus"), plusIn = box.querySelector(".ib-plus-in");
+      if (plus && plusIn) {
+        plus.onclick = function () { plusIn.click(); };
+        plusIn.onchange = function () { addFiles(c, plusIn.files); };
+      }
+      box.querySelectorAll(".ib-file-x").forEach(function (b) {
+        b.onclick = function () { dropFile(c, Number(b.getAttribute("data-i")) || 0); };
+      });
       box.querySelectorAll(".ht-priv-o").forEach(function (b) {
         b.onclick = function () {
           var on = b.getAttribute("data-priv") === "1";
@@ -1671,6 +1734,7 @@
       // While the words arrive by themselves the box is read only: typing would be overwritten by the next result.
       ta.readOnly = dictOn(c);
     }
+    bindPins(box);
     paintInfo();
   }
 
@@ -1683,6 +1747,179 @@
     sh.innerHTML = _msheet ? V.modeSheetHtml(_conv || {}, ic) : "";
     var f = _msheet ? sh.querySelector(".ib-mso.on") : _host.querySelector(".ib-mchip");
     if (f) f.focus();
+  }
+
+  // ---------------------------------------------------------------- pinned messages (2026-11-24)
+  // Owner, Zalo screenshots: pin messages of a chat to the top to find them again. pin-bar.js builds the bar; here the
+  // list is kept, drawn, changed through POST /conversations/<id>/pins, and a tap goes to the message. A message is
+  // pinned from the pin under its bubble (mouse) or by holding it (touch screen, msg-press.js).
+  var PIN_MAX = 20;         // conversations.MAX_PINS
+  function pinWho(p) {
+    var n = senderName(p);
+    if (!n && p.sender_type === "customer" && _conv && _conv.chat_type !== "group") n = _conv.customer_name || _conv.title || "";
+    return n;
+  }
+  function pinSig() {
+    var P = window.JavisPinBar;
+    return (P ? P.sig(_pins) : "") + "|" + (_pinsOpen ? 1 : 0) + "|" + _pinMenu;
+  }
+  function pinBarHtml() {
+    var P = window.JavisPinBar;
+    return P ? P.barHtml(_pins, { open: _pinsOpen, menu: _pinMenu, ic: ic, who: pinWho }) : "";
+  }
+  // The bar's place in the thread, drawn with it so the messages are measured with the bar already there.
+  function pinBarSlot() {
+    var h = pinBarHtml();
+    _pinSig = pinSig();
+    return '<div class="ht-pinbar' + (_pinsOpen && _pins.length > 1 ? " open" : "") + '"' + (h ? "" : " hidden") + '>' + h + '</div>';
+  }
+  function pinnedIds() { var o = {}; _pins.forEach(function (p) { o[p.message_id] = true; }); return o; }
+  function msgPinBtn(id, on) {
+    var k = on ? "pin.unpin" : "pin.pin";
+    return '<button type="button" class="ht-mpin" data-mpin="' + esc(id) + '" aria-pressed="' + (on ? "true" : "false") +
+      '" aria-label="' + esc(window.t(k)) + '" title="' + esc(window.t(k)) + '">' + ic("pin") + '</button>';
+  }
+  // Redraw only the bar, and the pin mark of the messages whose state changed. A reader at the bottom stays there.
+  function drawPins() {
+    var bar = _host && _host.querySelector(".ht-thread .ht-pinbar");
+    if (!bar) return;
+    var m = _host.querySelector(".ht-thread .ht-msgs");
+    var oDay = !!(m && m.scrollHeight - m.scrollTop - m.clientHeight < 80);
+    var h = pinBarHtml();
+    _pinSig = pinSig();
+    bar.innerHTML = h;
+    bar.hidden = !h;
+    bar.classList.toggle("open", _pinsOpen && _pins.length > 1);
+    if (!m) return;
+    var on = pinnedIds();
+    m.querySelectorAll(".ht-msg[data-mid]").forEach(function (x) {
+      var now = !!on[x.dataset.mid];
+      if (x.classList.contains("pinned") === now) return;
+      x.classList.toggle("pinned", now);
+      var b = x.querySelector(".ht-mpin");
+      if (b) b.outerHTML = msgPinBtn(x.dataset.mid, now);
+    });
+    if (oDay) m.scrollTop = m.scrollHeight;
+  }
+
+  async function pinAct(mid, action, quiet) {
+    var id = _chon;
+    if (!id || !mid) return;
+    _pinMenu = "";
+    try {
+      var d = await api("/conversations/" + id + "/pins", { method: "POST", body: fd({ message_id: mid, action: action }) });
+      if (_chon !== id) return;
+      _pins = d.pins || [];
+      if (_pins.length < 2) _pinsOpen = false;
+      drawPins();
+      if (action === "unpin" && !quiet) toast(window.t("pin.unpinned"), function () { pinAct(mid, "pin", true); });
+    } catch (e) {
+      drawPins();
+      toast(e.message === "too_many" ? window.t("pin.too_many", { n: PIN_MAX }) : window.t("pin.err", { err: e.message }));
+    }
+  }
+
+  // Go to a pinned message: older pages load until it is in the thread, then it is centred and lit up for a moment.
+  async function goToPin(mid) {
+    var id = _chon;
+    var p = _pins.filter(function (x) { return x.message_id === mid; })[0];
+    if (p && p.gone) return toast(window.t("pin.gone"));
+    var find = function () { return _host && _host.querySelector('.ht-thread .ht-msgs .ht-msg[data-mid="' + mid + '"]'); };
+    var el = find();
+    if (!el && _conCu) toast(window.t("pin.finding"));
+    for (var i = 0; !el && _conCu && _chon === id && i < 60; i++) {
+      if (_dangTaiCu) await new Promise(function (ok) { setTimeout(ok, 150); });
+      else await taiCu();
+      el = find();
+    }
+    if (_chon !== id) return;
+    if (!el) return toast(window.t("pin.gone"));
+    var old = document.getElementById("ibToast");
+    if (old && i) old.parentNode.removeChild(old);
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("pin-flash");
+    void el.offsetWidth;          // restart the animation when the same pin is tapped twice
+    el.classList.add("pin-flash");
+    setTimeout(function () { el.classList.remove("pin-flash"); }, 2000);
+  }
+
+  function closePinPops(refocus) {
+    if (!_pinMenu && !_pinsOpen) return;
+    var back = refocus && _pinMenu;
+    _pinMenu = "";
+    if (!back) _pinsOpen = false;
+    drawPins();
+    var f = back && _host && _host.querySelector('.ht-pinbar [data-pin-menu="' + back + '"]');
+    if (f) f.focus();
+  }
+
+  // One listener per thread column: the column itself stays while its content is redrawn.
+  var _pinOutside = false;
+  function bindPins(box) {
+    if (!box || box._pinsBound) return;
+    box._pinsBound = true;
+    box.addEventListener("click", function (e) {
+      var t = e.target.closest && e.target.closest("[data-pin-go],.pb-more,.pb-less,[data-pin-menu],[data-pin-act],[data-mpin]");
+      if (!t || !box.contains(t)) return;
+      e.preventDefault();
+      if (t.hasAttribute("data-pin-act")) return pinAct(Number(t.dataset.mid), t.dataset.pinAct);
+      if (t.hasAttribute("data-mpin")) {
+        var mid = Number(t.dataset.mpin);
+        return pinAct(mid, pinnedIds()[mid] ? "unpin" : "pin");
+      }
+      if (t.hasAttribute("data-pin-menu")) {
+        _pinMenu = _pinMenu === t.dataset.pinMenu ? "" : t.dataset.pinMenu;
+        drawPins();
+        var first = _pinMenu && box.querySelector(".pb-menu .pb-mi");
+        if (first && e.detail === 0) first.focus();       // opened from the keyboard: into the menu
+        return;
+      }
+      if (t.classList.contains("pb-more")) { _pinsOpen = !_pinsOpen; _pinMenu = ""; drawPins(); return; }
+      if (t.classList.contains("pb-less")) {
+        _pinsOpen = false; _pinMenu = ""; drawPins();
+        var more = box.querySelector(".pb-more");
+        if (more) more.focus();
+        return;
+      }
+      var go = Number(t.dataset.pinGo);
+      if (_pinsOpen || _pinMenu) { _pinsOpen = false; _pinMenu = ""; drawPins(); }
+      goToPin(go);
+    });
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && (_pinMenu || _pinsOpen) && e.target.closest && e.target.closest(".ht-pinbar")) {
+        e.preventDefault(); e.stopPropagation(); closePinPops(true);
+      }
+    });
+    if (!_pinOutside) {
+      _pinOutside = true;
+      document.addEventListener("mousedown", function (ev) {
+        if (!(_pinMenu || _pinsOpen) || !_host) return;
+        var bar = _host.querySelector(".ht-thread .ht-pinbar");
+        if (bar && bar.contains(ev.target)) {
+          if (_pinMenu && !(ev.target.closest && ev.target.closest(".pb-menu, [data-pin-menu]"))) { _pinMenu = ""; drawPins(); }
+          return;
+        }
+        closePinPops(false);
+      }, true);
+    }
+    // Touch screens: hold a message for Pin / Unpin and Copy (msg-press.js), as on the Teams page.
+    var MP = window.JavisMsgPress;
+    if (MP) MP.bind(box, {
+      selector: ".ht-msg[data-mid]",
+      bubble: ".ht-bubble",
+      accept: function (el) { return !el.classList.contains("ht-react") && !el.classList.contains("hethong"); },
+      actions: function (el) {
+        var mid = Number(el.dataset.mid);
+        var t = _msgs.filter(function (x) { return x.id === mid; })[0];
+        if (!t) return [];
+        var on = !!pinnedIds()[mid];
+        var out = [{ icon: on ? "pin-off" : "pin", label: window.t(on ? "pin.unpin" : "pin.pin"),
+                     run: function () { pinAct(mid, on ? "unpin" : "pin"); } }];
+        var words = (window.JavisHtMedia ? window.JavisHtMedia.chuThich(t.text || "") : t.text) || "";
+        if (words) out.push({ icon: "copy", label: window.t("pin.copy"), run: function () { copyText(words); } });
+        return out;
+      }
+    });
   }
 
   // ---------------------------------------------------------------- Info panel (Chatbot v5)
@@ -2420,6 +2657,42 @@
 
   // Ô trả lời khách: Gửi (gửi nguyên văn) và A.I. trả lời (chữ trong ô là lệnh cho A.I.). Nói rõ trước khi bấm gửi: gửi từ đây
   // là TIẾP QUẢN (bot đang trực sẽ im ở cuộc này), và với kênh tài khoản cá nhân thì tin đi dưới tên chính bạn.
+  // The + button (2026-11-24): pick images or files, see them above the box, Send sends them with the typed words as
+  // the caption of the first one. A Facebook comment takes an image, an Instagram comment and a private reply nothing.
+  function fileMode(c, priv) {
+    var k = chatKind(c);
+    if (priv || k === "igc" || k === "thc" || !nangLuc(c.channel, "gui_file")) return "";
+    return k === "fbc" ? "image" : "any";
+  }
+  function pendingFiles(c) { return (c && _files[c.id]) || []; }
+  function filesHtml(c) {
+    var ds = pendingFiles(c);
+    if (!ds.length) return "";
+    return '<div class="ib-files">' + ds.map(function (f, i) {
+      var img = /^image\//.test(f.file.type || "") && f.url;
+      return '<span class="ib-file" title="' + esc(f.file.name) + '">' +
+        (img ? '<img src="' + esc(f.url) + '" alt="">' : '<span class="ib-file-ico">' + ic("paperclip") + '</span><span class="ib-file-n">' + esc(f.file.name) + '</span>') +
+        '<button type="button" class="ib-file-x" data-i="' + i + '" aria-label="' + esc(window.t("ht.file_remove")) + '">' + ic("x") + '</button></span>';
+    }).join("") + '</div>';
+  }
+  function addFiles(c, list) {
+    var ds = _files[c.id] || (_files[c.id] = []);
+    var big = [];
+    Array.prototype.forEach.call(list || [], function (f) {
+      if (f.size > MAX_FILE) { big.push(f.name); return; }
+      ds.push({ file: f, url: /^image\//.test(f.type || "") && window.URL && URL.createObjectURL ? URL.createObjectURL(f) : "" });
+    });
+    if (big.length) alert(window.t("ht.file_big", { ten: big.join(", "), mb: MAX_FILE / 1048576 }));
+    _dauVetTin = "";
+    veThread();
+  }
+  function dropFile(c, i) {
+    var ds = _files[c.id] || [];
+    var f = ds.splice(i, 1)[0];
+    if (f && f.url && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(f.url);
+    if (!ds.length) delete _files[c.id];
+    veThread();
+  }
   function veCompose(c) {
     var V = window.JavisInboxV5, k = kenhCua(c.channel), t = window.t;
     var laBot = !!c.bot_id;
@@ -2438,13 +2711,18 @@
     var writing = (_aiBusy === "ask" || _aiBusy === "redo") && _aiWork && _aiWork.conv === c.id;
     var cmt = canPrivate(c), priv = cmt && _privFor === c.id;
     if (priv) ph = t("ht.priv_ph");
+    var fm = fileMode(c, priv);
     return '<div class="ht-compose' + (draft || writing ? " has-draft" : "") + '">' + noteHtml() +
       (cmt ? privToggleHtml(priv, c) : "") +
       '<div class="ib-cbox">' +
       (writing && V ? V.workingHtml(aiWorkView(), ic) : draft && V ? V.draftHtml(draft, busy || (_aiBusy ? "x" : ""), ic) : "") +
+      filesHtml(c) +
       '<div class="ib-cin">' +
         '<textarea rows="1" placeholder="' + esc(ph) + '" aria-label="' + esc(t("ib.cin_aria")) + '"></textarea>' +
         micHtml(c) +
+        (fm ? '<button type="button" class="s-btn-ghost ib-plus" title="' + esc(t(fm === "image" ? "ht.file_add_img" : "ht.file_add")) +
+          '" aria-label="' + esc(t(fm === "image" ? "ht.file_add_img" : "ht.file_add")) + '">' + ic("plus") + '</button>' +
+          '<input type="file" class="ib-plus-in" hidden multiple' + (fm === "image" ? ' accept="image/*"' : "") + '>' : "") +
         (laBot && !priv ? '<button type="button" class="s-btn-ghost ib-ask"' + (_aiBusy ? " disabled" : "") + ' title="' + esc(t("ib.ai_reply_t")) +
           '" aria-label="' + esc(t("ib.ai_reply")) + '">' +
           (_aiBusy === "ask" ? spin() : ic("sparkles")) + '<span>' + esc(t(_aiBusy === "ask" ? "ib.ai_busy" : "ib.ai_reply")) + '</span></button>' : "") +
@@ -2473,15 +2751,26 @@
     var nut = box && box.querySelector(".ht-send");
     if (!ta || _dangGui) return;
     var txt = ta.value.trim();
-    if (!txt) return;
+    var ds = fileMode(c, canPrivate(c) && _privFor === c.id) ? pendingFiles(c).slice() : [];
+    if (!txt && !ds.length) return;
     _dangGui = true;
     ta.disabled = true; if (nut) nut.disabled = true;
     try {
-      if (canPrivate(c) && _privFor === c.id) {
+      // Picked files first, one by one; the typed words ride as the caption of the first, so nothing is sent twice.
+      while (ds.length) {
+        var f = ds[0];
+        await api("/conversations/" + c.id + "/send-file", { method: "POST", body: fd({ file: f.file, text: txt }) });
+        txt = ""; ta.value = "";
+        ds.shift();
+        var left = _files[c.id] || [];
+        if (left[0] === f) { left.shift(); if (f.url && window.URL && URL.revokeObjectURL) URL.revokeObjectURL(f.url); }
+        if (!left.length) delete _files[c.id];
+      }
+      if (txt && canPrivate(c) && _privFor === c.id) {
         await api("/conversations/" + c.id + "/private-reply", { method: "POST", body: fd({ text: txt }) });
         // One private message per comment: back to public replies, so the next Send does not hit Meta's limit.
         _privFor = 0;
-      } else {
+      } else if (txt) {
         await api("/conversations/" + c.id + "/reply", { method: "POST", body: fd({ text: txt }) });
       }
       ta.value = "";
@@ -2588,9 +2877,13 @@
     // group shows who wrote each message.
     if (side === "khach" && _conv && _conv.chat_type !== "group") who = "";
     var whoHtml = senderHtml(t, side, who);
-    return '<div class="ht-msg ' + side + '">' +
+    // Pinned messages (2026-11-24): the pin sits after the time, always shown on a pinned message (a tap unpins it),
+    // on hover or keyboard focus on the others.
+    var pinnable = !!t.id && side !== "hethong";
+    var pinned = pinnable && _pins.some(function (p) { return p.message_id === t.id; });
+    return '<div class="ht-msg ' + side + (pinned ? " pinned" : "") + '"' + (pinnable ? ' data-mid="' + esc(t.id) + '"' : "") + '>' +
       '<div class="ht-bubble">' + typeTag + body + '</div>' + errorHtml + deliveryHtml +
-      '<div class="ht-msg-h">' + whoHtml + (whoHtml ? ' · ' : '') + esc(gio(t.created_at)) + '</div>' +
+      '<div class="ht-msg-h">' + whoHtml + (whoHtml ? ' · ' : '') + esc(gio(t.created_at)) + (pinnable ? msgPinBtn(t.id, pinned) : "") + '</div>' +
     '</div>';
   }
 

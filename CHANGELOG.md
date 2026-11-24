@@ -6,6 +6,106 @@ Lịch sử phiên bản Javis OS. Bản mới nhất ở trên cùng. Xem ngay 
 
 Định dạng: mỗi phiên bản là một khối `## [x.y.z] - ngày`, bên dưới nhóm thay đổi theo `### Thêm mới / Sửa lỗi / Cải thiện / Bảo mật`.
 
+## [0.641.0] - 2026-11-24
+### Thêm mới
+- **Ghim tin nhắn lên đầu cuộc chat, như Zalo.** Thanh ghim nằm trên khung chat, hiện tin ghim mới nhất. Bấm "+N ghim" mở cả danh sách, nút "..." có "Đưa lên đầu" và "Bỏ ghim". Bấm một tin ghim là nhảy tới đúng tin đó, kể cả tin cũ chưa tải.
+- **Trang Chatbot:** ghim được mọi tin của khách và của mình. Trên máy tính, rê chuột vào tin rồi bấm nút ghim cạnh giờ. Trên điện thoại thì nhấn giữ tin. Tin đã ghim trong nhóm Zalo không bị dọn khi nhóm cắt bớt tin cũ.
+- **Cộng sự và Trò chuyện:** câu trả lời đã ghim (nút ghim dưới câu trả lời) hiện trên cùng thanh ghim đó, đứng yên ở đầu khung khi cuộn.
+### Sửa lỗi
+- **Dòng trạng thái trên khung chat ở trang Chatbot không còn bị che mất nửa** khi câu dài xuống hai dòng.
+
+## [0.640.0] - 2026-11-24
+### Thêm mới
+- **Hội thoại có hàng lọc nhanh: Tất cả, Tin nhắn, Bình luận.** Trang Facebook không còn lẫn bình luận với tin Messenger, mỗi lựa chọn kèm số cuộc chat.
+- **Nút điện thoại lọc khách đã để lại SĐT.** Nó thay mục "Có SĐT/email" trong menu Lọc, bộ lọc cũ đã lưu tự chuyển sang.
+
+## [0.639.1] - 2026-11-24
+### Sửa lỗi
+- **Ảnh và tin thoại gửi cho Zalo Bot không còn thành file 0 byte.** Khi máy chủ Zalo chưa kịp có file, Javis chờ chút rồi tải lại, vẫn qua proxy của máy như trước. Tải hỏng thì bot nói thật là chưa xem hay chưa nghe được và nhờ khách gửi lại, không đoán nội dung.
+- **File và video gửi qua Zalo đang chờ máy chủ Zalo chuẩn bị thì được đợi thêm vài giây**, không còn báo nhầm là link đã hết hạn.
+- **Video không ghi thời lượng ở phần đầu file vẫn được xem đủ cả clip**, không chỉ một khung hình ở giây đầu tiên.
+
+## [0.639.0] - 2026-11-24
+### Thêm mới
+- **Chọn brain mặc định cho Javis Gate.** Thẻ Javis Gate ở trang Kết nối có ô chọn brain: claude.ai hay ChatGPT không nêu tên brain thì đọc, ghi vào brain này, không còn lạc sang brain bạn vừa đụng tới. Để "Brain dùng gần nhất" thì mọi thứ y như cũ.
+- **AI bên ngoài chọn đúng brain.** Có nhiều brain thì ChatGPT, Claude hỏi bạn brain nào trước khi ghi, và mọi kết quả ghi đều nói đã ghi vào brain nào.
+
+## [0.638.1] - 2026-11-24
+### Sửa lỗi
+- **Bấm Dừng là dừng hẳn.** Tin gõ thêm trong lúc Javis đang trả lời không còn tự chạy thành lượt mới ngay sau khi bấm Dừng; dòng dưới tin đổi thành "Chưa làm tin này: lượt đã bị dừng", tin vẫn nằm trong khung chat để gửi lại.
+- **Lời dặn "xong thì làm tiếp" của lượt bị dừng và lịch tự chạy lại khi hết hạn mức của khung chat đó cũng được bỏ.** Việc chạy nền vẫn chạy và vẫn báo khi xong; việc của các lượt trước và vòng sửa GitHub giữ nguyên.
+
+## [0.638.0] - 2026-11-24
+### Thêm mới
+- **Nhờ Javis gửi ảnh, file cho khách ngay từ chat.** Nói "gửi chị Lan bảng giá" là Javis lấy ảnh hay file có sẵn trong brain (ví dụ trong `attachments/`) và gửi vào đúng cuộc chat của khách, qua đúng kênh, kèm lời nhắn nếu có. Ảnh đã gửi hiện trong hộp thư như khi bạn bấm nút +.
+- Chỉ gửi được file nằm trong brain đang dùng, không gửi thư mục ẩn. Messenger vẫn giữ luật 24 giờ như tin chữ: quá hạn thì Javis báo rõ lý do, không gửi gì.
+
+## [0.637.1] - 2026-11-24
+### Sửa lỗi
+- **Thẻ việc nền trong khung chat hiện cảnh báo khi kết quả chưa được kiểm.** Trước đây trang Nhiệm vụ đã hiện nhãn vàng nhưng thẻ trong chat vẫn hiện "xong" màu xanh.
+
+## [0.637.0] - 2026-11-24
+### Thêm mới
+- **Javis nghe được tin thoại khi đọc lịch sử Zalo cá nhân.** Việc chạy nền hay bộ não đọc `zalo_get_history` giờ thấy luôn nội dung mỗi tin thoại, nghe bằng cùng bộ nghe với Telegram. Mỗi tin chỉ nghe một lần, nên việc trực 5 phút không tốn thêm. Chưa có bộ nghe thì tin ghi rõ lý do để hỏi người gửi gõ chữ, không đoán.
+
+## [0.636.0] - 2026-11-24
+### Thêm mới
+- **Gói Store thêm được kênh hộp thư.** Gói khai `provides.channels: [channels/<tên>.py]` là có kênh mới ở trang Chatbot và Hội thoại, không phải sửa mã lõi. Kênh chỉ nạp khi gói đang bật và mã còn khớp lúc anh đồng ý cài; gói đổi mã thì phải đồng ý lại. Gói không bao giờ thay được kênh có sẵn, và một kênh lỗi chỉ mất riêng kênh đó.
+- **Màn cài gói nói rõ kênh được làm gì.** Trước khi đồng ý, anh thấy gói sẽ thêm kênh vào Hộp thư, nhận tin khách và trả lời dưới tên shop, mở webhook công khai và chạy mã trên máy chủ.
+
+## [0.635.1] - 2026-11-24
+### Sửa lỗi
+- **Lượt chạy nền trả kết quả trống không còn được báo hoàn thành.** Nếu kết quả trả về rỗng (ngoài trường hợp đánh dấu im lặng có chủ đích), việc sẽ được gửi lại để tự sửa tối đa một vòng rồi tạm dừng chờ bạn kiểm tra thay vì báo xong.
+- **Cảnh báo rõ khi kết quả chưa được kiểm chứng tự động.** Khi bộ kiểm tra gặp lỗi hoặc trả về dữ liệu không hợp lệ, thông báo kết quả và thẻ việc sẽ gắn biểu tượng cảnh báo cùng giải thích rõ để bạn tự rà lại.
+- **Vẫn kiểm tra tiêu chí cố định khi bỏ qua bước chuẩn bị.** Các việc có sẵn điều kiện hoàn thành cố định luôn được đối chiếu đủ thay vì bị bỏ qua.
+
+## [0.635.0] - 2026-11-24
+### Thêm mới
+- **Nút + trong ô trả lời của hộp thư: gửi ảnh và file cho khách.** Chọn một hay nhiều ảnh, file, xem trước ngay trên ô nhập, bấm Gửi là đi qua đúng kênh của khách (Messenger, Telegram, WhatsApp, Zalo cá nhân, Zalo OA, Lark, Slack, WeChat). Chữ đang gõ đi kèm làm chú thích của file đầu. Ảnh và file đã gửi hiện ngay trong khung chat. Bình luận Facebook nhận ảnh, bình luận Instagram chỉ nhận chữ nên không có nút +. Tối đa 25 MB mỗi file.
+### Cải thiện
+- **Chữ gợi ý trong ô trả lời ngắn lại** thành "Nhập trả lời, Enter để gửi", không còn bị cắt xuống dòng khi khung chat hẹp.
+- Thẻ bài viết của cuộc bình luận chỉ được lấy lại lúc mở cuộc chat, không lấy khi kéo xem tin cũ.
+
+## [0.634.1] - 2026-11-24
+### Sửa lỗi
+- **Bot Zalo cá nhân không còn im 10 phút sau một câu trả lời dài.** Đoạn sau của câu bot gửi từng bị ghi nhầm là chủ nhắn tay, nên bot nhường và bỏ tin khách. Bot chăm khách cũng tìm thấy tài liệu của Agent khi đường dẫn được lưu từ ổ đĩa (máy không đăng nhập).
+- **Thống kê Chatbot không còn tính tin Javis tự gửi là "Trả lời tay".** Tin gửi qua công cụ Hộp thư hay công cụ Zalo được tính là A.I., và bot đang trực không còn tưởng chủ vừa nhắn mà nhường.
+- **Codex gọi được công cụ của Javis trở lại.** Từ Codex 0.163, việc nền chạy Codex bị từ chối mọi công cụ hub; giờ đã thông. Việc nền Codex cũng chạy được khi tắt hub.
+- **Ghi chép từ claude.ai vào đúng brain đang dùng.** Javis Gate không còn mở hội thoại ghi chép trong brain của một cuộc chat đã ghim từ lâu.
+
+## [0.634.0] - 2026-11-24
+### Cải thiện
+- **Antigravity hiện suy nghĩ trong lúc chờ.** Trước đây khung chat đứng im 12 đến 18 giây rồi câu trả lời mới đổ ra một lần. Giờ ý model đang cân nhắc hiện ngay từ khoảng giây thứ 4 đến 7, cập nhật vài giây một lần, gập gọn trong khối các bước.
+- **Mở và nối lại cuộc chat nhanh hơn khoảng 1 giây.** Antigravity chạy qua chế độ ACP của `agy`, các cuộc chat cũ vẫn nối tiếp được như trước.
+- Bản `agy` cũ chưa có ACP thì Javis tự chạy cách cũ, không cần làm gì.
+
+## [0.633.3] - 2026-11-24
+### Sửa lỗi
+- **Ghi nhận chính xác model thực chạy và lý do dự phòng ở việc nền.** Khi một việc nền chuyển sang model dự phòng do hết lượt hoặc lỗi, bản ghi việc và dữ liệu trả về lưu đúng nhà cung cấp, mã model thực tế đã chạy, nhà cung cấp ban đầu và lý do chuyển dự phòng, đồng thời xóa các trường dự phòng cũ khi chạy lại thành công trực tiếp bằng model chính.
+
+## [0.633.2] - 2026-11-24
+### Sửa lỗi
+- **Việc nhóm không còn tự đóng xanh khi trưởng nhóm ghi lỗi thẻ giao việc.** Nếu kế hoạch làm việc có thẻ giao việc thiếu dấu đóng hoặc lỗi cú pháp, việc sẽ dừng báo lỗi rõ thay vì chốt hoàn thành giả khi chưa ai làm.
+
+## [0.633.1] - 2026-11-24
+### Sửa lỗi
+- **Bot Zalo không còn gửi nhầm file làm việc.** Ở mức Toàn quyền (kể cả chat riêng của chủ với bot), file ghi trong lượt như sổ nhật ký, file `.md`, script trong `/tmp` từng bị gửi đi như ảnh. Giờ bot chỉ gửi ảnh mà câu trả lời chèn bằng `![](...)`.
+- **Bot Zalo OA xem được ảnh khách gửi.** Ảnh Zalo trả về không có đuôi được lưu đúng `.jpg`/`.png`; ảnh chưa sẵn thì Javis thử lại, vẫn rỗng thì bot nhờ khách gửi lại thay vì nói "chưa xem được".
+- **Bộ nhớ tự học không còn ghi đè file cũ và bớt báo mâu thuẫn giả.** Một ghi nhớ đã có không bao giờ bị thay bằng bản tóm tắt. Nhãn chung như "GROUP:" hay tiêu đề "Bài học tự học" không còn làm hai ghi nhớ không liên quan bị báo là mâu thuẫn.
+
+## [0.633.0] - 2026-11-24
+### Thêm mới
+- **Hội thoại bình luận Facebook và Instagram hiện bài viết gốc.** Ngay dưới đầu khung chat có thẻ bài: ảnh, mấy dòng đầu của bài và nút mở bài gốc, như Pancake. Bài chỉ có ảnh hoặc video thì lấy tiêu đề đính kèm; Page chưa được đọc bài thì vẫn có link tới đúng bình luận. Các cuộc bình luận cũ tự lấy thẻ bài lần đầu được mở.
+
+## [0.632.2] - 2026-11-24
+### Cải thiện
+- **Thẻ GitHub nói đúng bộ quyền mới của app Javis OS.** App giờ xin đọc và ghi trên gần như mọi quyền của repository (trừ Administration), nên Javis chạy lại được job CI. Ai cài app từ trước cần bấm chấp nhận quyền mới trong yêu cầu GitHub gửi.
+
+## [0.632.1] - 2026-11-24
+### Sửa lỗi
+- **Danh sách model ChatGPT lấy đúng tài khoản đang chạy.** Tắt tài khoản 1 (gói Free) và bật một tài khoản Plus, trang Models trước đây vẫn chỉ hiện 3 model của tài khoản đã tắt. Giờ bộ chọn hiện đủ model của tài khoản đang trả lời chat.
+- **Mở bộ chọn model là tải lại danh sách mới.** Trước đây đã có danh sách cũ là không hỏi lại, nên tải lại trang hay đăng xuất cũng không đổi gì.
+
 ## [0.632.0] - 2026-11-24
 ### Cải thiện
 - **Antigravity trả lời nhanh như Claude và ChatGPT từ lượt thứ hai.** Mỗi cuộc chat giữ một tiến trình Antigravity chạy sẵn và nối tiếp đúng mạch hội thoại, nên lượt sau không phải khởi động lại, không phải đọc lại toàn bộ luật và lịch sử: chữ đầu về sau khoảng 2 đến 3 giây thay vì 10 giây trở lên.

@@ -51,10 +51,12 @@ import tool_finder
 import tool_images
 import tool_pins
 import tool_result_shaper
+import zalo_voice_history
 import tool_result_reuse   # 2026-11-17: compact JSON + per-turn repeat references for CLI engines
 import section_select   # 2026-11-18: load the parts of a long menu-style skill a task needs
 import tool_result_tools
 import turn_context
+import zalo_sent_ledger   # issue #1775: a Zalo message a model sends is Javis's, not the owner's hand
 from config import STATE_DIR
 
 _TOKEN_PATH = STATE_DIR / ".hub_token"
@@ -473,6 +475,9 @@ def _shaped_call(call, ent, fn, scope):
             result = await call(args)
         if audience == "":
             return result                       # an internal caller: exactly as before, and not measured
+        if tool == zalo_voice_history.TOOL:
+            # A model reading Zalo history also gets what each voice message said (zalo_voice_history).
+            result = await zalo_voice_history.enrich(result)
         text = result if isinstance(result, str) else str(result)
         if len(text) < tool_result_shaper.MIN_SHAPE_CHARS:
             # nothing to parse or store: decided inline, counted in memory
@@ -531,16 +536,26 @@ def _guard(ent, fn, mode):
                            "err": why[:200], "args_keys": sorted((args or {}).keys()), **team_gate.audit_fields()})
             return "ERROR: " + why
         t0 = time.time()
+
+        def _direct(a):
+            return mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool}}, fn, a)
+
+        async def _send(a):
+            # Issue #1775: a Zalo message a model sends comes back to the inbox as the account's own. Noting it here
+            # first lets the read loop file it as Javis's work, not the owner typing (zalo_sent_ledger.py).
+            if zalo_sent_ledger.is_send_tool(tool):
+                return await zalo_sent_ledger.sending(conn["id"], tool, a, _direct)
+            return await _direct(a)
+
         if cls == "read":
-            result = await mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool}}, fn, args)
+            result = await _send(args)
         else:
             # 16/11/2026: a chat turn that acts outside is marked, so a restart in the middle of it does not run the
             # whole turn again by itself (turn_ledger.py). A turn that only read things is safe to run again.
             turn_ledger.mark_acted(str((turn_context.current() or {}).get("session_id") or ""))
             # 0.238.0: a Kanban job that runs again must not send, post or order twice (once_ledger.py).
             # Outside a background job this calls straight through.
-            result = await once_ledger.run(
-                fn, args, lambda a: mcp_client.call_route({fn: {"spec": ent["spec"], "tool": tool}}, fn, a))
+            result = await once_ledger.run(fn, args, _send)
         _audit_append({"ts": datetime.now().isoformat(timespec="seconds"), "conn_id": conn["id"],
                        "connector": conn.get("connector_id"), "label": conn.get("label"),
                        "tool": tool, "mode": mode, "cls": cls,
@@ -2656,6 +2671,12 @@ def _brain_dang_mo() -> tuple:
     return root, nguon
 
 
+def last_used_brain() -> str:
+    """The brain a call without a header falls back to (the brain of the chat touched last, or the only brain), "" when
+    none can be told. Javis Gate's `javis_brains` marks it as `last_used` (#1726)."""
+    return _brain_dang_mo()[0] or ""
+
+
 def resolve_vault(raw_vault):
     """(vault_root, nguồn, header_hỏng) cho một lượt gọi hub.
 
@@ -2714,6 +2735,57 @@ def _ghi_chu_brain(nguon, vault_root, header_hong):
     return ra
 
 
+# Javis Gate (#1726): tools that never touch a brain. They get no `brain` argument and no brain line under their
+# result; connection tools (POS, Gmail...) are shared by every brain, so they are left out by their route instead.
+_GATE_BRAINLESS = frozenset({"javis_connections", "javis_web_search", "javis_web_fetch", _LAZY_SEARCH})
+
+
+def _declares_brain(spec) -> bool:
+    """The tool has a `brain` parameter of its own: the Gate then leaves that argument alone."""
+    props = ((spec or {}).get("schema") or {}).get("properties") or {}
+    return isinstance(props, dict) and "brain" in props
+
+
+def _gate_brain_bound(name, ent, spec) -> bool:
+    """A Gate tool whose work happens in one brain: files, skills, tasks, reminders, stored results..."""
+    if name in _GATE_BRAINLESS or (ent or {}).get("conn") or _declares_brain(spec):
+        return False
+    return bool(ent)
+
+
+def _gate_brain_spec(spec, ent):
+    """The tool as the Gate lists it: a brain-bound tool gains the optional `brain` property. A copy, never the cached
+    spec (the same list serves Javis's own engines)."""
+    if not _gate_brain_bound(spec.get("fn"), ent, spec):
+        return spec
+    import gate_brain
+    schema = dict(spec.get("schema") or {"type": "object"})
+    schema["properties"] = dict(schema.get("properties") or {}, brain=dict(gate_brain.BRAIN_PARAM))
+    return dict(spec, schema=schema)
+
+
+def _gate_take_brain(name, arguments, spec, bound):
+    """(arguments without the Gate's `brain`, the brain asked for or "").
+
+    `brain` comes off every tool that does not declare it, so a model that passes it to a web search or a POS tool does
+    not break that call; it only picks a brain for brain-bound tools. Through the lazy `javis_run_tool` it may sit in
+    the inner args of a Javis tool (not a connection tool: those are named `<source>__<tool>`)."""
+    if not isinstance(arguments, dict) or _declares_brain(spec):
+        return arguments, ""
+    args = dict(arguments)
+    wanted = args.pop("brain", None)
+    inner = args.get("args")
+    if (name == _LAZY_RUN and isinstance(inner, dict) and "brain" in inner
+            and "__" not in str(args.get("name") or "")):
+        inner = dict(inner)
+        lifted = inner.pop("brain", None)
+        args["args"] = inner
+        if wanted in (None, ""):
+            wanted = lifted
+    wanted = wanted if isinstance(wanted, str) else ("" if wanted is None else str(wanted))
+    return args, (wanted.strip() if bound else "")
+
+
 def _chan_doan_thieu_brain(header_hong):
     """Phần đuôi gắn vào lỗi khi hub không suy ra nổi brain nào. Phải nêu ĐÍCH DANH thứ còn
     thiếu và ai gây ra nó, vì đứng từ phía client thì lỗi gốc nói y như một lỗi cấu hình máy."""
@@ -2759,14 +2831,15 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
                 "prompts/list": "prompts"}[method]
         return {"jsonrpc": "2.0", "id": mid, "result": {khoa: []}}
     if method == "tools/list":
-        tools, _ = await discover_all(mode, vault_root=vault_root, include_plugins=include_plugins,
-                                      include_ambient=include_ambient,
-                                      for_bot=for_bot, **({"tool_allowlist": tool_allowlist}
-                                                         if tool_allowlist is not None else {}))
+        tools, listed_route = await discover_all(mode, vault_root=vault_root, include_plugins=include_plugins,
+                                                 include_ambient=include_ambient,
+                                                 for_bot=for_bot, **({"tool_allowlist": tool_allowlist}
+                                                                    if tool_allowlist is not None else {}))
         if gate is not None:
             # Javis Gate (0.440.0): bốn tool chat CHỈ có ở cửa cho AI bên ngoài (chat_bridge.py).
+            # #1726: every brain-bound tool also shows the optional `brain` argument there (gate_brain.py).
             import chat_bridge
-            tools = chat_bridge.tool_specs(mode) + list(tools)
+            tools = chat_bridge.tool_specs(mode) + [_gate_brain_spec(t, listed_route.get(t["fn"])) for t in tools]
         if tool_allowlist is not None:
             tools, _ = _scope_tools(tools, {t["fn"]: {} for t in tools}, tool_allowlist)
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
@@ -2789,13 +2862,42 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
                     "content": [{"type": "text", "text": result}],
                     "isError": result.startswith("ERROR:"),
                 }}
-        _, route = await discover_all(mode, vault_root=vault_root, include_plugins=include_plugins,
-                                      include_ambient=include_ambient, for_bot=for_bot,
-                                      **({"tool_allowlist": tool_allowlist} if tool_allowlist is not None else {}))
+        discover_kw = dict(include_plugins=include_plugins, include_ambient=include_ambient, for_bot=for_bot,
+                           **({"tool_allowlist": tool_allowlist} if tool_allowlist is not None else {}))
+        arguments = params.get("arguments") or {}
+        tools, route = await discover_all(mode, vault_root=vault_root, **discover_kw)
+        gate_bound = False
+        if gate is not None:
+            # #1726: the optional `brain` argument picks the brain of THIS call, among the registered brains only.
+            # The hub's permission level and the file tools' path checks stay exactly as they are: only the root moves.
+            spec = next((t for t in tools if t.get("fn") == name), None)
+            gate_bound = _gate_brain_bound(name, route.get(name), spec) and not (
+                name == _LAZY_RUN and isinstance(arguments, dict) and "__" in str(arguments.get("name") or ""))
+            arguments, wanted = _gate_take_brain(name, arguments, spec, gate_bound)
+            if wanted:
+                import gate_brain
+                picked, err = await asyncio.to_thread(gate_brain.resolve, wanted)
+                if err:
+                    return {"jsonrpc": "2.0", "id": mid, "result": {
+                        "content": [{"type": "text", "text": "ERROR: " + err}], "isError": True}}
+                vault_nguon = "argument"
+                if picked["path"] != vault_root:
+                    vault_root = picked["path"]
+                    tools, route = await discover_all(mode, vault_root=vault_root, **discover_kw)
         with tool_result_shaper.for_model():
-            result = str(await mcp_client.call_route(route, name, params.get("arguments") or {}))
+            result = str(await mcp_client.call_route(route, name, arguments))
         # A CLI engine's tool loop is out of Javis's sight: compact JSON and per-turn repeat references happen here.
-        result = tool_result_reuse.lean_for_cli(result, name, params.get("arguments") or {})
+        result = tool_result_reuse.lean_for_cli(result, name, arguments)
+        if gate is not None:
+            # The Gate names the brain under every brain-bound result in English (the outside AI reads it), instead of
+            # the hub's note about the X-Javis-Vault header that claude.ai or ChatGPT cannot send anyway.
+            if gate_bound and (vault_root or result.startswith("ERROR:")):
+                import gate_brain
+                result += "\n\n" + gate_brain.result_line(vault_root, vault_nguon)
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": result}],
+                "isError": result.startswith("ERROR:"),
+            }}
         ghi_chu = _ghi_chu_brain(vault_nguon, vault_root, vault_header_hong)
         if ghi_chu:
             result += "\n\n" + ghi_chu
@@ -2894,6 +2996,13 @@ async def tra_loi_jsonrpc(request, mode, include_plugins=True, include_ambient=F
     Claude Code, Codex và mọi engine của chính Javis không bao giờ thấy chúng.
     """
     vault_root, vault_nguon, vault_header_hong = resolve_vault(raw_vault)
+    if gate is not None and vault_nguon != "header":
+        # Javis Gate (#1726): the default brain the owner picked for the Gate beats "the brain used last". None picked
+        # (or the picked brain is gone): today's fallback stays as it was.
+        import gate_brain
+        fixed = await asyncio.to_thread(gate_brain.default_brain)
+        if fixed:
+            vault_root, vault_nguon = fixed["path"], "gate-default"
     # "read_docs" opens documents of ONE brain, the bot's, named by the X-Javis-Vault header Javis
     # writes into the bot's config. Without a valid header `resolve_vault` would fall back to the
     # brain the owner has open, i.e. hand a stranger the owner's documents. No header, no tools.
@@ -3049,6 +3158,20 @@ def codex_profile_path():
     return Path.home() / ".codex" / f"{codex_profile_name()}.config.toml"
 
 
+# The hub entry pre-approves its own tool calls in Codex (#1722). Javis never runs Codex interactively: `codex exec`
+# gets `--ask-for-approval never`, app-server `approvalPolicy: "never"` (codex_steer). Under a sandbox (`read-only` for
+# suggest and restricted workflow steps, `workspace-write` for auto and gated Team steps) Codex then refuses every hub
+# call with "MCP tool call requires approval, but approval policy is never", so background jobs read no data. The
+# hub enforces X-Javis-Mode on every call, so approving at the Codex layer does not widen what a job may do.
+# Measured against a fake Responses endpoint and a fake hub: `codex exec -s read-only -a never` (and app-server with
+# sandbox read-only) is refused without the key and succeeds with it on 0.147.0, 0.153.4, 0.162.1, 0.163.0 and
+# 0.172.0. Codex knows the key since at least 0.130.0 (it rejects an unknown value of it, naming `approve`), so no
+# version gate. It goes in the profile, the one source for every path: `-p` for exec, the `-c` flattening for
+# app-server (codex_steer.profile_overrides) and the copy an extra ChatGPT account gets (plan_accounts.prepare).
+CODEX_TOOLS_APPROVAL_KEY = "default_tools_approval_mode"
+CODEX_TOOLS_APPROVAL = "approve"
+
+
 def codex_profile(mode="full"):
     """Ghi ~/.codex/<profile>.config.toml 1 entry hub → `codex exec -p <profile>` thấy MỌI MCP của Javis."""
     path = codex_profile_path()
@@ -3058,6 +3181,7 @@ def codex_profile(mode="full"):
         lines = ["[mcp_servers.javis]",
                  f"url = {_toml_str(hub_url())}",
                  "startup_timeout_sec = 20",
+                 f"{CODEX_TOOLS_APPROVAL_KEY} = {_toml_str(CODEX_TOOLS_APPROVAL)}",
                  "[mcp_servers.javis.http_headers]",
                  f'{_toml_str("Authorization")} = {_toml_str("Bearer " + hub_token())}',
                  f'{_toml_str("X-Javis-Mode")} = {_toml_str(mode)}',

@@ -26,6 +26,7 @@ import asyncio
 import dataclasses
 import glob
 import hashlib
+import inspect
 import ipaddress
 # `sys` phải nằm ở ĐẦU file: rải rác trong file có chỗ `import sys` cục bộ, nhưng cũng có chỗ
 # dùng sys.stderr mà quên import - và vì chúng nằm trong nhánh `except` (đường ghi log lỗi),
@@ -1805,6 +1806,31 @@ async def root():
     return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
+async def _stop_web_chat(session_id: str) -> "str | None":
+    """Stop of one web chat (the dashboard's stopCurrent: the Stop button, /stop, a voice barge-in). Cancels its
+    running turn and what would otherwise start later by itself because of that turn; the page sends this over the
+    socket and over HTTP, so a second call finds nothing left to do.
+
+    - The running turn: cancelled and marked stopped, so the messages typed while it ran do not start a turn of their
+      own afterwards (`_start_steer_turn`), like a Telegram or Zalo /stop drops its queue.
+    - The pending javis_job op=then instruction of this chat, and the follow-up of a background job started during
+      the stopped turn (tien_trinh_nen.drop_stopped_followups). Jobs of earlier turns, follow-up turns already waiting
+      and GitHub fix rounds are left alone: Stop stops this turn, not the background work.
+    - A pending quota auto re-run of this chat, with the same `resume` event a new message sends when it drops one,
+      so the "will re-run at HH:MM" card does not stay.
+
+    Returns the tag of the stopped turn (to kill its engine processes with), None when no turn was running."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    job = _CHAT_RUNTIME.get_job(sid)
+    tag = _CHAT_RUNTIME.cancel_session(sid)
+    tien_trinh_nen.drop_stopped_followups(f"{WEB_CHAT_PREFIX}{sid}", since=job.started if job else None)
+    if limit_resume.REGISTRY.cancel(sid):
+        await _CHAT_RUNTIME.publish({"type": "resume", "session_id": sid, "state": "cancelled", "reason": "stopped"})
+    return tag
+
+
 @app.post("/stop")
 async def stop(payload: dict = Body(None)):
     """Nút Stop: ngắt lệnh CHAT đang chạy, không đụng tới metrics/loop nền.
@@ -1814,7 +1840,7 @@ async def stop(payload: dict = Body(None)):
     session_id = str(data.get("session_id") or "").strip()
     tag = str(data.get("tag") or "").strip()
     if session_id:
-        job_tag = _CHAT_RUNTIME.cancel_session(session_id)
+        job_tag = await _stop_web_chat(session_id)
         n = cancel_all(job_tag) if job_tag else 0
         return {"ok": True, "cancelled": max(1, n) if job_tag else 0}
     # chỉ chấp nhận tag họ chat - chặn lạm dụng endpoint này để giết loop/workflow nền
@@ -6152,6 +6178,10 @@ def _write_codex_profile(mode="full"):
     bản Javis chạy chung một $HOME không ghi đè profile của nhau - xem chú thích ở hàm đó."""
     if _hub_enabled():
         return mcp_hub.codex_profile(mode)
+    # Hub off: deliberately NO `default_tools_approval_mode` here (unlike mcp_hub.codex_profile, #1722). These servers
+    # are called straight from Codex, with no hub to enforce X-Javis-Mode, so Codex's own approval check is the only
+    # thing that keeps a sandboxed suggest/auto job from outside actions. A job at full runs Codex with no sandbox,
+    # where Codex asks no approval, so it still reaches them.
     path = mcp_hub.codex_profile_path()
     lines, seen = [], set()
     for s in mcp_store.servers_for_client():
@@ -6256,6 +6286,7 @@ def _apply_antigravity_hub(cli, vault_root=None, mode="full", *, bot=False):
         cli.for_bot = bool(bot)
         cli.hub_turn = False
     antigravity_cli.ghi_mcp_settings(root, hub)
+    cli.hub_entry = hub      # agy acp gets it on the session, not from the shared HOME file (agy_acp.mcp_servers)
     try:
         cli.mcp_config = mcp_hub.antigravity_config_path(mode, root, bot=bot) if hub else None
     except Exception as e:
@@ -7315,6 +7346,31 @@ def _companion_packs() -> list:
     except Exception as e:      # noqa: BLE001
         print(f"[connect] companion packs: {type(e).__name__}: {e}", file=sys.stderr)
         return []
+
+
+# The Javis Gate card of the Connections page (#1726, owner 2026-11-24): the brain the Gate uses when an outside AI
+# names none (claude.ai cannot send a header). The rules live in gate_brain.py; the card is dashboard/gate-brain.js.
+@app.get("/gate/brains")
+def gate_brains_get():
+    import gate_brain
+    return gate_brain.card_state()
+
+
+@app.post("/gate/default-brain")
+async def gate_default_brain_set(request: Request):
+    """Body {"brain": "<brain folder>"}; "" means "Brain used last", the behaviour before the selector."""
+    import gate_brain
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("brain", ""), str):
+        return JSONResponse({"ok": False, "error": localefmt.chu("Dữ liệu không hợp lệ", "Invalid data")},
+                            status_code=400)
+    ok, err = await asyncio.to_thread(gate_brain.set_default, data.get("brain") or "")
+    if not ok:
+        return JSONResponse({"ok": False, "error": err}, status_code=400)
+    return {"ok": True, "default": gate_brain.configured_folder()}
 
 
 # Trang Gói: xem, cài từ .zip, bật tắt, gỡ. Router riêng vì main.py đã quá dài; xem
@@ -8852,7 +8908,8 @@ async def _fetch_provider_models(provider, m):
     if provider == "openai-oauth":
         # app-server là subprocess đồng bộ; chạy ở worker để request FastAPI
         # khác không đứng hình trong lúc Codex nạp catalog.
-        return await asyncio.to_thread(openai_oauth.list_models, openai_oauth.valid_creds())
+        # The account a Codex run uses now, not account 1 (2026-11-23): see openai_oauth.list_models.
+        return await asyncio.to_thread(openai_oauth.list_models, plan_accounts.current(m, provider))
     if provider == "grok-cli":
         # Chạy ở worker: `list_models` có thể đẻ tiến trình con (`grok --help` để dò cờ, rồi
         # `grok models` nếu bản này có) và mất vài giây.
@@ -8922,7 +8979,7 @@ def _remember_catalog(cfg, d, ids):
         print(f"[models] không ghi được catalog {key}: {e}", file=sys.stderr)
 
 
-def _vi_sao_khong_co_model(provider: str, m: dict, cause: str = "") -> str:
+def _why_no_models(provider: str, m: dict, cause: str = "") -> str:
     """Vì sao provider này không trả về model nào - viết cho NGƯỜI ĐỌC, không phải log.
 
     Hầu hết đường lấy model hỏng theo kiểu IM LẶNG: hàm trả None chứ không ném lỗi, nên phía
@@ -8933,7 +8990,8 @@ def _vi_sao_khong_co_model(provider: str, m: dict, cause: str = "") -> str:
     """
     d = _provider_def(provider) or {}
     if provider == "openai-oauth":
-        if not (openai_oauth.valid_creds() or {}).get("access_token"):
+        # The sign-in of the account the list was asked from (2026-11-23), not always account 1's.
+        if not (openai_oauth.valid_creds_for(plan_accounts.current(m, provider)) or {}).get("access_token"):
             return localefmt.chu("Chưa kết nối ChatGPT (hoặc phiên đăng nhập đã hết hạn) - "
                                  "đăng nhập lại ở thẻ ChatGPT.",
                                  "ChatGPT is not connected (or the sign-in expired) - "
@@ -9004,8 +9062,11 @@ async def provider_models_index(provider: str, refresh: bool = False) -> dict:
     fallback = _gop_giu_thu_tu(d.get("default_models", []),
                                cat.get(d.get("catalog_key", "")) or [])
     now = time.time()
+    # ChatGPT's list belongs to one plan account (2026-11-23): a list kept while another account ran is not reused
+    # once the owner switches accounts or one rests out of quota. Every other provider keeps "" here.
+    account = plan_accounts.current(m, provider) if provider == "openai-oauth" else ""
     c = _PROV_MODELS_CACHE.get(provider)
-    if not refresh and c and (now - c["ts"]) < 600 and c.get("ids"):
+    if not refresh and c and (now - c["ts"]) < 600 and c.get("ids") and c.get("account", "") == account:
         return {"models": c["ids"], "live": True, "cached": True}
     is_gateway = provider in adv_keys.PROVIDERS
     asked_base = (m.get(adv_keys._SPEC[provider]["legacy"] + "_base") or "") if is_gateway else ""
@@ -9029,17 +9090,17 @@ async def provider_models_index(provider: str, refresh: bool = False) -> dict:
         moved = (m_now.get(adv_keys._SPEC[provider]["legacy"] + "_base") or "") not in (
             asked_base, *[u[1] for u in _openai_list_urls(asked_base)])
         if ids and not moved:
-            _PROV_MODELS_CACHE[provider] = {"ids": ids, "ts": now}
+            _PROV_MODELS_CACHE[provider] = {"ids": ids, "ts": now, "account": account}
             _remember_catalog(cfg, d, ids)
         if ids:
             return {"models": ids, "live": True}
-        return {"models": fallback, "live": False, "error": _vi_sao_khong_co_model(provider, m_now, cause)}
+        return {"models": fallback, "live": False, "error": _why_no_models(provider, m_now, cause)}
     if ids:
-        _PROV_MODELS_CACHE[provider] = {"ids": ids, "ts": now}
+        _PROV_MODELS_CACHE[provider] = {"ids": ids, "ts": now, "account": account}
         _remember_catalog(cfg, d, ids)
         return {"models": ids, "live": True}
     return {"models": fallback, "live": False,
-            "error": last_err or _vi_sao_khong_co_model(provider, m)}
+            "error": last_err or _why_no_models(provider, m)}
 
 
 @app.get("/provider/models")
@@ -15429,7 +15490,9 @@ def khoi_viec(viec) -> str:
     `strip_control_blocks` bóc nó cho Telegram/Zalo/hòm thư như mọi khối JAVIS_* khác."""
     if not isinstance(viec, dict):
         return ""
-    gon = {k: str(viec.get(k) or "")[:200] for k in ("kind", "status", "title", "id", "call") if viec.get(k)}
+    # `acceptance_check` (#1737): "unverified" turns the card's green "done" into a warning in dashboard/chat-viec.js.
+    gon = {k: str(viec.get(k) or "")[:200]
+           for k in ("kind", "status", "title", "id", "call", "acceptance_check") if viec.get(k)}
     if not gon:
         return ""
     return "<!-- JAVIS_VIEC: " + json.dumps(gon, ensure_ascii=False).replace("-->", "- ->") + " -->"
@@ -18114,6 +18177,9 @@ async def _start_scheduler():
         _threading.Thread(target=_cat_nhom_cu_nen, daemon=True, name="cat-nhom-cu").start()
     except Exception as e:
         print(f"[conversations cắt nhóm] {type(e).__name__}: {e}", file=__import__('sys').stderr)
+    # A model reading zalo_get_history hears its voice messages with the same ears (zalo_voice_history, 21/11/2026).
+    import zalo_voice_history
+    zalo_voice_history.HEAR = _stt_nghe
     try:
         # Bot chuyên trách: nối bộ giám sát rồi bật những con đang để BẬT. Nối ở đây chứ không
         # để module tự import main - vòng import là thứ byte-compile không thấy, chỉ chết lúc
@@ -21888,7 +21954,8 @@ async def _chat_socket(ws):
                 # ===== Gói Google qua ANTIGRAVITY CLI (`agy`) - tool native + MCP hub =====
                 #
                 # 2026-11-24 (agy 1.5.15, measured): the chat resumes agy's own conversation
-                # (`--conversation`) on a process kept warm between turns (agy_warm.py, warm_pool). The
+                # on a process kept warm between turns: `agy acp`, which also streams the model's thinking
+                # (agy_acp.py), else the stream-json mode (agy_warm.py, `--conversation`), both in warm_pool. The
                 # instructions and the transcript go only into the FIRST message of a thread; a continued
                 # thread gets the per-turn facts and the new message. agy opens a new conversation without
                 # a word for an id it does not know, so agy_warm checks the id in `init` before sending and
@@ -21985,6 +22052,11 @@ async def _chat_socket(ws):
                             # Marks the step done; without it every step kept spinning until the turn ended.
                             await ws.send_text(json.dumps({"type": "tool_result",
                                                            "content": str(ev.get("content") or "")[:200]}))
+                        elif et == "thinking":
+                            # A summary of the model's thinking (agy acp, agy_acp.py), shown in the steps block
+                            # while the answer is not written yet. Never read aloud, never part of the answer.
+                            if ev.get("content"):
+                                await ws.send_text(json.dumps({"type": "thinking", "content": ev["content"]}))
                         elif et == "delta":
                             # 0.438.6: chữ xem trước, hiện ngay từng mẩu; `final` mới là câu trả lời.
                             if ev.get("content"):
@@ -23139,9 +23211,11 @@ async def _chat_socket(ws):
                 luot_dang_chay.ket_thuc(_khoa_luot)
                 _steer_left = steer_inbox.INBOX.close(conv_sid, turn_tag, _steer_tok)
                 if _steer_left:
-                    # Sent while this turn ran but never read by it: the next turn of this chat, right after this one.
+                    # Sent while this turn ran but never read by it: the next turn of this chat, right after this one,
+                    # unless Stop ended this turn (`after`: this turn's job, see _start_steer_turn).
                     asyncio.create_task(_start_steer_turn(conv_sid, [i["text"] for i in _steer_left], brain,
-                                                          [i["id"] for i in _steer_left]))
+                                                          [i["id"] for i in _steer_left],
+                                                          after=_CHAT_RUNTIME.get_job(conv_sid)))
                 tien_trinh_nen.bo_tag(turn_tag)   # lượt lỗi/bị dừng không tới bước nhận nuôi
                 turn_context.reset(_luot_token)
                 context_runtime.reset_trace(_trace_token)
@@ -23612,15 +23686,27 @@ async def _chat_socket(ws):
                 _TG_SESS.pop(khoa_mach, None)
             await push_to_chat(conv_sid, out or "(việc nền xong nhưng không có nội dung)", viec=viec)
 
-        async def _start_steer_turn(conv_sid, texts, brain, ids):
+        async def _start_steer_turn(conv_sid, texts, brain, ids, after=None, client_ids=()):
             """0.206.0: messages sent while a turn was running that it never read (a one-shot CLI engine, or it was
             already writing its final answer) run as the next turn of the same chat, once that turn has ended. They are
-            in the history already (stored when they arrived), so only the engine gets the wrapped prompt."""
+            in the history already (stored when they arrived), so only the engine gets the wrapped prompt.
+
+            `after`: the job (chat_runtime.ChatJob) of the turn they were sent to. When Stop ended it they do not run:
+            the owner asked Javis to stop, not to go on with what they typed meanwhile (Telegram and Zalo /stop drop
+            theirs too). The page is told (`steer_dropped`, by steer id, or by `client_ids` for a message that had
+            none) so no message still says it runs next; they stay in the history and can be sent again."""
             for _ in range(1200):
                 if not _CHAT_RUNTIME.get_job(conv_sid):
                     break
                 await asyncio.sleep(0.5)
             else:
+                return
+            if after is not None and after.stopped:
+                try:
+                    await _CHAT_RUNTIME.publish({"type": "steer_dropped", "session_id": conv_sid,
+                                                 "ids": list(ids or []), "client_ids": [c for c in client_ids if c]})
+                except Exception:
+                    pass
                 return
             turn_tag = f"chat:{conv_sid[:12]}:{uuid.uuid4().hex[:8]}"
             runtime_trace = _CONTEXT_RUNTIME.start_turn(conv_sid, _brain_root(brain), "dashboard")
@@ -23785,7 +23871,7 @@ async def _chat_socket(ws):
                     continue
                 if action == "stop":
                     _sid = payload.get("session_id") or ""
-                    _tag = _CHAT_RUNTIME.cancel_session(_sid)
+                    _tag = await _stop_web_chat(_sid)
                     if _tag:
                         cancel_all(_tag)     # giết subprocess engine của đúng lượt đó
                     continue
@@ -23808,9 +23894,11 @@ async def _chat_socket(ws):
                     elif _goal:
                         _mode, _id = "goal", 0
                     else:
-                        # The turn just ended (or too many are waiting): this message is its own next turn.
+                        # The turn just ended (or too many are waiting): this message is its own next turn, unless Stop
+                        # ends the turn it waits behind (`after`, see _start_steer_turn).
                         _mode, _id = "after", 0
-                        asyncio.create_task(_start_steer_turn(_sid, [_txt], _row.get("brain") or "brain", []))
+                        asyncio.create_task(_start_steer_turn(_sid, [_txt], _row.get("brain") or "brain", [],
+                                                              after=_CHAT_RUNTIME.get_job(_sid), client_ids=[_cid]))
                     await send_client({"type": "steer_ack", "session_id": _sid, "client_id": _cid,
                                        "steer_id": _id, "mode": _mode})
                     continue
@@ -24665,9 +24753,20 @@ def _gan_reaction(store, session_id, msgs) -> None:
             m["pinned"] = int(m["id"]) in ghim
 
 
+@app.get("/sessions/{session_id}/pins")
+def sessions_pins(session_id: str):
+    """The pinned answers of a chat, newest pin first (2026-11-24): the pin bar above the chat (Partners, Chat) shows
+    the first and lists the rest, including answers older than what the chat has loaded."""
+    store = get_store()
+    if not store.get_session(session_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True, "pins": store.pinned_messages(session_id)}
+
+
 @app.post("/sessions/{session_id}/messages/{message_id}/pin")
 async def sessions_message_pin(session_id: str, message_id: int, request: Request):
-    """0.374.0: pin an answer into the chat's table of contents, or unpin it. Body {"pinned": true|false}. Only Javis's
+    """0.374.0: pin an answer into the chat's table of contents, or unpin it. Body {"pinned": true|false}, plus
+    "top": true (2026-11-24) to move a pinned answer to the front of the pin bar. Only Javis's
     answers are pinned (a question is already in the list). Writes nothing else and starts no turn."""
     try:
         body = await request.json()
@@ -24686,7 +24785,7 @@ async def sessions_message_pin(session_id: str, message_id: int, request: Reques
             return 404, localefmt.chu("Không có tin này trong cuộc trò chuyện", "No such message in this chat")
         if msg.get("role") != "assistant":
             return 409, localefmt.chu("Chỉ ghim được câu trả lời", "Only answers can be pinned")
-        store.set_message_pinned(session_id, int(message_id), body["pinned"])
+        store.set_message_pinned(session_id, int(message_id), body["pinned"], top=body.get("top") is True)
         return 200, ""
     code, err = await asyncio.to_thread(_do)
     if code != 200:
@@ -27934,10 +28033,11 @@ def _tg_ket(clean_out, files, canh_bao="", loi=(), khach=False, reply_markup=Non
 
     `khach=True` (a full-access dedicated bot, 0.102.1): the person reading is a CUSTOMER, not the owner.
     The system warning and the mid-turn error then go to `canh_bao`, which the bot log shows the owner,
-    instead of being glued to the reply ("⚠ Có lỗi giữa lượt: ..." in a customer group)."""
+    instead of being glued to the reply ("⚠ Có lỗi giữa lượt: ..." in a customer group). It also carries no files
+    (issue #1785): a bot chat receives only the images its Agent embeds, picked later by `chatbot_runtime`."""
     if khach:
         ghi_chu = [str(canh_bao or "").strip()] + (["Có lỗi giữa lượt: " + str(loi[0])] if loi else [])
-        ket = {"text": clean_out or "", "files": files or []}
+        ket = {"text": clean_out or "", "files": []}
         if any(ghi_chu):
             ket["canh_bao"] = " · ".join(x for x in ghi_chu if x)[:500]
         return ket
@@ -28131,7 +28231,9 @@ def _tg_finish_turn(
         )
     except Exception as _e:
         print(f"[link file telegram] {type(_e).__name__}: {_e}", file=sys.stderr)
-    files = channel_context.collect_turn_files(
+    # A dedicated bot at "full" gathers no files (issue #1785): the turn's working files are not for that chat, and
+    # leaving the reply's `![](...)` in place lets `chatbot_runtime` send only the images the Agent embedded.
+    files = [] if bot_full else channel_context.collect_turn_files(
         norm_out, written, t0, cwd=_brain_root(brain), exclude=sess["sent"],
         vault_root=_brain_root(brain),
     )
@@ -33035,6 +33137,26 @@ async def channels_webhook_info(request: Request, channel: str = ""):
                     "HTTPS rồi mở lại form này để lấy đúng địa chỉ.",
                     "WeChat can only call a public address on port 443 (https) or 80. Open Javis through its "
                     "HTTPS domain, then reopen this form to get the right address.")}
+    # Optional channel hook (pack channels): `webhook_info(base_url, params) -> dict`, sync or async. A dict with
+    # "ok": False is an error; its "status" (default 400) is the HTTP status. The route itself stays owner-only.
+    hook = getattr(channels.module(kenh), "webhook_info", None) if kenh != "messenger" else None
+    if callable(hook):
+        base = web_security.external_base(
+            request.url.scheme, request.url.netloc,
+            request.headers.get("x-forwarded-proto", ""), request.headers.get("x-forwarded-host", ""))
+        try:
+            r = hook(base, dict(request.query_params))
+            if inspect.isawaitable(r):
+                r = await r
+        except Exception as e:  # noqa: BLE001
+            print(f"[webhook-info] {kenh}: {type(e).__name__}: {e}", file=sys.stderr)
+            r = {"ok": False, "error": localefmt.chu("Kênh này chưa trả được địa chỉ webhook",
+                                                     "This channel could not give its webhook address"), "status": 502}
+        r = dict(r or {})
+        if r.get("ok") is False:
+            return JSONResponse(r, status_code=int(r.pop("status", 400) or 400))
+        r.pop("status", None)
+        return {"ok": True, **r}
     if kenh != "messenger":
         return JSONResponse({"ok": False, "error": localefmt.chu("Kênh này không dùng webhook",
                                                                  "This channel does not use a webhook")},

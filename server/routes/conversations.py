@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from fastapi import APIRouter, Form, Query
+from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -85,6 +85,99 @@ def _tk_goc(c: dict) -> str:
     return key.split(":", 1)[1] if ":" in key else key
 
 
+# Images and files the owner sends from the inbox (+ button, 2026-11-24): kept here so the chat can show them, one
+# folder per conversation, and served by /conversations/<id>/media like what customers send.
+SENT_DIR_NAME = "inbox_sent"
+MAX_SENT_FILE = 25 * 1024 * 1024      # Messenger's limit, the lowest of the channels that take files
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def _sent_dir(conv_id: int) -> Path:
+    from config import STATE_DIR
+    return Path(STATE_DIR) / SENT_DIR_NAME / str(int(conv_id))
+
+
+def _store_sent_file(dest: Path, data: bytes) -> None:
+    """Write a sent file into its conversation's folder. Disk work, so the route runs it in a thread."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+
+def _safe_name(name: str) -> str:
+    """A file name kept as the customer will see it, minus path parts and characters a file system refuses."""
+    base = Path(str(name or "").replace("\\", "/")).name.strip()
+    base = "".join(ch for ch in base if ch not in '<>:"|?*' and ord(ch) >= 32).strip(" .")
+    return base[:120] or "file"
+
+
+MAX_CAPTION = 1000      # the words that ride with a sent file
+
+
+def is_image_name(name: str) -> bool:
+    return Path(str(name or "")).suffix.lower() in _IMAGE_SUFFIXES
+
+
+def file_refusal(c: dict, name: str) -> Optional[dict]:
+    """Why conversation `c` cannot take the file `name`, asked before anything is stored or sent; None when it can.
+
+    A Facebook comment takes an image only, an Instagram comment no file at all, and the channel must carry files
+    (`channels.can_send_file`). Shared by the inbox route and the `inbox_reply` tool, which checks every file first."""
+    channel, chat = str(c.get("channel") or ""), str(c.get("external_chat_id") or "")
+    if chat.startswith("igc:") or (chat.startswith("cmt:") and not is_image_name(name)):
+        return {"ok": False, "code": "comment_text_only", "error": localefmt.chu(
+            "Bình luận Instagram chỉ nhận chữ, bình luận Facebook chỉ nhận ảnh",
+            "An Instagram comment takes text only, a Facebook comment an image only")}
+    if not channels.can_send_file(channel):
+        label = channels.nhan_giao_dien(channel)
+        return {"ok": False, "code": "unsupported", "error": localefmt.chu(
+            f"{label} chưa gửi được ảnh hay file từ Javis", f"{label} cannot send images or files from Javis yet")}
+    return None
+
+
+# Conversation ids whose post card is being read, and when a read last came back empty (2026-11-24).
+_POST_FILLING: set = set()
+_POST_MISSED: dict = {}
+POST_RETRY_S = 3600
+
+
+def _post_card_due(c: dict, now: Optional[float] = None) -> bool:
+    """A Facebook or Instagram comment thread whose card is missing or old enough for its image link to have expired,
+    and that is not being read now nor came back empty within the last hour."""
+    import messenger_bot
+    chat = str(c.get("external_chat_id") or "")
+    if c.get("channel") != "messenger" or not chat.startswith((messenger_bot.COMMENT_PREFIX, messenger_bot.IG_COMMENT_PREFIX)):
+        return False
+    cid = int(c.get("id") or 0)
+    now = time.time() if now is None else now
+    if not cid or cid in _POST_FILLING or now - _POST_MISSED.get(cid, 0) < POST_RETRY_S:
+        return False
+    card = (c.get("metadata") or {}).get("post")
+    return not isinstance(card, dict) or now - float(card.get("at") or 0) >= messenger_bot.POST_CARD_TTL
+
+
+async def _fill_post_card(c: dict) -> None:
+    """Read the post a comment thread sits under and keep it on the conversation. Threads recorded before cards existed
+    get theirs the first time they are opened; the open itself never waits for it."""
+    cid = int(c.get("id") or 0)
+    _POST_FILLING.add(cid)
+    try:
+        import messenger_bot
+        bot = messenger_bot.MessengerBot(channel_accounts.get_token(_tk_goc(c)), "", None, giau_trang_thai=True)
+        old = (c.get("metadata") or {}).get("post")
+        card = await bot.post_card(str(c.get("external_chat_id") or ""),
+                                   str(old.get("id") or "") if isinstance(old, dict) else "")
+        if card:
+            conversations.set_post_card(cid, card)
+            _POST_MISSED.pop(cid, None)
+        else:
+            _POST_MISSED[cid] = time.time()
+    except Exception as e:      # noqa: BLE001 - a missing card never breaks the inbox
+        _POST_MISSED[cid] = time.time()
+        print(f"[inbox post card] {type(e).__name__}: {e}", file=sys.stderr)
+    finally:
+        _POST_FILLING.discard(cid)
+
+
 async def _gui_tin(c: dict, txt: str, tieng_vong: bool = False, reply_to: Optional[dict] = None):
     """Gửi một tin chữ vào cuộc chat qua năng lực `gui` của kênh. Trả (ok, lỗi). Dùng chung cho chủ gõ tay và cho lượt
     nhờ bot trả lời (0.65.5), để hai đường không lệch nhau ở cách dựng tài khoản gửi.
@@ -107,24 +200,41 @@ async def _gui_tin(c: dict, txt: str, tieng_vong: bool = False, reply_to: Option
     if not s:
         return False, localefmt.chu(f"kênh '{kenh}' không có trong sổ đăng ký",
                                     f"channel '{kenh}' is not in the registry")
-    tk = {"id": raw, "channel": kenh}
-    if s.kind == "bot":
-        a = channel_accounts.get_account(raw) or {}
-        tk.update({k: a.get(k) for k in ("label", "external_id")})
-        tk["token"] = channel_accounts.get_token(raw)
+    tk = _send_account(c)
     extra = {}
     if tieng_vong and kenh == "zalo_personal" and reply_to and str(c.get("chat_type") or "") == "group":
         extra["mention"] = {"uid": reply_to.get("sender_id"), "name": reply_to.get("sender_name")}
     kq = await channels.gui(kenh, tk, str(c.get("external_chat_id") or ""), txt, str(c.get("chat_type") or "private"), **extra)
-    if tieng_vong and kenh == "zalo_personal" and kq and kq[0]:
-        # Hộp thư vừa trả lời chat này: tiếng vọng của câu này bị lọc ở vòng đọc nên không tính là chủ nhắn tay,
-        # phải tự báo kẻo 10 phút sau bot trả lời lại tin khách đã có người đáp (0.136.0).
-        try:
-            import zalo_personal_channel as zc
-            zc.bo_cho_chu(raw, str(c.get("external_chat_id") or ""))
-        except Exception:      # noqa: BLE001
-            pass
+    if tieng_vong and kq and kq[0]:
+        _mark_owner_answered(c)
     return kq
+
+
+def _send_account(c: dict) -> dict:
+    """The account a message into chat `c` goes out from, as a channel's `gui` and `send_file` take it: the raw id,
+    plus the label, external id and token of a bot account."""
+    channel, raw = str(c.get("channel") or ""), _tk_goc(c)
+    account = {"id": raw, "channel": channel}
+    s = channels.spec(channel)
+    if s and s.kind == "bot":
+        a = channel_accounts.get_account(raw) or {}
+        account.update({k: a.get(k) for k in ("label", "external_id")})
+        account["token"] = channel_accounts.get_token(raw)
+    return account
+
+
+def _mark_owner_answered(c: dict) -> None:
+    """Personal Zalo: the inbox (or an engine through it) just answered chat `c`. The echo of that send is filtered in
+    the read loop, so it does not count as the owner writing by hand; say it here, or 10 minutes later the bot answers
+    a customer message someone already answered (0.136.0). Other channels hold no such wait."""
+    if str(c.get("channel") or "") != "zalo_personal":
+        return
+    raw = _tk_goc(c)
+    try:
+        import zalo_personal_channel as zc
+        zc.bo_cho_chu(raw, str(c.get("external_chat_id") or ""))
+    except Exception:      # noqa: BLE001
+        pass
 
 
 async def owner_reply(conv_id: int, text: str, sender_name: str = "Bạn", via: str = "",
@@ -167,6 +277,60 @@ async def owner_reply(conv_id: int, text: str, sender_name: str = "Bạn", via: 
     # The owner answered by hand: an A.I. draft still waiting is no longer needed (Chatbot v5).
     conversations.clear_draft(c["id"])
     return {"ok": True, "message_id": r.get("message_id"), "tiep_quan": tiep_quan,
+            "conversation": conversations.chi_tiet(c["id"])}
+
+
+async def owner_send_file(conv_id: int, name: str, data: bytes, caption: str = "", sender_name: str = "Bạn",
+                          via: str = "", take_over: bool = True) -> dict:
+    """Send one image or file (`data`, shown to the customer as `name`) into conversation `conv_id` as the owner, with
+    an optional `caption`, on the conversation's own channel. The one send path behind the inbox + button (2026-11-24)
+    and the `inbox_reply` tool's `files` (issue #1802).
+
+    The file is kept under the state folder so the chat shows it like a customer's photo, sent through the channel's
+    `send_file`, then recorded as the owner's image or file message (`metadata.sent_file`). The platform's own rules
+    apply as for a text reply (Messenger's 24-hour window: Meta refuses and the error says so). A failed send records
+    nothing and keeps no file. `via` and `take_over` as in `owner_reply`. Returns a dict with `ok`, else `code` and
+    `error` (not_found, comment_text_only, unsupported, empty, too_big, send_failed)."""
+    c = conversations.chi_tiet(int(conv_id or 0))
+    if not c:
+        return {"ok": False, "code": "not_found",
+                "error": localefmt.chu("không có hội thoại nào id đó", "no conversation with that id")}
+    channel, chat = str(c.get("channel") or ""), str(c.get("external_chat_id") or "")
+    name = _safe_name(name)
+    refused = file_refusal(c, name)
+    if refused:
+        return refused
+    if not data:
+        return {"ok": False, "code": "empty", "error": localefmt.chu("file rỗng", "empty file")}
+    if len(data) > MAX_SENT_FILE:
+        return {"ok": False, "code": "too_big", "error": localefmt.chu(
+            f"file lớn quá {MAX_SENT_FILE // 1048576} MB", f"file larger than {MAX_SENT_FILE // 1048576} MB")}
+    import uuid
+    dest = _sent_dir(c["id"]) / f"{uuid.uuid4().hex[:8]}_{name}"
+    await run_in_threadpool(_store_sent_file, dest, data)
+    caption = str(caption or "").strip()[:MAX_CAPTION]
+    ok, err = await channels.send_file(channel, _send_account(c), chat, str(dest), caption,
+                                       str(c.get("chat_type") or "private"))
+    if not ok:
+        await run_in_threadpool(dest.unlink, True)
+        return {"ok": False, "code": "send_failed", "error": err or localefmt.chu("không gửi được", "could not send")}
+    _mark_owner_answered(c)
+    meta = {"tu_javis": True, "sent_file": {"p": str(dest), "name": name, "size": len(data)}}
+    if via:
+        meta["via"] = via
+    r = conversations.ghi_su_kien({
+        "channel": channel, "account_id": _tk_goc(c), "account_name": c.get("account_name") or "",
+        "bot_id": c.get("bot_id") or "", "external_chat_id": chat, "chat_type": c.get("chat_type"),
+        "chat_title": c.get("title") if c.get("chat_type") == "group" else "",
+        "sender_type": "human", "sender_name": sender_name, "message_type": "image" if is_image_name(name) else "file",
+        "text": caption or f"[{name}]", "metadata": meta,
+    })
+    took_over = False
+    if take_over and c.get("bot_id") and str(c.get("mode") or "ai") == "ai":
+        conversations.dat_che_do(c["id"], "human")
+        took_over = True
+    conversations.clear_draft(c["id"])
+    return {"ok": True, "message_id": r.get("message_id"), "tiep_quan": took_over,
             "conversation": conversations.chi_tiet(c["id"])}
 
 
@@ -275,7 +439,7 @@ def register(app, deps: ConversationsDeps):
                                  sort: str = "", account_ids: str = "", who: str = "", tags_any: str = "",
                                  tags_none: str = "", date_from: str = Query("", alias="from"),
                                  date_to: str = Query("", alias="to"), last_by: str = "", pinned: int = 0,
-                                 brain: str = ""):
+                                 brain: str = "", kind: str = "", has_phone: int = 0):
         """Danh sách hội thoại mới nhất trước, kèm vài con số đầu trang (cùng bộ lọc).
 
         0.65.3: thêm `status` (unread | need_reply | human) và `chat_type` (group | private); mỗi hàng có `bot_name`;
@@ -298,14 +462,19 @@ def register(app, deps: ConversationsDeps):
 
         #1243: `brain` leaves out the conversations of channel accounts assigned to another brain, in the list, the
         counts and the facets, by the same rule as the Channels tab (`channel_accounts.keys_of_other_brains`). Without
-        it, every brain's conversations come back, as before (internal callers and "all brains")."""
+        it, every brain's conversations come back, as before (internal callers and "all brains").
+
+        The quick row (owner, 2026-11-24): `kind` (message | comment, see `conversations._COMMENT_SQL`) and
+        `has_phone=1` (the customer left a phone number; `has_contact` still means phone or email). The first page also
+        returns `quick_counts` {message, comment, phone}: how many rows each choice would show with every other filter,
+        `who` included, so a number on the row is what tapping it lists."""
         # The store work runs in a worker thread (owner, 2026-11-07: the Chatbot page loaded slowly): this list is asked
         # every 5 seconds, and done on the event loop it held up every other request of the server while it counted.
         others = channel_accounts.keys_of_other_brains(brain) if str(brain or "").strip() else []
         rows = await run_in_threadpool(_list_rows, channel, bot_id, account_id, q, mode, limit, offset, status, chat_type,
                                        tag, has_contact, sort, account_ids, who, tags_any, tags_none, date_from, date_to,
-                                       last_by, pinned, others)
-        items, who_counts, total, hesitant, extra, ctx = rows
+                                       last_by, pinned, others, kind, has_phone)
+        items, who_counts, total, hesitant, extra, ctx, quick_counts = rows
         if offset > 0:
             return {"ok": True, "items": items}
         phone_lookup = None
@@ -316,31 +485,37 @@ def register(app, deps: ConversationsDeps):
                 status=status, chat_type=chat_type, hesitant=hesitant, **extra))
             await run_in_threadpool(_attach_state, items, ctx)
         head = await run_in_threadpool(_first_page_extras, items, hesitant, bot_id, channel, account_id, others)
-        return {"ok": True, "items": items, "who_counts": who_counts, "total": total, **head, "phone_lookup": phone_lookup}
+        return {"ok": True, "items": items, "who_counts": who_counts, "quick_counts": quick_counts, "total": total, **head,
+                "phone_lookup": phone_lookup}
 
     def _list_rows(channel, bot_id, account_id, q, mode, limit, offset, status, chat_type, tag, has_contact, sort,
-                   account_ids, who, tags_any, tags_none, date_from, date_to, last_by, pinned, others=()) -> tuple:
-        """The blocking part of GET /conversations: `(items, who_counts, total, hesitant, extra, ctx)`. From the second
-        page on the rows already carry `bot_name` and `need_reply`."""
+                   account_ids, who, tags_any, tags_none, date_from, date_to, last_by, pinned, others=(), kind="",
+                   has_phone=0) -> tuple:
+        """The blocking part of GET /conversations: `(items, who_counts, total, hesitant, extra, ctx, quick_counts)`.
+        From the second page on the rows already carry `bot_name` and `need_reply`."""
         hesitant = _hesitant()
         hidden = "only" if status == "hidden" else ("" if q.strip() else "exclude")
         since, until = _day_range(date_from, date_to)
+        kind = kind if kind in conversations.KINDS else ""
         extra = dict(tag=tag, has_contact=bool(has_contact), sort=sort, hidden=hidden,
                      account_ids=_ids_param(account_ids), tags_any=_ids_param(tags_any), tags_none=_ids_param(tags_none),
                      since=since, until=until, last_by=last_by, pinned=bool(pinned),
-                     exclude_account_ids=list(others or []))
+                     exclude_account_ids=list(others or []), kind=kind, has_phone=bool(has_phone))
         ctx = _StateCtx(hesitant)
         who = who if who in inbox_state.WHO else ""
-        who_counts, total = None, None
+        who_counts, total, quick_counts = None, None, None
         if who or offset == 0:
             # The state needs the bot record, so it is worked out here rather than in SQL: every matching row once,
-            # then one page of the ids that kept the wanted `who`.
-            base = dict(extra)
+            # then one page of the ids that kept the wanted `who`. The quick row's two filters are applied here, on the
+            # same rows: its numbers need the rows of the other kind, so no second query is asked for them.
+            base = dict(extra, kind="", has_phone=False)
             if account_id:
                 base["account_ids"] = (base["account_ids"] or []) + [account_id]
-            light = conversations.state_rows(channel=channel, bot_id=bot_id, q=q, status=status, chat_type=chat_type,
-                                             hesitant=hesitant, **base)
-            states = [(r["id"], ctx.of(r)["who"]) for r in light]
+            rows_all = conversations.state_rows(channel=channel, bot_id=bot_id, q=q, status=status, chat_type=chat_type,
+                                                hesitant=hesitant, **base)
+            pairs = [(r, ctx.of(r)["who"]) for r in rows_all]
+            quick_counts = _quick_counts(pairs, who, kind, bool(has_phone))
+            states = [(r["id"], w) for r, w in pairs if conversations.quick_match(r, kind, bool(has_phone))]
             who_counts = inbox_state.count({"who": w} for _, w in states)
             # Every row the filters match (the Channels tab pages through an account's chats with it).
             total = len(states)
@@ -349,12 +524,12 @@ def register(app, deps: ConversationsDeps):
             narrowed = bool(channel or bot_id or account_id or q or status or chat_type or tag or has_contact
                             or base["account_ids"] or base["tags_any"] or base["tags_none"] or since or until
                             or base["last_by"] or pinned)
-            every = (conversations.state_rows(hesitant=hesitant, hidden="exclude",
-                                              exclude_account_ids=base["exclude_account_ids"])
-                     if narrowed else light)
+            every = ([(r, ctx.of(r)["who"]) for r in conversations.state_rows(
+                         hesitant=hesitant, hidden="exclude", exclude_account_ids=base["exclude_account_ids"])]
+                     if narrowed else pairs)
             by_acc, you_total = {}, 0
-            for r in every:
-                if ctx.of(r)["who"] == "you":
+            for r, w in every:
+                if w == "you":
                     k = str(r.get("channel_account_id") or "")
                     by_acc[k] = by_acc.get(k, 0) + 1
                     you_total += 1
@@ -377,7 +552,23 @@ def register(app, deps: ConversationsDeps):
             for it in items:
                 it["bot_name"] = _ten_bot(str(it.get("bot_id") or ""))
                 it["need_reply"] = conversations.can_tra_loi(it, hesitant)
-        return items, who_counts, total, hesitant, extra, ctx
+        return items, who_counts, total, hesitant, extra, ctx, quick_counts
+
+    def _quick_counts(pairs: list, who: str, kind: str, has_phone: bool) -> dict:
+        """The numbers on the quick row: `message` and `comment` under the phone choice, `phone` under the kind choice,
+        all under `who`. `pairs`: (row, who) of the rows matching every other filter. Each number is what the list shows
+        once that choice is tapped."""
+        out = {"message": 0, "comment": 0, "phone": 0}
+        for r, w in pairs:
+            if who and w != who:
+                continue
+            comment = conversations.is_comment_chat(r)
+            phone = conversations.is_phone_contact(r.get("contact"))
+            if phone or not has_phone:
+                out["comment" if comment else "message"] += 1
+            if phone and (not kind or comment == (kind == "comment")):
+                out["phone"] += 1
+        return out
 
     def _first_page_extras(items: list, hesitant, bot_id: str, channel: str, account_id: str, others=()) -> dict:
         """What only the first page carries (counts, filter options, tags, channels); also names each row's bot."""
@@ -521,6 +712,9 @@ def register(app, deps: ConversationsDeps):
             return _404()
         _attach_state([d], _StateCtx(_hesitant()))
         moi = after > 0
+        # Only when the chat is opened (the first page), never on the 5-second poll (`after`) or scrolling up (`before`).
+        if not moi and not before and _post_card_due(d):
+            asyncio.create_task(_fill_post_card(dict(d)))
         msgs = conversations.tin_nhan(conv_id, limit=limit, before_id=before, after_id=after)
         d["bot_name"] = _ten_bot(str(d.get("bot_id") or ""))
         bot_id = str(d.get("bot_id") or "")
@@ -531,7 +725,10 @@ def register(app, deps: ConversationsDeps):
         # kéo lên xem tin cũ thì phần trả về không chứa tin cuối.
         cuoi = msgs if (not moi and not before) else conversations.tin_nhan(conv_id, limit=1)
         # `bot_running`: giao diện cần biết bot có đang chạy để bật hay nói lý do tắt nút "Trả lời giúp tin này".
-        return {"ok": True, "conversation": d, "messages": msgs, "bot_silence": _bot_silence(d, cuoi),
+        # Pinned messages ride along (2026-11-24) so a pin made in another tab shows on the next beat; a chat with none
+        # costs nothing more.
+        pins = conversations.pins_of(conv_id) if d.get("pin_ids") else []
+        return {"ok": True, "conversation": d, "messages": msgs, "pins": pins, "bot_silence": _bot_silence(d, cuoi),
                 "has_more": (False if moi else (bool(msgs) and conversations.co_tin_cu(conv_id, msgs[0]["id"]))),
                 "bot_running": bool(bot_id and (_DEPS.bot_status(bot_id) or {}).get("running"))}
 
@@ -556,6 +753,27 @@ def register(app, deps: ConversationsDeps):
         """Ghim (pinned=1) hoặc bỏ ghim (pinned=0) một cuộc chat lên đầu hòm thư."""
         ok = conversations.dat_ghim(conv_id, str(pinned).strip().lower() not in ("0", "false", ""))
         return {"ok": True, "conversation": conversations.chi_tiet(conv_id)} if ok else _404()
+
+    @router.get("/conversations/{conv_id}/pins")
+    async def conversations_pins(conv_id: int):
+        """The messages pinned in this conversation, first = the one the bar above the messages shows."""
+        if not conversations.chi_tiet(conv_id):
+            return _404()
+        return {"ok": True, "pins": conversations.pins_of(conv_id), "max": conversations.MAX_PINS}
+
+    @router.post("/conversations/{conv_id}/pins")
+    async def conversations_pin_message(conv_id: int, message_id: int = Form(...), action: str = Form("pin")):
+        """Pin a message of this conversation (`action=pin`, it goes to the top), unpin it (`unpin`) or move it to the
+        top (`top`). Javis only: nothing is pinned on the channel itself."""
+        action = str(action or "").strip().lower()
+        if action not in ("pin", "unpin", "top"):
+            return JSONResponse({"ok": False, "error": "bad action"}, status_code=400)
+        pins, err = conversations.set_message_pin(conv_id, message_id, action)
+        if err == "too_many":
+            return JSONResponse({"ok": False, "error": "too_many", "max": conversations.MAX_PINS}, status_code=409)
+        if err:
+            return _404()
+        return {"ok": True, "pins": pins}
 
     @router.post("/conversations/{conv_id}/tags")
     async def conversations_set_tag(conv_id: int, tag_id: int = Form(...), on: str = Form("1")):
@@ -660,6 +878,17 @@ def register(app, deps: ConversationsDeps):
             return _404()
         r = await ca.profile(c)
         return r if r.get("ok") else JSONResponse(r, status_code=400)
+
+    @router.post("/conversations/{conv_id}/send-file")
+    async def conversations_send_file(conv_id: int, file: UploadFile = File(...), text: str = Form("")):
+        """The owner sends one image or file from the inbox (+ button, 2026-11-24), with an optional caption.
+        See `owner_send_file`: the chat is taken over from its bot as when the owner types."""
+        data = await file.read(MAX_SENT_FILE + 1)
+        r = await owner_send_file(conv_id, file.filename or "", data, text)
+        if r.get("ok"):
+            return r
+        code = r.get("code")
+        return JSONResponse(r, status_code=404 if code == "not_found" else 413 if code == "too_big" else 400)
 
     @router.post("/conversations/{conv_id}/block")
     async def conversations_block(conv_id: int):
@@ -963,6 +1192,10 @@ def register(app, deps: ConversationsDeps):
             except Exception:      # noqa: BLE001
                 continue
             goc += [root / d for d in _THU_MUC_MEDIA]
+        try:
+            goc.append(_sent_dir(int(c.get("id") or 0)).resolve())
+        except Exception:      # noqa: BLE001
+            pass
         return goc
 
     @router.get("/conversations/{conv_id}/media")

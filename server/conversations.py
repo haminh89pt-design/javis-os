@@ -294,6 +294,8 @@ def chuan_hoa(ev: dict) -> dict:
         external_message_id  id tin phía kênh, dùng chống trùng (tuỳ chọn)
         created_at           epoch giây (mặc định: bây giờ)
         metadata             dict tuỳ ý (đường dẫn file tạm, tên file, ...)
+        conversation_metadata  dict merged into the CONVERSATION's metadata (optional; the post a comment
+                             thread sits under, 2026-11-24)
 
     Không ném lỗi với dữ liệu thiếu: sự kiện thiếu `channel`/`external_chat_id` mới bị từ chối
     (trả về dict có `loi`), vì thiếu hai thứ đó thì không biết xếp tin vào đâu.
@@ -321,6 +323,9 @@ def chuan_hoa(ev: dict) -> dict:
     meta = ev.get("metadata")
     if not isinstance(meta, dict):
         meta = {}
+    conv_meta = ev.get("conversation_metadata")
+    if not isinstance(conv_meta, dict):
+        conv_meta = {}
     return {
         "channel": kenh,
         "account_id": account_id,
@@ -339,6 +344,7 @@ def chuan_hoa(ev: dict) -> dict:
         "external_message_id": _s(ev.get("external_message_id"), 200).strip(),
         "created_at": ts,
         "metadata": meta,
+        "conversation_metadata": conv_meta,
     }
 
 
@@ -440,6 +446,11 @@ def ghi_su_kien(ev: dict, dem_chua_doc: bool = True, late: bool = False, seq: Op
                 # stored, but never count as unread and never bring the chat back into the inbox.
                 cmeta = _loads(conv["metadata_json"], {})
                 blocked = isinstance(cmeta, dict) and bool(cmeta.get("blocked"))
+                if e["conversation_metadata"]:
+                    merged = dict(cmeta) if isinstance(cmeta, dict) else {}
+                    merged.update(e["conversation_metadata"])
+                    if merged != cmeta:
+                        db.execute("UPDATE conversations SET metadata_json=? WHERE id=?", (_json(merged), conv_id))
 
                 # 4. Tin - chống trùng theo id tin của kênh
                 if e["external_message_id"]:
@@ -527,10 +538,13 @@ def _cat_nhom_mot_cuoc(db, conv_id: int, giu: int = GIU_TIN_NHOM) -> int:
     Mốc cắt là thứ tự (ORDER_KEY) của tin thứ `giu` tính từ mới nhất (theo chỉ mục `ix_msg_conv_order`, không quét cả bảng); chưa đủ
     `giu` tin thì mốc là NULL, phép so sánh không đúng với tin nào và không xoá gì. Tin nhập từ lịch sử có thể mang thứ tự âm, nên không
     lấy 0 làm mốc rỗng như trước."""
+    # A pinned message stays (2026-11-24): the owner pinned it to find it again, so the trim must not take it away.
+    keep = _pinned_ids(db, conv_id)
+    skip = f" AND id NOT IN ({','.join('?' * len(keep))})" if keep else ""
     cur = db.execute(
         f"DELETE FROM messages WHERE conversation_id=? AND {ORDER_KEY} < "
-        f"(SELECT {ORDER_KEY} FROM messages WHERE conversation_id=? ORDER BY {ORDER_KEY} DESC LIMIT 1 OFFSET ?)",
-        (int(conv_id), int(conv_id), int(giu) - 1))
+        f"(SELECT {ORDER_KEY} FROM messages WHERE conversation_id=? ORDER BY {ORDER_KEY} DESC LIMIT 1 OFFSET ?)" + skip,
+        (int(conv_id), int(conv_id), int(giu) - 1, *keep))
     return int(cur.rowcount or 0)
 
 
@@ -871,6 +885,9 @@ def set_zalo_delivery(message_id: int, state: str, error: str = "", reason: str 
 def _conv_public(r: dict) -> dict:
     d = dict(r)
     d["metadata"] = _loads(d.pop("metadata_json", "{}"), {})
+    # Pinned messages carry snapshots: the list and the 5-second poll get only their ids (`pins_of` reads the rest).
+    if isinstance(d["metadata"], dict) and "pins" in d["metadata"]:
+        d["pin_ids"] = [int(p["id"]) for p in _pin_list({"pins": d["metadata"].pop("pins")})]
     d["channel_label"] = (_channels.nhan_giao_dien(d.get("channel") or "")
                           if _channels.spec(d.get("channel") or "") else (d.get("channel") or ""))
     if not d.get("title"):
@@ -944,13 +961,48 @@ def khach_dang_cho(item: dict, hesitant=None) -> bool:
 
 BOT_KHONG_CO = "-"      # giá trị `bot_id` của bộ lọc để chỉ lấy cuộc chat KHÔNG có bot trực
 
+# The inbox's quick row (owner, 2026-11-24: "lọc tin nhắn, lọc bình luận, lọc số điện thoại riêng"): a Facebook Page
+# mixes Messenger chats and comment threads in one list. A comment thread is a public comment under a post: Facebook
+# `cmt:` and Instagram `igc:` on a Page (the messenger channel), and every Threads chat. Everything else, private chats
+# and groups alike, is a message. `is_comment_chat` is the same rule for one row.
+KINDS = ("message", "comment")
+_COMMENT_SQL = ("(c.channel_account_id LIKE 'threads:%' OR (c.channel_account_id LIKE 'messenger:%'"
+                " AND (c.external_chat_id LIKE 'cmt:%' OR c.external_chat_id LIKE 'igc:%')))")
+# `contact` holds a phone as `0xxxxxxxxx` or else an email (`find_contact`): a phone is a contact without "@".
+_PHONE_SQL = "(c.contact!='' AND c.contact NOT LIKE '%@%')"
+
+
+def is_comment_chat(conv: dict) -> bool:
+    """Whether a conversation row (`channel_account_id`, `external_chat_id`) is a public comment thread."""
+    c = conv or {}
+    channel = str(c.get("channel_account_id") or "").split(":", 1)[0]
+    if channel == "threads":
+        return True
+    return channel == "messenger" and str(c.get("external_chat_id") or "").startswith(("cmt:", "igc:"))
+
+
+def is_phone_contact(contact: Any) -> bool:
+    """Whether the contact a customer left (`conversations.contact`) is a phone number rather than an email."""
+    t = str(contact or "")
+    return bool(t) and "@" not in t
+
+
+def quick_match(conv: dict, kind: str = "", has_phone: bool = False) -> bool:
+    """Whether a row passes the quick row's two filters: `kind` (message | comment, anything else ignored) and
+    `has_phone`. The same rule as `danh_sach` applies in SQL."""
+    if has_phone and not is_phone_contact(conv.get("contact")):
+        return False
+    if kind in KINDS:
+        return is_comment_chat(conv) == (kind == "comment")
+    return True
+
 
 def danh_sach(channel: str = "", bot_id: str = "", account_id: str = "", q: str = "",
               mode: str = "", limit: int = 50, offset: int = 0, status: str = "", chat_type: str = "",
               hesitant=None, tag: int = 0, has_contact: bool = False, sort: str = "",
               hidden: str = "", account_ids=None, ids=None, tags_any=None, tags_none=None,
               since: float = 0, until: float = 0, last_by: str = "", pinned: bool = False,
-              _light: bool = False, exclude_account_ids=None) -> List[dict]:
+              _light: bool = False, exclude_account_ids=None, kind: str = "", has_phone: bool = False) -> List[dict]:
     """Danh sách hội thoại, ĐÃ GHIM rồi tới MỚI NHẤT TRƯỚC, kèm tên khách và kênh.
 
     `q` tìm theo tên khách, tiêu đề, id chat, tin cuối (LIKE, không phân biệt hoa thường).
@@ -969,6 +1021,10 @@ def danh_sach(channel: str = "", bot_id: str = "", account_id: str = "", q: str 
     channel picker's ticks; `ids` keeps only these conversation ids, in the usual order (the inbox filters by who is
     handling a chat in Python, then asks for one page of the ids it kept); `tags_any` / `tags_none` (tag ids) keep
     conversations carrying at least one of, or none of, those tags.
+
+    The quick row (2026-11-24): `kind` ("message" | "comment", anything else ignored) keeps chats or public comment
+    threads (`_COMMENT_SQL`); `has_phone` keeps conversations whose customer left a phone number (an email alone does not
+    count, unlike `has_contact`).
     """
     n = max(1, min(int(limit or 50), MAX_STATE_ROWS if _light else MAX_DANH_SACH))
     o = max(0, int(offset or 0))
@@ -995,6 +1051,10 @@ def danh_sach(channel: str = "", bot_id: str = "", account_id: str = "", q: str 
         where.append("c.id IN (SELECT conversation_id FROM conversation_tags WHERE tag_id=?)"); args.append(int(tag))
     if has_contact:
         where.append("c.contact!=''")
+    if has_phone:
+        where.append(_PHONE_SQL)
+    if kind in KINDS:
+        where.append(("" if kind == "comment" else "NOT ") + _COMMENT_SQL)
     if hidden == "exclude":
         where.append("c.hidden=0")
     elif hidden == "only":
@@ -1010,7 +1070,7 @@ def danh_sach(channel: str = "", bot_id: str = "", account_id: str = "", q: str 
             args += [f"%{v}%", f"%{v}%"]
         where.append("(" + " OR ".join(dk) + ")")
     cols = ("c.id, c.bot_id, c.chat_type, c.external_chat_id, c.channel_account_id, c.mode, c.last_sender_type,"
-            " c.unread_count, c.last_message, c.metadata_json, a.channel AS channel" if _light else
+            " c.unread_count, c.last_message, c.metadata_json, c.contact, a.channel AS channel" if _light else
             "c.*, a.channel AS channel, a.display_name AS account_name,"
             " k.name AS customer_name, k.external_user_id AS customer_external_id, k.phone AS customer_phone")
     sql = (
@@ -1140,14 +1200,16 @@ MAX_STATE_ROWS = 5000     # most conversations the "who is handling it" filter l
 def state_rows(channel: str = "", bot_id: str = "", q: str = "", status: str = "", chat_type: str = "",
                hesitant=None, tag: int = 0, has_contact: bool = False, hidden: str = "", account_ids=None,
                tags_any=None, tags_none=None, sort: str = "", since: float = 0, until: float = 0, last_by: str = "",
-               pinned: bool = False, exclude_account_ids=None) -> List[dict]:
+               pinned: bool = False, exclude_account_ids=None, kind: str = "", has_phone: bool = False) -> List[dict]:
     """Every conversation matching the inbox filters (newest first, at most MAX_STATE_ROWS), with only the columns the
     "who is handling it" state needs: id, bot_id, chat_type, external_chat_id, channel_account_id, channel, mode,
-    last_sender_type, unread_count, last_message, metadata. Same filters as `danh_sach`, no paging."""
+    last_sender_type, unread_count, last_message, metadata, plus `contact` for the quick row's counts. Same filters as
+    `danh_sach`, no paging."""
     rows = danh_sach(channel=channel, bot_id=bot_id, q=q, status=status, chat_type=chat_type, hesitant=hesitant,
                      tag=tag, has_contact=has_contact, hidden=hidden, account_ids=account_ids, tags_any=tags_any,
                      tags_none=tags_none, sort=sort, since=since, until=until, last_by=last_by, pinned=pinned,
-                     limit=MAX_STATE_ROWS, _light=True, exclude_account_ids=exclude_account_ids)
+                     limit=MAX_STATE_ROWS, _light=True, exclude_account_ids=exclude_account_ids, kind=kind,
+                     has_phone=has_phone)
     return rows
 
 
@@ -1353,6 +1415,115 @@ def dat_ghim(conversation_id: int, pinned: bool) -> bool:
 
 
 # ============================================================
+# Pinned messages (owner, 2026-11-24, Zalo screenshots: "ghim các tin lên trên đầu để dễ dàng tìm lại")
+#
+# The owner pins messages INSIDE a conversation; a bar above the messages shows the first one, "+N" opens the list, a
+# tap goes to the message, "..." moves a pin to the top or unpins it. Kept in `metadata.pins` of the conversation, first
+# = the one the bar shows, each with a snapshot of the message so a pin still reads right once the message is gone from
+# the store. A pinned message is also kept out of the group trim (`_cat_nhom_mot_cuoc`). Javis only: nothing is pinned
+# on the channel itself. Pinning is not a new message, so `updated_at` and the list order are left alone.
+# ============================================================
+MAX_PINS = 20
+_PIN_TEXT = 500
+_PIN_META = ("image_url", "attachment", "sent_file")
+
+
+def _pin_list(meta) -> List[dict]:
+    raw = meta.get("pins") if isinstance(meta, dict) else None
+    out, seen = [], set()
+    for p in raw if isinstance(raw, list) else []:
+        try:
+            mid = int((p or {}).get("id") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            out.append(p)
+    return out
+
+
+def _pinned_ids(db, conversation_id: int) -> List[int]:
+    r = db.execute("SELECT metadata_json FROM conversations WHERE id=?", (int(conversation_id),)).fetchone()
+    return [int(p["id"]) for p in _pin_list(_loads(r["metadata_json"], {}) if r else {})]
+
+
+def _pin_snap(m: dict) -> dict:
+    md = m.get("metadata") if isinstance(m.get("metadata"), dict) else {}
+    return {"sender_type": str(m.get("sender_type") or ""), "sender_name": str(m.get("sender_name") or ""),
+            "message_type": str(m.get("message_type") or "text"), "text": str(m.get("text") or "")[:_PIN_TEXT],
+            "created_at": m.get("created_at"), "metadata": {k: md[k] for k in _PIN_META if k in md}}
+
+
+def pins_of(conversation_id: int, meta: Optional[dict] = None) -> List[dict]:
+    """The pinned messages of a conversation, first = the one shown in the bar. Each: `message_id`, `pinned_at`, the
+    message's sender, type, text, time and media keys (read live, else the snapshot taken when it was pinned), and
+    `gone` when the message is no longer in the store. `meta`: the conversation's metadata when the caller has it."""
+    cid = int(conversation_id)
+    with _lock:
+        db = _conn()
+        if meta is None:
+            r = db.execute("SELECT metadata_json FROM conversations WHERE id=?", (cid,)).fetchone()
+            meta = _loads(r["metadata_json"], {}) if r else {}
+        pins = _pin_list(meta)
+        ids = [int(p["id"]) for p in pins]
+        rows = db.execute(f"SELECT * FROM messages WHERE conversation_id=? AND id IN ({','.join('?' * len(ids))})",
+                          (cid, *ids)).fetchall() if ids else []
+    live = {}
+    for r in rows:
+        d = _row(r)
+        d["metadata"] = _loads(d.pop("metadata_json", "{}"), {})
+        live[int(d["id"])] = _pin_snap(d)
+    out = []
+    for p in pins:
+        mid = int(p["id"])
+        snap = live.get(mid) or (p.get("snap") if isinstance(p.get("snap"), dict) else {})
+        out.append(dict(snap, message_id=mid, pinned_at=float(p.get("at") or 0), gone=mid not in live,
+                        metadata=dict(snap.get("metadata") or {})))
+    return out
+
+
+def set_message_pin(conversation_id: int, message_id: int, action: str) -> tuple:
+    """Pin (`pin`: goes to the top), unpin (`unpin`) or move to the top (`top`) one message of a conversation.
+    Returns (pins, error): pins is the new list (as `pins_of`); error is "" or one of "not_found" (no such conversation
+    or message), "too_many" (MAX_PINS already pinned)."""
+    cid, mid = int(conversation_id), int(message_id or 0)
+    with _lock:
+        db = _conn()
+        r = db.execute("SELECT metadata_json FROM conversations WHERE id=?", (cid,)).fetchone()
+        if r is None:
+            return [], "not_found"
+        meta = _loads(r["metadata_json"], {})
+        if not isinstance(meta, dict):
+            meta = {}
+        pins = _pin_list(meta)
+        mine = [p for p in pins if int(p["id"]) == mid]
+        rest = [p for p in pins if int(p["id"]) != mid]
+        if action == "unpin":
+            new = rest
+        elif action == "top":
+            if not mine:
+                return [], "not_found"
+            new = mine + rest
+        else:
+            m = db.execute("SELECT * FROM messages WHERE id=? AND conversation_id=?", (mid, cid)).fetchone()
+            if m is None:
+                return [], "not_found"
+            if not mine and len(pins) >= MAX_PINS:
+                return [], "too_many"
+            d = _row(m)
+            d["metadata"] = _loads(d.pop("metadata_json", "{}"), {})
+            new = [{"id": mid, "at": _now(), "snap": _pin_snap(d)}] + rest
+        if new:
+            meta["pins"] = new
+        else:
+            meta.pop("pins", None)
+        if new != pins:
+            db.execute("UPDATE conversations SET metadata_json=? WHERE id=?", (_json(meta), cid))
+            db.commit()
+    return pins_of(cid, meta), ""
+
+
+# ============================================================
 # Inbox tags (owner, 2026-10-25: "thêm tag khách hàng", like Pancake's coloured chips)
 #
 # The owner keeps ONE list of tags (name + a colour from a small fixed palette) and puts them on CONVERSATIONS, so a
@@ -1551,6 +1722,13 @@ def _set_meta_key(conversation_id: int, key: str, value) -> bool:
                    (_json(meta), _now(), int(conversation_id)))
         db.commit()
     return True
+
+
+def set_post_card(conversation_id: int, card: dict) -> bool:
+    """Keep the post a comment thread sits under (`metadata.post`, 2026-11-24). An empty card leaves what is there."""
+    if not isinstance(card, dict) or not card:
+        return False
+    return _set_meta_key(conversation_id, "post", card)
 
 
 def conversation_id_of(channel: str, account_id: str, external_chat_id: str) -> int:
@@ -1780,6 +1958,23 @@ def _trung_vi(xs: list) -> Optional[float]:
     return round(v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2, 1)
 
 
+# Issue #1775 (82 "manual replies" on a Zalo account nobody types on): a `human` row Javis itself sent is machine work.
+# Such a row carries `metadata.tu_javis` with a `via` naming the machine path: "tool" when an engine sent it with
+# `inbox_reply` (routes.conversations.owner_reply) or with a Zalo tool (zalo_sent_ledger.MARK). `tu_javis` WITHOUT a
+# `via` is the owner pressing Send in the inbox (perhaps on a bot draft): a person, so it stays a manual reply. A new
+# machine path that writes `human` rows adds its `via` here.
+JAVIS_SENT_VIA = ("tool",)
+# The sender as the Stats tab counts it: "javis" for such a row, else the stored sender. The LIKE test keeps the JSON
+# functions off every other row (the Stats query can see hundreds of thousands), and `json_valid` keeps an odd stored
+# value from failing the whole query.
+_STATS_SENDER = (
+    "CASE WHEN m.sender_type='human' AND m.metadata_json LIKE '%\"via\"%' THEN"
+    " (CASE WHEN json_valid(m.metadata_json) AND json_extract(m.metadata_json, '$.tu_javis')=1"
+    " AND json_extract(m.metadata_json, '$.via') IN (" + ",".join("'%s'" % v for v in JAVIS_SENT_VIA) + ")"
+    " THEN 'javis' ELSE 'human' END)"
+    " ELSE m.sender_type END")
+
+
 def insights(since: float, until: float, account: str = "") -> dict:
     """Numbers for the Stats tab (Chatbot v5) between two timestamps: messages the A.I. sent, messages the owner sent,
     customer messages, the average wait of a customer for the first answer (A.I. or owner), and the same counts per
@@ -1793,7 +1988,10 @@ def insights(since: float, until: float, account: str = "") -> dict:
 
     0.401.0 (owner, 2026-10-29: "ở nick Javis Vũ anh không trả lời tý nào mà nó tính 45% câu do A.I. lo"): the totals mixed
     every account, so one account's hand replies lowered another one's A.I. share. `account` (the inbox account key,
-    `"<channel>:<id>"`) keeps one account only, and `by_account` gives each account its own A.I., hand and customer counts."""
+    `"<channel>:<id>"`) keeps one account only, and `by_account` gives each account its own A.I., hand and customer counts.
+
+    Issue #1775: a message Javis itself sent (a tool, a schedule, an admin chat turn) counts as A.I., not as a hand reply
+    (`_STATS_SENDER`); it is not counted for the chat's bot in `by_bot`."""
     import localefmt
     tz = localefmt.tz()
     with _lock:
@@ -1801,7 +1999,7 @@ def insights(since: float, until: float, account: str = "") -> dict:
         cur_rows = db.cursor()
         cur_rows.row_factory = None         # plain tuples: this loop can see hundreds of thousands of rows
         rows = cur_rows.execute(
-            "SELECT m.conversation_id, m.sender_type, m.created_at, a.channel, c.bot_id, a.id"
+            "SELECT m.conversation_id, " + _STATS_SENDER + ", m.created_at, a.channel, c.bot_id, a.id"
             " FROM messages m JOIN conversations c ON c.id=m.conversation_id"
             " JOIN channel_accounts a ON a.id=c.channel_account_id"
             " WHERE m.created_at>=? AND m.created_at<? AND m.sender_type IN ('customer','ai','human')"
@@ -1828,6 +2026,9 @@ def insights(since: float, until: float, account: str = "") -> dict:
     ai_rest = 0
     for cid, who, ts, channel, bot_id, acc_id in rows:
         ts = float(ts or 0)
+        sent_by_javis = who == "javis"
+        if sent_by_javis:
+            who = "ai"          # machine work (see _STATS_SENDER), though not the answer of the chat's bot
         if cid != cur:
             cur, start = cid, None
         ch = by_channel.get(channel or "")
@@ -1850,7 +2051,7 @@ def insights(since: float, until: float, account: str = "") -> dict:
                 start = ts
         else:
             if who == "ai":
-                if bot_id:
+                if bot_id and not sent_by_javis:
                     by_bot[bot_id] = by_bot.get(bot_id, 0) + 1
                 if gio >= NGHI_TU or gio < NGHI_DEN:
                     ai_rest += 1
@@ -1920,7 +2121,10 @@ def xoa_trang_thai(tien_to: str) -> None:
 # để gắn đúng loại tin; nội dung vẫn giữ nguyên vì phần chữ sau đó là caption hoặc lời nói.
 _DAU_MEDIA = (
     ("ảnh", "image"), ("hình", "image"), ("tin thoại", "audio"), ("voice", "audio"),
-    ("audio", "audio"), ("video", "video"), ("sticker", "sticker"), ("file", "file"),
+    ("audio", "audio"), ("video", "video"), ("sticker", "sticker"),
+    # Zalo Bot's note for a photo it could not download is in English and names the "file server" in its reason
+    # ("[The user sent a photo on Zalo, but..."): "photo" goes before "file", after the other media words.
+    ("photo", "image"), ("file", "file"),
     ("tài liệu", "file"), ("document", "file"),
 )
 
@@ -2195,21 +2399,14 @@ def dat_ghi_chu_khach(customer_id: int, note: str) -> bool:
 # comment thread (Facebook `cmt:`, Instagram `igc:`, every Threads chat): nobody messages the shop there, and the
 # customer linked to such a chat is only whoever wrote FIRST. Those never get a profile written from them, never show
 # one as their note and never hand one to the bot (owner, 2026-11-13: a Zalo group showed one member's profile).
-_PROFILE_CHAT_SQL = ("c.chat_type='private' AND c.channel_account_id NOT LIKE 'threads:%'"
-                     " AND NOT (c.channel_account_id LIKE 'messenger:%'"
-                     " AND (c.external_chat_id LIKE 'cmt:%' OR c.external_chat_id LIKE 'igc:%'))")
+_PROFILE_CHAT_SQL = "c.chat_type='private' AND NOT " + _COMMENT_SQL
 
 
 def is_profile_chat(conv: dict) -> bool:
     """Whether a conversation row (`chat_type`, `channel_account_id`, `external_chat_id`) is a private direct-message
     chat, the only kind that has a customer profile. The same rule as `_PROFILE_CHAT_SQL`."""
     c = conv or {}
-    if str(c.get("chat_type") or "private") != "private":
-        return False
-    channel = str(c.get("channel_account_id") or "").split(":", 1)[0]
-    if channel == "threads":
-        return False
-    return not (channel == "messenger" and str(c.get("external_chat_id") or "").startswith(("cmt:", "igc:")))
+    return str(c.get("chat_type") or "private") == "private" and not is_comment_chat(c)
 
 
 def _profile_mark(meta) -> dict:
