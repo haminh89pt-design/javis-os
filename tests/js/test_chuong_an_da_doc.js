@@ -41,6 +41,8 @@ global.document = { readyState: "complete", hidden: false, getElementById: el, a
 global.location = { search: "", pathname: "/", origin: "http://x" };
 global.history = { replaceState() {} };
 global.window = global;
+// The fake page never unloads. Leave periodic polling to the browser.
+global.setInterval = () => 0;
 window.t = (k, p) => {
   let s = VI[k] || k;
   if (p) Object.keys(p).forEach((n) => { s = s.replace("{" + n + "}", p[n]); });
