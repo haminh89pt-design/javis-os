@@ -53,19 +53,23 @@ from pathlib import Path
 
 import httpx
 
+import bot_split
 import chat_files
 import image_vision
 import localefmt
 import stt
-from bot_gateway import HangLuot, dong_vet, parse_chat_ids, ten_tool
+from bot_gateway import HangLuot, parse_chat_ids, ten_tool, with_trace
 from messenger_bot import _chunks, md_to_plain
 
 OAUTH_URL = os.getenv("JAVIS_ZALO_OA_OAUTH", "https://oauth.zaloapp.com/v4/oa/access_token")
 OPENAPI = os.getenv("JAVIS_ZALO_OA_OPENAPI", "https://openapi.zalo.me")
 
 CHANNEL = "zalo_oa"
-MAX_MSG = 1900               # Zalo allows 2000 per text; keep a margin
+MAX_MSG = bot_split.CHANNELS[CHANNEL].max_len   # Zalo allows 2000 per text; keep a margin
 MAX_DEDUPE = 4000
+NAME_RETRY_S = 600            # a customer whose name lookup failed is looked up again after 10 minutes, not per message
+MAX_NAMES = 2000
+BACKFILL_MAX = 300            # nameless customers named at start, oldest store first; the rest get named when they write
 MAX_DOWNLOAD_MB = 20
 # Zalo's file servers have answered an empty 200 to a bare script request (2026-11-23, Seul Clinic: four
 # customer photos saved as 0-byte files). The second try looks like the Zalo web app.
@@ -154,6 +158,21 @@ _REGISTRY: dict = {}
 
 # ---- Credentials ------------------------------------------------------------------------
 _FIELDS = ("app_id", "app_secret", "oa_secret", "refresh_token", "access_token", "expires_at", "oa_id")
+
+
+def conversation_name(rows, uid) -> str:
+    """The person's display name in a `/v2.0/oa/conversation` page: `from_display_name` of a message they sent, or
+    `to_display_name` of one the OA sent them."""
+    uid = str(uid or "")
+    for m in rows if isinstance(rows, list) else []:
+        if not isinstance(m, dict):
+            continue
+        for side in ("from", "to"):
+            if str(m.get(f"{side}_id") or "") == uid:
+                name = str(m.get(f"{side}_display_name") or "").strip()
+                if name:
+                    return name
+    return ""
 
 
 def split_credentials(raw) -> dict:
@@ -466,6 +485,7 @@ class ZaloOABot(HangLuot):
         self._seen = set()
         self._seen_order = deque()
         self._names: dict = {}
+        self._name_retry: dict = {}     # user id -> time before which a failed name lookup is not tried again
         self._client = None
 
     # ---- HTTP -------------------------------------------------------------------------
@@ -517,13 +537,19 @@ class ZaloOABot(HangLuot):
     async def _send(self, client, chat, text, reply_markup=None):
         if not str(text or "").strip() and self.giau_trang_thai:
             return
-        text = md_to_plain(text or localefmt.chu("(không có nội dung)", "(no content)"))
-        for chunk in _chunks(text, MAX_MSG):
-            d = await self._send_one(client, chat, chunk)
-            if not d.get("ok"):
-                self.last_error = d.get("error", "")
-                print(f"[zalo_oa send] {d.get('error')}", file=sys.stderr)
-                break
+        text = text or localefmt.chu("(không có nội dung)", "(no content)")
+        # A bot answer the Agent split into short messages (issue #1833, bot_split): one OA message per part, a short
+        # pause between them. `_send_one` remembers each part as the bot's own echo.
+        sends = bot_split.outgoing(text, bot_split.splits(CHANNEL, chat)) if self.giau_trang_thai else [text]
+        for i, part in enumerate(sends):
+            if i:
+                await asyncio.sleep(bot_split.PART_PAUSE_S)
+            for chunk in _chunks(md_to_plain(part), MAX_MSG):
+                d = await self._send_one(client, chat, chunk)
+                if not d.get("ok"):
+                    self.last_error = d.get("error", "")
+                    print(f"[zalo_oa send] {d.get('error')}", file=sys.stderr)
+                    return
 
     async def send_text(self, chat, text):
         text = md_to_plain(str(text or "").strip())
@@ -587,16 +613,70 @@ class ZaloOABot(HangLuot):
         return True, ""
 
     async def _name_of(self, client, uid) -> str:
-        """Display name of a customer (user/detail). Empty when the OA may not read it."""
-        if uid in self._names:
+        """Display name of a customer.
+
+        `user/detail` first; when Zalo refuses it (OA package, app permission) or gives no name, the OA's recent
+        messages with that person (`conversation`), which carry `from_display_name`. A name found is kept; a miss is
+        tried again after NAME_RETRY_S and logged with Zalo's code. Before 25/11/2026 one failed call was kept as an
+        empty name until a restart, so every Zalo OA chat in the inbox showed a bare user id."""
+        uid = str(uid or "")
+        if not uid:
+            return ""
+        if self._names.get(uid):
             return self._names[uid]
-        d = await self._call(client, "GET", "/v3.0/oa/user/detail",
-                             params={"data": json.dumps({"user_id": str(uid)})})
-        name = str(((d.get("data") or {}).get("display_name")) or "").strip() if d.get("ok") else ""
-        if len(self._names) > 2000:
-            self._names.clear()
-        self._names[uid] = name
-        return name
+        now = time.time()
+        if self._name_retry.get(uid, 0) > now:
+            return ""
+        d = await self._call(client, "GET", "/v3.0/oa/user/detail", params={"data": json.dumps({"user_id": uid})})
+        data = d.get("data") if d.get("ok") and isinstance(d.get("data"), dict) else {}
+        name = str(data.get("display_name") or data.get("user_alias") or "").strip()
+        conv_err = ""
+        if not name:
+            c = await self._call(client, "GET", "/v2.0/oa/conversation",
+                                 params={"data": json.dumps({"user_id": uid, "offset": 0, "count": 10})})
+            name = conversation_name(c.get("data") if c.get("ok") else None, uid)
+            conv_err = "" if c.get("ok") else str(c.get("error") or "")
+        for cache in (self._names, self._name_retry):
+            if len(cache) > MAX_NAMES:
+                cache.clear()
+        if name:
+            self._names[uid] = name
+            self._name_retry.pop(uid, None)
+            return name
+        self._name_retry[uid] = now + NAME_RETRY_S
+        print(f"[zalo_oa] no display name for {uid} on OA {self.oa_id}: user/detail "
+              f"{'no name' if d.get('ok') else d.get('error') or 'failed'}; conversation {conv_err or 'no name'}"
+              f"; next try in {NAME_RETRY_S // 60} min", file=sys.stderr)
+        return ""
+
+    async def backfill_names(self, client=None) -> int:
+        """Name the customers of this OA the inbox holds as bare ids (every one saved while `_name_of` kept failures
+        forever). Runs once when the bot starts; returns how many got a name."""
+        if not self.account_id:
+            return 0
+        try:
+            import conversations
+            ids = await asyncio.to_thread(conversations.nameless_customers, CHANNEL, self.account_id, BACKFILL_MAX)
+        except Exception as e:
+            print(f"[zalo_oa backfill] {type(e).__name__}: {e}", file=sys.stderr)
+            return 0
+        n = 0
+        own = client is None
+        client = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0))
+        try:
+            for uid in ids:
+                if self._stop:
+                    break
+                name = await self._name_of(client, uid)
+                if name and await asyncio.to_thread(conversations.set_customer_name, CHANNEL, self.account_id,
+                                                    uid, name):
+                    n += 1
+        finally:
+            if own:
+                await client.aclose()
+        if ids:
+            print(f"[zalo_oa] named {n} of {len(ids)} nameless customers on OA {self.oa_id}", file=sys.stderr)
+        return n
 
     # ---- Inbound ----------------------------------------------------------------------
     def _seen_before(self, mid) -> bool:
@@ -809,9 +889,13 @@ class ZaloOABot(HangLuot):
         words = "\n".join([t for t in notes if t] + ([text] if text else [])).strip()
         if not words and not files:
             return
+        try:   # 25/11/2026: a chat the OA opened shows the customer's name, not the bare user id
+            name = await self._name_of(client, chat)
+        except Exception:  # noqa: BLE001
+            name = ""
         await self.event_fn("staff_sent", {
             "chat_id": chat, "account_id": self.account_id, "message_id": mid, "text": words, "files": files,
-            "platform": CHANNEL, "ts": time.time()})
+            "platform": CHANNEL, "ts": time.time(), "customer_name": name})
 
     def _save(self, chat, data, mime, name_or_url, prefix, image=False):
         """Write one downloaded file into the chat's download folder, named by `file_extension`. Never an empty file."""
@@ -851,8 +935,7 @@ class ZaloOABot(HangLuot):
         if silent and not str(reply or "").strip() and not files:
             return
         if not self.giau_trang_thai:
-            trail = dong_vet(tools, time.monotonic() - t0)
-            reply = ((str(reply or "").rstrip() + "\n\n") if str(reply or "").strip() else "") + trail
+            reply = with_trace(reply, tools, time.monotonic() - t0)
         if str(reply or "").strip() or not files:
             await self._send(client, chat, reply)
         for f in files:
@@ -890,6 +973,7 @@ class ZaloOABot(HangLuot):
         _REGISTRY[self.oa_id] = self
         self.status = "polling"
         self.last_error = ""
+        asyncio.create_task(self._safe_backfill())
         try:
             while not self._stop:
                 cr = KEEPER.load(self.account_id, self._raw)
@@ -909,6 +993,12 @@ class ZaloOABot(HangLuot):
         finally:
             if _REGISTRY.get(self.oa_id) is self:
                 _REGISTRY.pop(self.oa_id, None)
+
+    async def _safe_backfill(self):
+        try:
+            await self.backfill_names()
+        except Exception as e:
+            print(f"[zalo_oa backfill] {type(e).__name__}: {e}", file=sys.stderr)
 
     def start(self):
         self._stop = False
@@ -993,6 +1083,8 @@ _ERRORS = {
     -14029: ("app trên developers.zalo.me chưa được duyệt hoặc chưa được cấp quyền cho OA này",
              "the app on developers.zalo.me is not approved or not granted access to this OA"),
     -201: ("tham số sai, thường là user id không thuộc OA này", "invalid parameter, usually a user id that does not belong to this OA"),
+    -235: ("loại OA này chưa được Zalo cho dùng tính năng này qua API (thường gặp khi đọc thông tin khách)",
+           "this OA type may not use this through the API (seen when reading customer details)"),
     -32: ("vượt hạn mức gọi API của Zalo, thử lại sau", "Zalo API rate limit reached, try again later"),
 }
 

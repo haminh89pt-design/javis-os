@@ -58,9 +58,10 @@ check("the assistant editor has a reasoning select, medium by default, saved wit
 check("from a team the editor has Message privately", st.includes("opts.chatButton && a && a.slug") &&
   tj.includes("St.editAgent({ slug: slug }, { chatButton: true,") && tj.includes('data-agent-chat="'));
 const mp = read("model-picker.js");
-check("in an assistant's chat the effort chip shows and sets that assistant's level",
-  mp.includes("agentEff = d && d.agent_slug ?") && mp.includes("await saveAgentEffort(agentEff.slug, v)")
-  && mp.includes("`/agents/${encodeURIComponent(slug)}/reasoning`"));
+// 25/11/2026 (owner): the chip starts from the assistant's level but sets THIS window's own level only.
+check("in an assistant's chat the effort chip shows the assistant's level and sets the window's own",
+  mp.includes("agentEff = d && d.agent_slug ?") && mp.includes("(agentEff ? agentEff.level : state.reasoning)")
+  && mp.includes("await pinEffort(sid, v)") && !mp.includes("saveAgentEffort"));
 // 0.285.0 (owner 22/10/2026): choosing a model in any assistant's chat pins that chat only, never the main chat's model.
 // 16/11/2026 (owner): the same holds for every chat tab, so no model choice in a chat rewrites the Models page's main model.
 check("a model choice in any chat tab pins that tab only and never touches the main model",

@@ -660,6 +660,30 @@ class ClaudeSDK:
         hub["headers"] = {**hub["headers"], turn_context.HEADER: key}
         return {**servers, "javis": hub}
 
+    def _gan_brain(self, servers):
+        """Name this engine's brain (X-Javis-Vault) on the hub entry when the shared config left it out.
+
+        `_apply_mcp` writes ONE config per mode for every brain, so it carries no brain, and without the
+        header the hub falls back to "the brain of the chat touched last". With two brains busy at once
+        that is the wrong one: on 2026-11-28 a Sunny bot turn reached the hub as "Bot-FB" while the owner
+        chatted there, and the fee plugin was out of reach. The engine knows its brain, so it says it,
+        per query, like the turn key. A header already there (bot configs) is left alone."""
+        hub = servers.get("javis")
+        if not self.javis_vault or not isinstance(hub, dict) or not isinstance(hub.get("headers"), dict):
+            return servers
+        if any(str(k).lower() == "x-javis-vault" for k in hub["headers"]):
+            return servers
+        try:
+            from pathlib import Path
+            import mcp_hub
+            vault = mcp_hub.ma_hoa_vault(str(Path(self.javis_vault).expanduser().resolve()))
+        except Exception as e:   # noqa: BLE001 - no header means the hub's own fallback, never a broken turn
+            print(f"[sdk engine] gắn brain lỗi: {type(e).__name__}: {e}", file=sys.stderr)
+            return servers
+        hub = dict(hub)
+        hub["headers"] = {**hub["headers"], "X-Javis-Vault": vault}
+        return {**servers, "javis": hub}
+
     def _mcp_servers(self):
         """(mcp_servers cho options, strict) - đọc file config (đường _apply_mcp) thành dict,
         đấu thêm plugin in-process khi KHÔNG gated. Gated fork (allowed_tools) giữ nguyên
@@ -673,6 +697,7 @@ class ClaudeSDK:
                 print(f"[sdk engine] đọc mcp_config lỗi ({e}) - truyền path thô", file=sys.stderr)
                 return str(self.mcp_config), self.mcp_strict
             servers = self._gan_khoa_luot(servers)
+            servers = self._gan_brain(servers)
         only = None
         if self.allowed_tools:
             # Gated fork: no plugin server, EXCEPT the tools the allowlist names one by one

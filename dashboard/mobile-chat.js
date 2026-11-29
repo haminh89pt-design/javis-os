@@ -1,8 +1,8 @@
 // Wiring giao diện chat trên điện thoại (mobile-only, <=860px):
-//  - phone: the notification bell and the + button (#newChatBtn) move into the header, a computer gets them back
+//  - phone: the notification bell moves into the header's right corner, a computer gets it back
+//    (owner 2026-11-28: menu on the left, bell on the right; the old + for a new conversation is gone)
 //    (the model chip stays in the composer next to the Effort chip on every width since 2026-11-09)
 //  - dời nhóm Hệ thống (chọn brain, đổi tông, loa, dải HỆ THỐNG) vào đáy ngăn kéo
-//  - nút + = hội thoại mới (reset) + focus ô nhập
 //  - ngăn kéo điều hướng: nút menu mở/đóng, backdrop / Esc / chọn mục thì đóng
 //  - rút gọn placeholder ô nhập cho vừa bề ngang điện thoại
 (function () {
@@ -10,18 +10,62 @@
     var mq = window.matchMedia("(max-width: 860px)");
     var railEl = document.querySelector(".rail");
 
-    // ---- 1) Phone header: the bell and the + button move up into it; a computer gets them back ----
+    // ---- 1) Phone header: the bell moves up into its right corner; a computer gets it back ----
     // The model chip (#mbOpen) and its picker (#mbPop) are NOT moved: owner, 2026-11-09, "chuyển khung lựa chọn model về
     // cạnh lựa chọn mức suy luận ở bản điện thoại, làm giống bản máy tính". From 0.182.0 to then a phone carried the chip
     // in the header; now the composer is compact enough to hold it next to the Effort chip, as on a computer.
     var headerRoot = document.querySelector(".hud-top");
-    var newChatBtn = document.getElementById("newChatBtn");
-    var origNewChatParent = newChatBtn ? newChatBtn.parentElement : null;
     var notificationTrigger = document.getElementById("notificationTrigger");
     var origNotificationParent = notificationTrigger ? notificationTrigger.parentElement : null;
     var origNotificationNext = notificationTrigger ? notificationTrigger.nextSibling : null;
+    // 2026-11-23 (owner): the brain picker and a Chat shortcut sit in the phone header, so picking a brain or going back
+    // to the chat is one tap instead of opening the drawer first. The model chip is already in the composer.
+    var brainCtl = document.querySelector(".navbar-brain");
+    var origBrainParent = brainCtl ? brainCtl.parentElement : null;
+    var chatBtn = null;
+    function ensureChatBtn() {
+      if (chatBtn) return chatBtn;
+      chatBtn = document.createElement("button");
+      chatBtn.type = "button";
+      chatBtn.className = "hud-icon-btn hdr-chat-btn";
+      chatBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 20.5l1.6-5.2A8.4 8.4 0 1 1 21 11.5z"/></svg>';
+      var lb = window.t("page.chat.label");
+      if (lb && lb !== "page.chat.label") { chatBtn.title = lb; chatBtn.setAttribute("aria-label", lb); }
+      chatBtn.addEventListener("click", function () {
+        try { window.Alpine.store("nav").go("chat"); } catch (e) {}
+      });
+      return chatBtn;
+    }
+    // 2026-11-23 (owner): a Model shortcut in the phone header opens the Models page (main model and providers).
+    var modelBtn = null;
+    function ensureModelBtn() {
+      if (modelBtn) return modelBtn;
+      modelBtn = document.createElement("button");
+      modelBtn.type = "button";
+      modelBtn.className = "hud-icon-btn hdr-chat-btn hdr-model-btn";
+      modelBtn.title = "Model";
+      modelBtn.setAttribute("aria-label", "Model");
+      modelBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>';
+      modelBtn.addEventListener("click", function () {
+        try { window.Alpine.store("nav").go("models"); } catch (e) {}
+      });
+      return modelBtn;
+    }
     function placeHeader() {
       if (!headerRoot) return;
+      if (mq.matches) {
+        if (brainCtl && brainCtl.parentElement !== headerRoot) {
+          // The + button is not a direct child of the header yet (it sits in .hud-actions), so append: it follows below.
+          headerRoot.appendChild(brainCtl);
+          headerRoot.appendChild(ensureModelBtn());
+          headerRoot.appendChild(ensureChatBtn());
+          if (window.javisIcons) try { window.javisIcons(chatBtn); } catch (e) {}
+        }
+      } else if (brainCtl && origBrainParent && brainCtl.parentElement !== origBrainParent) {
+        origBrainParent.appendChild(brainCtl);
+        if (chatBtn && chatBtn.parentElement) chatBtn.parentElement.removeChild(chatBtn);
+        if (modelBtn && modelBtn.parentElement) modelBtn.parentElement.removeChild(modelBtn);
+      }
       if (mq.matches) {
         if (notificationTrigger && notificationTrigger.parentElement !== headerRoot) {
           var navToggle = document.getElementById("navToggle");
@@ -30,7 +74,6 @@
         }
         if (newChatBtn && newChatBtn.parentElement !== headerRoot) headerRoot.appendChild(newChatBtn);  // + về cuối header
       } else {
-        if (newChatBtn && origNewChatParent && newChatBtn.parentElement !== origNewChatParent) origNewChatParent.appendChild(newChatBtn);
         if (notificationTrigger && origNotificationParent && notificationTrigger.parentElement !== origNotificationParent) {
           if (origNotificationNext && origNotificationNext.parentElement === origNotificationParent) {
             origNotificationParent.insertBefore(notificationTrigger, origNotificationNext);
@@ -84,7 +127,6 @@
     function placeSystem() {
       if (mq.matches) {
         if (!moved.length) {
-          moveEl(document.querySelector(".navbar-brain"), false);
           moveEl(document.getElementById("soundToggle"), true, true);   // 06/11/2026: loa ngay trước nút sáng/tối
           moveEl(document.getElementById("themeToggle"), true, true);
           // Nút loa header đã bỏ (0.48.3), nút loa thanh nhập cũng bỏ (02/09): giọng đi theo
@@ -125,13 +167,6 @@
       if (chu === khoa) return;
       chatInput.setAttribute("placeholder", chu);
     }
-
-    // ---- 4) Nút + = hội thoại mới (reset) + focus ô nhập cho phản hồi tức thì ----
-    var reset = document.getElementById("resetBtn");
-    if (newChatBtn && reset) newChatBtn.addEventListener("click", function () {
-      reset.click();
-      if (chatInput) { try { chatInput.focus(); } catch (e) {} }
-    });
 
     // ---- 5) Ngăn kéo điều hướng ----
     var toggle = document.getElementById("navToggle");

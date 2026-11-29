@@ -50,6 +50,7 @@ from typing import Any, Dict, List, Optional
 import config as cfgmod
 import localefmt
 import conversations
+import zalo_e2ee
 import zalo_push
 import zalo_sent_ledger
 
@@ -64,6 +65,11 @@ MAX_TRANG = 5           # số lô tối đa đọc liên tiếp trong MỘT lư
 TEN_TTL = 300           # giây giữ bảng tên thread (zalo_list_threads) trước khi hỏi lại
 THU_LAI_TEN_GIAY = 15     # giây tối thiểu giữa hai lần làm mới CƯỠNG BỨC bảng (cuộc chat lạ), chống dồn dập
 THU_TEN_LAI = 600       # giây nhớ "đã làm mới bảng vì cuộc chat này mà vẫn không thấy tên", khỏi hỏi lại mỗi nhịp
+ALIAS_TTL = 900         # seconds between two reads of the account's friend aliases (a CLI run, see `_alias_turn`)
+ALIAS_RETRY = 1800      # seconds before trying again after a failed read
+ALIAS_FIRST = 60        # seconds after an account's first read before its first alias read (javis-zalo is starting)
+ALIAS_PAGE = 100        # aliases per page (`friend alias-list -c`)
+ALIAS_MAX_PAGES = 20
 MAX_TEN = 2000
 
 _task: Optional[asyncio.Task] = None
@@ -489,6 +495,13 @@ def _reaction_meta(conn: dict, msg: dict, thread: str, sender_id: str) -> dict:
     }
 
 
+def _reply_readable(reply):
+    """A quoted message from an end-to-end encrypted chat carries the same ciphertext: show the sentence there too."""
+    if isinstance(reply, dict) and zalo_e2ee.is_ciphertext(reply.get("text")):
+        return dict(reply, text=zalo_e2ee.placeholder())
+    return reply
+
+
 def chuan_hoa_tin(conn: dict, msg: dict, ten: Dict[str, dict]) -> Optional[dict]:
     """Một tin của `zalo_get_messages` -> sự kiện chung của kho. None nếu không biết thread."""
     if not isinstance(msg, dict):
@@ -511,6 +524,10 @@ def chuan_hoa_tin(conn: dict, msg: dict, ten: Dict[str, dict]) -> Optional[dict]
     elif isinstance(text, dict):
         text = _lay(text, "text", "title", "description", "href", mac_dinh="")
     text = strip_mention_markup(str(text or ""))
+    # A chat with Zalo's end-to-end encryption on reaches us as ciphertext only (`zalo_e2ee`): say so instead.
+    e2ee = loai == "text" and zalo_e2ee.is_ciphertext(text)
+    if e2ee:
+        text = zalo_e2ee.placeholder()
     if loai != "text" and not text.strip():
         # The account's own photo (isSelf, from the owner's phone) is not "the customer sent".
         text = (f"[{conversations.KENH_NHAN[KENH]}: gửi {loai}]" if _la_cua_minh(msg)
@@ -545,10 +562,12 @@ def chuan_hoa_tin(conn: dict, msg: dict, ten: Dict[str, dict]) -> Optional[dict]
         "text": text,
         "external_message_id": str(_lay(msg, "id", "msgId", "message_id", mac_dinh="") or ""),
         "created_at": _ts(_lay(msg, "ts", "timestamp", "time", mac_dinh=0)),
-        "metadata": dict({k: msg.get(k) for k in ("replyTo", "mentions", "mediaUrl", "url", "fileName", "cliMsgId")
+        "metadata": dict({k: (_reply_readable(msg.get(k)) if k == "replyTo" else msg.get(k))
+                          for k in ("replyTo", "mentions", "mediaUrl", "url", "fileName", "cliMsgId")
                           if msg.get(k) not in (None, "")},
                          **({"reaction": reaction} if reaction is not None else {}),
                          **({"link_card": card} if card else {}),
+                         **({"e2ee": True} if e2ee else {}),
                          **({"chua_ro_loai": True} if _chua_ro_loai(msg, ten) else {}),
                          **({"member_join": vao_nhom} if vao_nhom is not None else {}),
                          **({"join_request": xin_vao} if xin_vao is not None else {}),
@@ -932,12 +951,115 @@ async def _nap_ten(conn: dict, tt: dict, cuong_buc: bool = False) -> Dict[str, d
         if len(bang) > MAX_TEN:
             bang = dict(list(bang.items())[-MAX_TEN:])
         tt["ten"], tt["ten_ts"] = bang, time.time()
+        _sync_group_names(conn, bang)
     except Exception as e:
         tt["ten_ts"] = time.time()      # đừng hỏi dồn dập khi đang hỏng
         if tt.get("ten") is None:
             tt["ten"] = {}
         print(f"[zalo-personal {conn.get('label')}] list_threads: {e}", file=sys.stderr)
     return tt["ten"]
+
+
+def _sync_group_names(conn: dict, table: Dict[str, dict]) -> None:
+    """A group renamed on Zalo while nobody writes in it: the thread table already has the new name (javis-zalo keeps
+    its cache fresh from Zalo's group events), so carry it to the inbox now instead of at the next message (owner,
+    2026-11-27: a name changed on Zalo must come back to Javis). Never raises."""
+    try:
+        groups = {tid: str(v.get("name") or "") for tid, v in (table or {}).items()
+                  if isinstance(v, dict) and str(v.get("type") or "").lower() == "group"}
+        if groups:
+            conversations.sync_group_titles(KENH, str(conn.get("id") or ""), groups)
+    except Exception as e:      # noqa: BLE001
+        print(f"[zalo-personal {conn.get('label')}] group names: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def note_thread_name(conn_id: str, thread_id: str, name: str) -> None:
+    """Javis just renamed group `thread_id` on Zalo: the thread table says so at once, so the next message there is not
+    read as Zalo still calling it by the old name."""
+    tt = _TT.get(str(conn_id))
+    if not tt or not isinstance(tt.get("ten"), dict):
+        return
+    row = dict(tt["ten"].get(str(thread_id)) or {"type": "group"})
+    row["name"] = str(name or "")[:120]
+    tt["ten"][str(thread_id)] = row
+
+
+def note_alias(conn_id: str, user_id: str, alias: str) -> None:
+    """Javis just set a friend alias on Zalo: keep the last list read in step until the next read."""
+    tt = _TT.get(str(conn_id))
+    if tt and isinstance(tt.get("aliases"), dict):
+        tt["aliases"][str(user_id)] = str(alias or "")
+
+
+def parse_alias_page(data: Any) -> List[tuple]:
+    """`[(user id, alias)]` out of one `friend alias-list --json` reply (zca-js `getAliasList`: `{items: [{userId,
+    alias}]}`)."""
+    items = (data or {}).get("items") if isinstance(data, dict) else data
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        uid = str(it.get("userId") or it.get("uid") or "").strip()
+        alias = str(it.get("alias") or "").strip()
+        if uid and alias:
+            out.append((uid, alias))
+    return out
+
+
+async def read_aliases(conn: dict) -> Optional[Dict[str, str]]:
+    """Every friend alias of the account, `{user id: alias}`, or None when Zalo could not be read (never a partial
+    list: a missing alias means "removed" to `conversations.sync_aliases`)."""
+    import zalo_cli
+    home = zalo_cli.home_of(conn)
+    if not home:
+        return None
+    out: Dict[str, str] = {}
+    for page in range(1, ALIAS_MAX_PAGES + 1):
+        ok, data, err = await zalo_cli.run_cli({"home": home}, ["friend", "alias-list"],
+                                               options=["-c", str(ALIAS_PAGE), "-p", str(page)], timeout=60)
+        if not ok:
+            print(f"[zalo-personal {conn.get('label')}] alias-list: {err}", file=sys.stderr)
+            return None
+        rows = parse_alias_page(data)
+        out.update(dict(rows))
+        raw = (data or {}).get("items") if isinstance(data, dict) else data
+        if len(raw or []) < ALIAS_PAGE:
+            return out
+    return out
+
+
+async def _alias_turn(conn: dict, tt: dict, now: Optional[float] = None) -> None:
+    """Every ALIAS_TTL seconds: read the account's friend aliases and rename the private chats whose alias changed on
+    Zalo (owner, 2026-11-27). A person's messages carry their own display name, never the nickname the owner gave
+    them, so this list is the only way an alias set in the Zalo app reaches Javis. Never raises."""
+    now = time.time() if now is None else float(now)
+    if now < float(tt.get("alias_due") or 0):
+        return
+    tt["alias_due"] = now + ALIAS_RETRY
+    try:
+        aliases = await read_aliases(conn)
+        if aliases is None:
+            return
+        tt["aliases"] = aliases
+        tt["alias_due"] = now + ALIAS_TTL
+        await asyncio.to_thread(conversations.sync_aliases, KENH, str(conn.get("id") or ""), aliases)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:      # noqa: BLE001
+        print(f"[zalo-personal {conn.get('label')}] aliases: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def _start_alias_turn(conn: dict, tt: dict, now: Optional[float] = None) -> None:
+    """Run `_alias_turn` beside the read loop when it is due: a CLI run takes seconds (up to a minute on a slow
+    machine), and the loop that reads every account's messages must not wait for it."""
+    now = time.time() if now is None else float(now)
+    if "alias_due" not in tt:
+        tt["alias_due"] = now + ALIAS_FIRST
+        return
+    task = tt.get("alias_task")
+    if (task is not None and not task.done()) or now < float(tt.get("alias_due") or 0):
+        return
+    tt["alias_task"] = asyncio.create_task(_alias_turn(conn, tt, now))
 
 
 async def _lam_moi_ten_neu_thieu(conn: dict, tt: dict, tin: list, ten: dict) -> dict:
@@ -1009,6 +1131,7 @@ def _ghi_lo(conn: dict, tin: list, ten: dict) -> tuple:
                 # the bot is set to yield 0 minutes: 0 means "do not go quiet", not "repeat what I just answered".
                 _GOM.pop((conn["id"], ev["external_chat_id"]), None)
                 bo_cho_chu(conn["id"], ev["external_chat_id"])
+                _note_staff_question(conn["id"], ev)
         elif _la_tieng_vong(conn["id"], ev["external_chat_id"], ev["text"], TIENG_VONG_TOI_THIEU):
             # Ví dụ trong tài liệu của MCP không có cờ "tin của chính mình", nên câu bot vừa gửi
             # có thể quay về như tin của một KHÁCH. Để lọt thì trong nhóm bot sẽ tự trả lời chính
@@ -1031,6 +1154,18 @@ def _ghi_lo(conn: dict, tin: list, ten: dict) -> tuple:
                 _giao_cho_bot(conn, ev)
     _bao_xin_vao(conn, xin_vao)
     return moi, trung
+
+
+def _note_staff_question(conn_id: str, ev: dict) -> None:
+    """The owner typed into a chat by hand: if it asks one person something, the bot on duty remembers that person's
+    next message answers it (issue #1852, `chatbot_runtime.PolicyHooks.staff_wrote`)."""
+    pol = getattr(_BOTS.get(str(conn_id)), "policy", None)
+    if pol is None or not hasattr(pol, "staff_wrote"):
+        return
+    try:
+        pol.staff_wrote(ev)
+    except Exception as e:      # noqa: BLE001 - the inbox row is written; only the memory is lost
+        print(f"[zalo-personal {conn_id}] open question not noted: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def _so_nguyen(v: Any) -> Optional[int]:
@@ -1187,6 +1322,7 @@ async def _vong() -> None:
                         # line JSON-parsed and missed messages written to SQLite. On the loop it froze every request
                         # for 1.19 s on the owner's VPS (/health/loop: _parse_lines < watch_history < _history_turn).
                         await asyncio.to_thread(_history_turn, conn, tt)
+                        _start_alias_turn(conn, tt)
                     _soi_tranh_phien(conn)
                     # Hạn sớm hơn một nhịp chút ít: vòng ngủ đúng một nhịp thì lần thức sau chắc chắn đã tới hạn.
                     # A wake-up that arrived during this read: read again on the next pass, no wait. The interval
@@ -1268,6 +1404,10 @@ def _loop_wait(conns: List[dict], on_ids: set, now: Optional[float] = None) -> O
             waits.append(float(NHIP_NHANH))
         elif any(k[0] == cid for k in _CHO_CHU) or tt.get("history_pending"):
             waits.append(float(NHIP))
+        elif tt.get("alias_due"):
+            # Names changed on Zalo (aliases, group names) come back even while nobody writes (2026-11-27).
+            # Never before the account's own next turn (`doc_toi`): a due beat must not spin the loop until then.
+            waits.append(max(1.0, max(float(tt["alias_due"]), float(tt.get("doc_toi") or 0)) - now))
     return min(waits) if waits else None
 
 
@@ -1324,6 +1464,9 @@ async def _idle_turn(conn: dict, tt: dict, now: float) -> None:
         xa_cho_chu(cid, now)
         if tt.get("history_pending"):
             await asyncio.to_thread(_history_turn, conn, tt)
+        if now >= float(tt.get("alias_due") or 0) and tt.get("alias_due"):
+            await _nap_ten(conn, tt)        # group names, on the same quiet beat (TEN_TTL keeps it to one call)
+        _start_alias_turn(conn, tt, now)
         _soi_tranh_phien(conn)
     except asyncio.CancelledError:
         raise
@@ -2091,6 +2234,10 @@ def _giao_cho_bot(conn: dict, ev: dict) -> None:
     tb = _BOTS.get(cid)
     if not tb or ev.get("sender_type") != "customer":
         return
+    if (ev.get("metadata") or {}).get("e2ee"):
+        # Encrypted end to end (`zalo_e2ee`): nobody here can read it, so the bot has nothing to answer. The inbox row
+        # shows the owner it arrived; the owner reads it in the Zalo app.
+        return
     nhom = ev.get("chat_type") == "group"
     if (CHO_CHU_TRA_LOI > 0 and (not nhom or yield_explicit(cid))
             and chu_vua_nhan_tay(cid, str(ev.get("external_chat_id") or ""))):
@@ -2117,18 +2264,17 @@ def _giao_cho_bot(conn: dict, ev: dict) -> None:
 
 def _cho_cua(tb: Any, thread: str) -> float:
     """Seconds this private chat must be quiet before the bot answers: the chat's own exception (0.172.0,
-    `chatbot_store.ngoai_le_cua`) when it sets one, otherwise `CHO_KHACH_IM`. The exception must name this very
-    account (`tb.account_id`, set by `chatbot_runtime.start_bot`). Personal Zalo only: no other channel gathers."""
+    `chatbot_store.ngoai_le_cua`) when it sets one, then the bot's own "wait for the customer" setting (issue #1873,
+    the same one every other channel reads in `bot_gateway`), otherwise `CHO_KHACH_IM`. The exception must name this
+    very account (`tb.account_id`, set by `chatbot_runtime.start_bot`)."""
     try:
         import chatbot_store
         cfg = (tb.cfg_fn() if getattr(tb, "cfg_fn", None) else None) or {}
-        e = chatbot_store.ngoai_le_cua(cfg, {"chat_type": "private", "chat_id": thread,
-                                             "account_id": str(getattr(tb, "account_id", "") or "")})
+        return chatbot_store.quiet_wait_of(cfg, {"chat_type": "private", "chat_id": thread,
+                                                 "account_id": str(getattr(tb, "account_id", "") or "")},
+                                           default=CHO_KHACH_IM)
     except Exception:       # noqa: BLE001 - a broken bot record must not stop the read loop
-        e = None
-    if e and e.get("cho_giay") is not None:
-        return float(e["cho_giay"])
-    return CHO_KHACH_IM
+        return CHO_KHACH_IM
 
 
 def _chay(tb: Any, ev: dict) -> None:

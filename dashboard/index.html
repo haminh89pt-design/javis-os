@@ -42,7 +42,7 @@
   <link rel="stylesheet" href="/static/vendor/lucide-icons.css?v=1">
   <link rel="stylesheet" href="/static/style.css?v=187">
   <link rel="stylesheet" href="/static/pin-bar.css?v=1">
-  <link rel="stylesheet" href="/static/console.css?v=147">
+  <link rel="stylesheet" href="/static/console.css?v=149">
   <!-- Áp tông đã lưu TRƯỚC khi vẽ để không nháy tối rồi mới đổi sang sáng.
        Giá trị cũ "dim" (tông tối-nhạt, gỡ ở 0.9.250) quy về tối; theme.js sẽ ghi đè lại.
        Chưa chọn gì thì SÁNG (2026-11-05; trước đó là "auto"). Chế độ "auto" (0.74.0) tính theo khung giờ "HH:MM-HH:MM", cùng quy tắc với lightAt() trong
@@ -162,12 +162,8 @@
               <path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 4v5h5"/>
             </svg>
           </button>
-          <!-- Mobile-only: hội thoại mới -->
-          <button class="hud-icon-btn new-chat-btn" id="newChatBtn" title="Hội thoại mới" data-i18n-title="top.new_chat" aria-label="Hội thoại mới" data-i18n-aria="top.new_chat">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-            </svg>
-          </button>
+          <!-- The phone-only + (#newChatBtn) is gone (owner 2026-11-28): few people found it, and a new conversation is
+               one tap away in the conversation drawer of the Chat and Assistants pages. The bell takes its right corner. -->
         </div>
       </div>
     </header>
@@ -458,12 +454,26 @@
                   <select class="js-input" id="vcElModel"></select>
                 </div>
               </div>
-              <!-- Mic and speaker test (0.222.0, dashboard/mic-test.js): a person speaking is the only check
-                   a muted mic or a level slider at zero cannot pass. -->
-              <div class="qs-field">
-                <span class="qs-lbl" data-i18n="settings.vc_mic_lbl">Thử mic và loa</span>
+              <!-- Mic and speaker of a call (26/11/2026, dashboard/audio-devices.js), each beside its test (0.222.0,
+                   dashboard/mic-test.js: a person speaking is the only check a muted mic or a level slider at zero cannot
+                   pass). The speaker list hides itself where the browser cannot route sound (Safari, iPhone); its test stays. -->
+              <div class="qs-field vc-field vc-dev">
+                <div class="vc-lblcol">
+                  <label class="qs-lbl" for="vcMicSel"><span data-i18n="settings.vc_dev_mic">Mic</span> <button type="button" class="info-i" aria-expanded="false" aria-label="Xem giải thích" title="Xem giải thích" data-i18n-aria="info.more" data-i18n-title="info.more"><i data-ic="info"></i></button></label>
+                  <div class="vc-sub" id="vcDevHint" data-i18n="settings.vc_dev_need_perm" hidden>Bấm Thử mic để hiện tên các mic</div>
+                </div>
+                <div class="info-body" hidden data-i18n="settings.vc_dev_info">Cuộc gọi dùng mic và loa chọn ở đây, chỉ trên trình duyệt này. Rút thiết bị đã chọn ra thì Javis dùng cái mặc định của máy. iPhone và Safari tự chọn loa nên không có danh sách loa. Đường gọi Cơ bản nghe bằng trình duyệt thì luôn dùng mic mặc định.</div>
                 <div class="v2-voice-row">
+                  <select class="js-input" id="vcMicSel"></select>
                   <button class="gcard-btn ghost" type="button" id="vcMicTest" data-i18n="settings.vc_mic_btn">Thử mic</button>
+                </div>
+              </div>
+              <div class="qs-field vc-field vc-dev">
+                <div class="vc-lblcol">
+                  <label class="qs-lbl" for="vcSpkSel" data-i18n="settings.vc_dev_spk">Loa</label>
+                </div>
+                <div class="v2-voice-row">
+                  <select class="js-input" id="vcSpkSel" hidden></select>
                   <button class="gcard-btn ghost" type="button" id="vcSpkTest" data-i18n="settings.vc_spk_btn">Thử loa</button>
                 </div>
               </div>
@@ -1064,7 +1074,7 @@
  ],
  "teams": [
   "/static/team-github.js?v=1",
-  "/static/teams.js?v=35"
+  "/static/teams.js?v=36"
  ],
  "packs": [
   "/static/messenger-connect.js?v=4",
@@ -1073,17 +1083,17 @@
  ],
  "hoithoai": [
   "/static/inbox-v5.css?v=16",
-  "/static/inbox-compact.css?v=9",
+  "/static/inbox-compact.css?v=10",
   "/static/date-range.css?v=1",
   "/static/chatbots-reply-policy.js?v=1",
   "/static/chatbots-try.js?v=1",
   "/static/chatbots.js?v=21",
-  "/static/conversations-filters.js?v=8",
+  "/static/conversations-filters.js?v=9",
   "/static/date-range.js?v=1",
   "/static/inbox-v5.js?v=4",
   "/static/inbox-channels.js?v=5",
   "/static/inbox-stats.js?v=4",
-  "/static/conversations.js?v=37"
+  "/static/conversations.js?v=38"
  ],
  "usage": [
   "/static/usage.js?v=3"
@@ -1122,6 +1132,7 @@
   <script src="/static/voice-adaptive.js?v=1"></script>
   <script src="/static/voice-adaptive-ui.js?v=2"></script>
   <script src="/static/voice-attention.js?v=2"></script>
+  <script src="/static/audio-devices.js?v=1"></script>
   <script src="/static/mic-test.js?v=1" defer></script>
   <script src="/static/voice-chunker.js?v=2"></script>
   <script src="/static/voice-lang.js?v=1"></script>
@@ -1231,7 +1242,7 @@
   <script src="/static/reorder-dialog.js?v=2"></script>
   <!-- One roomy box to write or fix a short text (notes, lessons, document descriptions). Before sessions-ui.js and
        teams.js, which open it instead of prompt(). -->
-  <script src="/static/text-edit-dialog.js?v=1"></script>
+  <script src="/static/text-edit-dialog.js?v=2"></script>
   <script src="/static/sessions-ui.js?v=31"></script>
   <script src="/static/agent-picker.js?v=1"></script>
   <!-- studio.js (with the skill review it opens) and workspace.js load with the lazy group "congviec" since
@@ -1273,7 +1284,7 @@
   <!-- messenger-connect.js loads with the lazy group "packs" (2026-11-23): only the Connections page draws it. -->
   <script src="/static/voice-catalog.js?v=1"></script>
   <script src="/static/console.js?v=218"></script>
-  <script src="/static/mobile-chat.js?v=19"></script>
+  <script src="/static/mobile-chat.js?v=22"></script>
   <script src="/static/brain-view.js?v=1"></script>
   <script src="/static/push.js?v=5"></script>
   <script src="/static/install-nudge.js?v=3"></script>

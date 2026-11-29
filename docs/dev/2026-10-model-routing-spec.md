@@ -63,9 +63,10 @@ Việc nền có model riêng, cố định, không chạy theo MAIN. Trang Mode
 2. **Lần đầu** (người mới, hoặc lúc nâng cấp mà chưa đặt): Javis chọn sẵn **cấu hình mặc định
    của nhà cung cấp** (nhà đầu tiên đã đăng nhập): model mặc định và Effort mặc định của model đó.
    Sau đó **giữ cố định**, đổi MAIN không kéo theo.
-3. Thứ tự chạy của việc nền: **Model nền → Dự phòng 1 → Dự phòng 2 → ... → MAIN sau cùng**.
+3. Thứ tự chạy của việc nền: **Model nền → MAIN → Dự phòng 1 → Dự phòng 2 → ...** (đổi 25/11/2026, chủ: "việc nền
+   đúng thứ tự nhưng phải bắt đầu từ cài đặt việc nền"; trước đó là Model nền → Dự phòng 1 → ... → MAIN sau cùng).
    Mỗi bước dự phòng chạy **model và Effort đang chọn trên thẻ của nhà đó**; thẻ chưa chọn model thì
-   mới dùng cấu hình mặc định lúc mới đăng nhập. MAIN sau cùng vẫn chạy cấu hình mặc định của nó.
+   mới dùng cấu hình mặc định lúc mới đăng nhập. MAIN cũng chạy model và Effort trên thẻ của nó (từ 25/11/2026).
    (Chủ repo đổi ngày 12/11/2026, issue #1334: trước đó bước dự phòng luôn chạy cấu hình mặc định, mà
    từ 0.350.0 cấu hình đó là model rỗng với mọi thẻ gói, nên Claude Code tự chạy model mặc định của
    CLI, thường là model tốn hạn mức nhất, dù thẻ đã chọn model nhẹ.) Bỏ bước trùng (cùng nhà, cùng model). Nhà chạy bằng gói (Claude Code,
@@ -92,8 +93,15 @@ Việc nền có model riêng, cố định, không chạy theo MAIN. Trang Mode
 
 ### 2.6. Khung chat
 
-1. Giữ nguyên hành vi: chọn model ở chip khung chat = ghim cho phiên + đổi MAIN. Chip Effort ở
-   khung chat = Effort của thẻ MAIN.
+1. ~~Chọn model ở chip khung chat = ghim cho phiên + đổi MAIN. Chip Effort ở khung chat = Effort của
+   thẻ MAIN.~~ **Đổi 25/11/2026** (chủ: "model và suy nghĩ của các cửa sổ chat không nhảy chồng chéo
+   sang cửa sổ chat khác", "cài đặt ưu tiên của các kênh model không được tự ý đảo thứ tự"): chip
+   model **chỉ ghim cho phiên**, không đổi MAIN nên không đẩy thẻ lên đầu Thứ tự dùng. Chip Effort
+   **chỉ ghim cho phiên** (`sessions.pinned_reasoning`, `POST /sessions/{id}/reasoning`), kể cả chat
+   trợ lý và Javis Core: không ghi file trợ lý, không ghi thẻ MAIN. Phiên chưa chọn thì theo trợ lý
+   (chat trợ lý) hoặc thẻ đang chạy. Khi thẻ đã chọn hết lượt và thẻ khác chạy thay, Effort là
+   **cài đặt của thẻ chạy thay** (`main._session_reasoning`). MAIN và Thứ tự dùng chỉ đổi ở trang
+   Models.
 2. Thay đổi duy nhất: bảng chọn model ở khung chat **chỉ liệt kê nhà đã kết nối** (bỏ dòng ổ khoá
    và "+ Thêm key").
 
@@ -118,6 +126,7 @@ model.accounts     = { "<provider>": [ {"id": "acc_xxxx", "label": "...", "enabl
                                        } ] }
 model.auxiliary    = {"provider": "...", "model": "...", "reasoning": "..."}   # đã có, thêm reasoning
 model.telegram_chats = { "<chat key>": {"provider": "...", "model": "..."} }  # ghim từng chat
+model.agent_chats  = { "<brain>|<slug>": {"provider": "...", "model": "...", "reasoning": "..."} }  # ghim chat của từng trợ lý: model (26/11/2026), mức suy nghĩ (27/11/2026)
 model.routing_version = 1
 ```
 
@@ -158,6 +167,9 @@ Chạy khi đọc settings mà `routing_version` < 1:
 | Chuỗi việc nền | `aux_engine.swap` dựng chuỗi từ `model_routing.background_chain(...)`, bỏ chuỗi cứng (Claude, model chính, OpenRouter free) |
 | Dừng chuyển sau khi đã gọi công cụ | `aux_engine._FallbackChain.query` nhớ đã thấy sự kiện `tool_call` |
 | Telegram ghim theo chat | `main._chat_provider_kenh` nhận chat key; lệnh `/model` ghi `telegram_chats` |
+| Ghim chat của từng trợ lý | Chip model trong chat với trợ lý (`POST /sessions/{id}/model`) ghi cửa sổ đó **và** `agent_chats`. `main._agent_chat_row` chọn theo thứ tự: model chọn trong cửa sổ, ghim chat của trợ lý, model trong cài đặt trợ lý, MAIN. Việc nền (Kanban, nhắc hẹn, loop, team, bước workflow, bot) chỉ đọc cài đặt trợ lý. Chủ 26/11/2026: "đổi ở khung chat với agent thì cũng không đổi ở chạy nền" |
+| Mức suy nghĩ theo trợ lý | Chip mức suy nghĩ trong chat với trợ lý (`POST /sessions/{id}/reasoning`) ghi mức của cửa sổ đó **và** `agent_chats[...].reasoning`. `main._session_reasoning`: thẻ dự phòng đang chạy, mức của cửa sổ, mức ghim chat của trợ lý, mức trong cài đặt trợ lý. Dòng "Theo model và mức suy nghĩ trong cài đặt của trợ lý" gỡ cả hai ghim và mức của cửa sổ. Việc nền (bot, Kanban, nhắc hẹn, loop, team) chỉ đọc file trợ lý. Chủ 27/11/2026 |
+| Model cho trợ lý MỚI | `server/agent_model_pick.py` (luật, không gọi model) + `main._auto_agent_model`. Trợ lý mới để "Mặc định" (form Cộng sự, gói Store qua `pack_vault.AGENT_MODEL_HOOK`, Javis tạo trong chat sau lượt, `javis_team`, tự học) được chọn trên thẻ đầu tiên của Thứ tự dùng mà trợ lý chạy được: Claude theo dòng (Opus/Sonnet/Haiku theo độ nặng của việc), thẻ khác giữ model của thẻ. Gói Store: chọn TRƯỚC khi ghi hash, cập nhật giữ model đã chọn. Chủ 27/11/2026 |
 | Nấc Effort gần nhất | hàm chung `model_routing.nearest_effort(level, supported)`; Off không gửi |
 | Lưu từ trang Models | `POST /settings` mục `model` nhận `order`, `profiles`, `accounts`, `auxiliary.reasoning` |
 | Giao diện | `dashboard/console.js` (tab Cloud của trang Models), CSS trong `console.css`, chữ trong `i18n/vi.json` + `en.json` |
@@ -226,7 +238,7 @@ Mỗi bản là một PR, CI xanh thì merge, mỗi bản một số phiên bả
   không nhân đôi tài khoản hay đổi thứ tự.
 - Đổi model ở chip khung chat: thẻ nhà đó lên đầu, `model.main` và trang Models khớp nhau.
 - Tài khoản 1 đang nghỉ: chat và việc nền dùng tài khoản 2 cùng nhà trước khi sang nhà kế.
-- Việc nền: model nền hết lượt thì chạy dự phòng bằng model chọn trên thẻ của nhà đó, MAIN sau cùng.
+- Việc nền: model nền hết lượt thì đi xuống theo Thứ tự dùng từ trên (MAIN, Dự phòng 1, ...), mỗi thẻ chạy model và Effort đã chọn trên thẻ.
 - Engine việc nền đã gọi công cụ rồi mới hỏng: không chạy lại bằng engine khác.
 - Telegram: `/model x` trong chat A không đổi chat B, không đổi web. Web đổi MAIN thì chat chưa ghim
   đổi theo.

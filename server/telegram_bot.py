@@ -47,9 +47,10 @@ import httpx
 
 _ASYNC_CLIENT_CLS = httpx.AsyncClient
 
+import bot_split
 import stt
 import localefmt
-from bot_gateway import HangLuot, dong_vet, ten_tool
+from bot_gateway import HangLuot, dong_vet, ten_tool, trace_wanted
 
 
 def parse_chat_ids(raw):
@@ -90,7 +91,7 @@ MAX_PHOTO_MB = 10   # trần sendPhoto
 MAX_DOWNLOAD_MB = 20  # bot API chỉ cho TẢI VỀ file ≤ 20MB
 VIDEO_EXTS = {".mp4", ".mov", ".m4v"}
 MAX_VIDEO_MB = 50     # sendVideo
-MAX_CHUNK = 3500      # chars per message (4096 minus room for MarkdownV2 escapes)
+MAX_CHUNK = bot_split.CHANNELS["telegram"].max_len   # chars per message (4096 minus room for MarkdownV2 escapes)
 ALBUM_WAIT = 1.5      # seconds to gather the parts of an album before answering it once
 RETRY_429 = 2
 RETRY_MAX_WAIT = 30
@@ -1051,7 +1052,8 @@ class TelegramBot(HangLuot):
         """-> (fell_back, undelivered text). Stops at the first chunk lost to the network or a rate limit."""
         fell_back = False   # G0: True when a chunk went out as plain text after markup failed
         raw_text = str(text or "")
-        chunks = smart_split_message(raw_text, 3500) or [raw_text]
+        parts = bot_split.outgoing(raw_text, bot_split.splits("telegram")) if self.giau_trang_thai else [raw_text]
+        chunks = [chunk for part in parts for chunk in (smart_split_message(part, 3500) or [part])]
         attach_full_md = important and (not self.giau_trang_thai) and len(chunks) > 4
         if attach_full_md:
             note = localefmt.chu(
@@ -1863,6 +1865,9 @@ class TelegramBot(HangLuot):
         # 12/11/2026: these Telegram calls no longer sit on the critical path. The engine starts at once; the typing
         # dot and the status message go out beside it, each capped at 5 s so one stuck call blocks nothing.
         giu = None
+        # The owner turned the tool trail off (issue #1893): the status message would end as that trail, so it is not
+        # sent at all; the "typing…" dots carry the wait, as in human mode.
+        quiet_status = self.giau_trang_thai or not trace_wanted()
         status_task = None
         react_task = None
         _delay = 0.0 if self.giau_trang_thai else self._status_delay_s()
@@ -1871,7 +1876,7 @@ class TelegramBot(HangLuot):
         _in_mid = meta.get("message_id") if isinstance(meta, dict) else None
         if not self.giau_trang_thai and _in_mid and self._reaction_enabled():
             react_task = asyncio.create_task(self._react(client, chat, _in_mid, "👀"))
-        if self.giau_trang_thai:
+        if quiet_status:
             giu = asyncio.create_task(self._giu_typing(client, chat, thread))
         else:
             async def _mo_dau():
@@ -1932,7 +1937,7 @@ class TelegramBot(HangLuot):
         async def progress(txt):
             now = time.monotonic()
             do.setdefault("first", now)
-            if self.giau_trang_thai:
+            if quiet_status:
                 return              # đã có chấm "đang nhập…" chạy đều, không cần tin nào
             # Gom tên công cụ TRƯỚC cửa throttle. Throttle sinh ra để đỡ spam Telegram, không
             # phải để quên bớt việc đã làm: gom sau cửa thì mấy tool chạy nhanh (2 tool trong

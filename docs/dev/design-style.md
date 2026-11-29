@@ -151,6 +151,12 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
 - **Đã có cột lọc thì danh sách không chia nhóm lại** (20/11, trang Công cụ: "phần tất cả ấy không cần chia ra thành 3
   phần mà thêm tag vào là được rồi, vì đã phân lại ở sidebar rồi mà"). Mục Tất cả là một danh sách liền, xếp theo tên;
   nguồn của từng dòng là một tag nhỏ, và loại mặc định (có sẵn) không cần tag.
+- **Nhiều người cùng làm thì gộp một hàng** (24/11, trang Nhóm trên iPhone: "làm sao thiển thị mấy icon có trên 1 hàng
+  sát sát nhau và hiện chữ đang làm việc thôi ... muốn show ra lại ấn nút mũi tên đi lên để show"). Từ hai người trở
+  lên: ảnh chồng sát nhau, một câu đếm ("3 cộng sự đang làm việc"), mũi tên lên ở cuối hàng; bấm mới xổ danh sách từng
+  người lên trên. Một người thì giữ một dòng có tên. Mẫu ở `teams.js`, `typingHtml`.
+- **Khung trang trên điện thoại bám chiều cao đo được, không bám `bottom: 0`** (24/11, cùng ảnh: "khoảng trắng ở dưới
+  dài thế"). `.cview` dùng `--app-h` giống khung chat chính, nên ô nhập luôn nằm sát vạch Home.
 - **Đặt chỗ theo việc:** thứ bấm nhiều ở trên, thứ nguy hiểm ở cuối. Khung viết bài, khung bình luận ghim ở chỗ dễ với.
 
 ## 6. Nút, icon, điều khiển
@@ -158,6 +164,9 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
 - **Icon thay chữ** khi icon đủ nghĩa; không thêm chữ giải thích icon: "icon lửa và số 12 là được" (04/11).
 - **Tới 3 hành động thì hiện thẳng 3 icon,** không gom vào "...". Nhiều hơn thì một nút "..." cho cả hàng; hàng
   trong danh sách hội thoại cũng dùng một nút "..." như app Claude.
+- **Nút hành động trong khung chat chỉ để icon** (27/11, khung chat Chatbot: "nút Javis soạn và nút gửi thì không cần
+  ghi text, chỉ cần giữ icon ... hover vào thì hiển thị"). Tên nằm ở `title` (hiện khi rê chuột) và `aria-label`, mọi
+  cỡ màn hình. Khung chat chính và trang Nhóm vốn đã như vậy.
 - **Số đứng bên phải icon của nó.**
 - **Bộ icon:** Lucide (`dashboard/icons.js`), cộng hai icon riêng của Javis (ngôi sao linh vật, mạng nơ-ron). Biểu tượng
   của Javis là ngôi sao.
@@ -170,6 +179,13 @@ Chủ thử trên iPhone, iPad và app thêm vào màn hình chính, thường g
   không". Mục đã chọn là một dòng KHÔNG bấm được, chỉ nút X ở cuối dòng mới bỏ; mục chưa chọn có dấu cộng, chạm một lần
   là thêm. Không dùng kiểu "chạm cả dòng để bật tắt dấu tích": dấu tích trông như chọn một, và một lần chạm lạc là mất
   mục. Thêm và bỏ là hai yêu cầu riêng, cái này lỗi không được hoàn lại cái kia.
+- **Ô chọn không bao giờ chọn sẵn một người hay một mục** (28/11, Ngoại lệ theo cuộc chat của form bot: "cơ cấu lại
+  ngoại lệ để không chọn nhầm, và khung tìm kiếm cũng phải thiết kế lại để dễ làm việc hơn"). Bỏ kiểu hộp thả xuống
+  luôn hiện sẵn dòng đầu cạnh nút Thêm: nhìn như đã chọn rồi, bấm Thêm là thêm nhầm. Thay bằng nút "+ Thêm ..." mở ô
+  tìm (chữ 16px, có icon kính lúp, nút X đóng, Esc đóng) và danh sách kết quả: mỗi dòng có chữ cái đầu, tên, một dòng
+  phụ (tài khoản khi có nhiều, lần nhắn gần nhất) và dấu cộng; chạm một lần là thêm rồi ô tìm tự đóng, dòng mới hiện ở
+  trên với viền màu nhấn. Ô tìm dùng `type="text"`, không `type="search"`: trình duyệt tự vẽ thêm một dấu X thứ hai.
+  Mẫu ở `chatbots.js`, `drawExcResults`.
 - **Việc bị chặn vì sẽ mất dữ liệu thì hỏi ngay tại dòng đó,** hai nút: giữ lại, hoặc vẫn làm (đỏ, nói rõ mất gì). Không
   để một câu lỗi ở cuối bảng rồi hết đường đi.
 - **Ô tích có hiệu lực ngay,** không bắt bấm Lưu riêng.
@@ -359,3 +375,5 @@ Mọi giải thích nằm sau nút (i), đóng sẵn.
   phù hợp hơn"; thông báo có link dài "bị tràn viền".
 - **22/11:** khung Effort "đang bị lệch"; điện thoại "có đủ không gian để hiển thị để ấn thành 3 nút trên máy tính rồi".
 - **22/11:** "anh muốn đổi lại đưa folder và repo github lên khung trên kiểu như này sẽ dễ nhìn hơn trên điện thoại".
+- **27/11:** nút "Javis soạn" và "Gửi" ở khung chat Chatbot "không cần phải ghi text, chỉ cần giữ icon thôi ... hover vào thì
+  hiển thị cái thông tin chức năng lên là được".

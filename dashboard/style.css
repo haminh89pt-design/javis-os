@@ -3849,6 +3849,46 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 /* Active hours (0.130.0): start and end side by side, they read as one range. */
 .cb-gio-truc { display: flex; gap: 12px; }
 .cb-gio-truc label { flex: 1; min-width: 0; }
+/* Per-chat exceptions (rebuilt 2026-11-28): saved rows on top (only the X removes), then "Add a chat" opening a search
+   with a result list where one tap on a row adds it. Read and tapped on a phone: 16px text, 44px targets. */
+.cb-nl-list { display: grid; gap: 8px; margin-bottom: 10px; }
+.cb-nl-row { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); padding: 10px 12px; }
+.cb-nl-row.is-new { border-color: var(--accent); background: var(--info-wash); }
+.cb-nl-top { display: flex; align-items: center; gap: 10px; }
+.cb-nl-who { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-width: 0; text-align: left; }
+.cb-nl-name { font-size: 16px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.cb-nl-who small { font-size: 13px; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-nl-x, .cb-nl-close { flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; margin: -6px -8px -6px 0; border: 0; border-radius: 50%; background: none;
+  color: var(--text3); cursor: pointer; }
+.cb-nl-x:hover, .cb-nl-close:hover { background: var(--surface-3); color: var(--text); }
+.cb-nl-ctl { display: flex; gap: 10px; margin-top: 8px; }
+.cb-form label.cb-nl-f { flex: 1 1 auto; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 4px;
+  font-size: 13px; }
+.cb-form label.cb-nl-f-cho { flex: 0 0 128px; }
+.cb-form .cb-nl-f select, .cb-form .cb-nl-f input { min-height: 44px; font-size: 16px; }
+.cb-form button.cb-nl-open { width: 100%; min-height: 44px; display: inline-flex; align-items: center;
+  justify-content: center; gap: 6px; font-size: 16px; }
+.cb-nl-find { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); overflow: hidden; }
+.cb-form .cb-nl-find[hidden], .cb-form .cb-nl-list[hidden], .cb-form button.cb-nl-open[hidden] { display: none; }
+.cb-nl-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--surface-3);
+  border-bottom: 1px solid var(--border); }
+.cb-nl-bar > svg { flex: none; color: var(--text3); }
+.cb-form input.cb-nl-q { flex: 1 1 auto; min-width: 0; min-height: 44px; border: 0; background: none; padding: 0;
+  font-size: 16px; }
+.cb-form input.cb-nl-q:focus { border: 0; }
+.cb-nl-res { max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.cb-nl-hit { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px;
+  border: 0; border-top: 1px solid var(--border); background: none; color: var(--text); font: inherit;
+  cursor: pointer; text-align: left; }
+.cb-nl-res > :first-child .cb-nl-hit { border-top: 0; }
+.cb-nl-hit:hover, .cb-nl-hit:focus-visible { background: var(--surface-3); outline: none; }
+.cb-nl-av { flex: none; width: 36px; height: 36px; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; background: var(--info-wash); color: var(--accent); font-weight: 600; font-size: 15px; }
+.cb-nl-plus { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
+  border-radius: 50%; border: 1px solid var(--border); color: var(--accent); }
+.cb-nl-empty { padding: 18px 16px; text-align: center; font-size: 15px; color: var(--text3); line-height: 1.6; }
 .cb-tag-list { margin: 6px 0 8px; }
 #cbTagMore { width: 100%; }
 /* ---- Form bot 0.64.85: bốn phần, thẻ chọn, nút chọn một, ô chọn người và nhóm ----
@@ -4157,6 +4197,14 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
 /* Tab "Đã học" (2026-11-13): the notes Javis keeps about the project. A note is a sentence to read, so it wraps in
    full and uses the reading size of the drawer (14px, 15px on a phone), not the small size of a file path. */
 .pd-learn-head { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.5; }
+/* 2026-11-27: how the assistant's memory reaches its prompt (agent_recall). One quiet line, a warning only when due. */
+.pd-mem { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.pd-mem-row { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.5; color: var(--text2); }
+.pd-mem-row .ic { flex: none; }
+.pd-mem-txt { flex: 1 1 auto; min-width: 0; }
+.pd-mem-warn { color: var(--warn-ink, #b7791f); background: var(--warn-wash, rgba(210, 160, 60, 0.14));
+  border-radius: 8px; padding: 6px 8px; align-items: flex-start; }
+.pd-mem-warn .ic { margin-top: 2px; }
 .pd-nrow { display: flex; align-items: flex-start; gap: 6px; padding: 9px 9px 9px 11px; border-radius: 9px;
   border: 1px solid var(--border); background: var(--bg); }
 .pd-nbody { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -4234,6 +4282,9 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--field-bg); color: var(--text);
   font-family: inherit; font-size: 16px; line-height: 1.65; outline: none; }
 .ted-in:focus { border-color: var(--info-line); box-shadow: 0 0 0 3px var(--info-wash); }
+/* One-line value (a chat's name): no tall writing area. */
+.ted-one .ted-in, body.kb-open .ted-one .ted-in { min-height: 0; }
+.ted-one .ted-count { margin-right: auto; }
 .ted-kinds { display: flex; flex-wrap: wrap; gap: 8px; }
 .ted-kind { min-height: 36px; padding: 6px 14px; border-radius: 999px; cursor: pointer; font-family: inherit; font-size: 15px;
   border: 1px solid var(--border); background: var(--bg); color: var(--text2); }
@@ -5072,6 +5123,8 @@ div.info-body > * { margin: 0; font-size: inherit; }
 .mp-act { display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 72px; padding: 8px 4px; border: none;
   border-radius: 12px; background: none; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
 .mp-act:active { background: var(--surface-2); }
+/* 28/11/2026 (owner, Teams): one short line per action ("Ghim", not "Ghim làm quyết định" over three lines). */
+.mp-act > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-act-ic { display: inline-flex; color: var(--accent); }
 .mp-act-ic svg, .mp-act-ic .ic { width: 26px; height: 26px; }
 .mp-act.is-danger { color: var(--red, #d64545); }

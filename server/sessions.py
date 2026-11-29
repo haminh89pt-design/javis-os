@@ -202,6 +202,20 @@ CREATE TABLE IF NOT EXISTS project_repos (
 PROJECT_REPOS_MAX = 10           # repos per project: each chat of the project gets a worktree of every one
 
 # 2026-11-06: when the owner last had each chat on screen (red unread dot in every history list). Its own table for the
+# 25/11/2026: what one chat window chose for itself, beside the model pin (owner: "model và suy nghĩ của các cửa sổ
+# chat không nhảy chồng chéo sang cửa sổ chat khác"). Its own table for the same reason as session_read below: a new
+# column on `sessions` stops the qualified native trial context (improvement_trial_sql_context is hash-pinned).
+#   pinned_reasoning: the window's effort; NULL = its setting (the assistant's level, else the card's).
+#   pinned_by_owner:  1 = the owner picked `sessions.pinned_provider/model` in this window; NULL/0 = a stamp or the
+#                     assistant's model copied at creation, so an assistant's chat follows the assistant's CURRENT model.
+_PREFS_SQL = """
+CREATE TABLE IF NOT EXISTS session_prefs (
+    session_id       TEXT PRIMARY KEY,
+    pinned_reasoning TEXT,
+    pinned_by_owner  INTEGER
+);
+"""
+
 # same reason as pin_order above: a `read_at` column on `sessions` would stop the qualified native trial context.
 # A chat without a row was never read: any reply in it is unread.
 _READ_SQL = """
@@ -724,6 +738,7 @@ class SessionStore:
             had_read = self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_read'").fetchone()
             self._conn.executescript(_READ_SQL)
+            self._conn.executescript(_PREFS_SQL)
             if not had_read:
                 # Chats from before the upgrade count as read, so the history does not light up all at once.
                 self._conn.execute("INSERT OR IGNORE INTO session_read(session_id, read_at) "
@@ -1087,10 +1102,16 @@ class SessionStore:
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         rows = self._read("SELECT s.*, COALESCE(c.input_tokens,0) AS last_context_input_tokens, "
-                          "COALESCE(c.provider,'') AS last_context_provider FROM sessions s "
-                          "LEFT JOIN subscription_request_context c ON c.session_id=s.id WHERE s.id = ?",
+                          "COALESCE(c.provider,'') AS last_context_provider, "
+                          "COALESCE(p.pinned_reasoning,s.pinned_reasoning) AS merged_reasoning, p.pinned_by_owner AS pinned_by_owner FROM sessions s "
+                          "LEFT JOIN subscription_request_context c ON c.session_id=s.id "
+                          "LEFT JOIN session_prefs p ON p.session_id=s.id WHERE s.id = ?",
                           (session_id,))
-        return dict(rows[0]) if rows else None
+        if not rows:
+            return None
+        row = dict(rows[0])
+        row["pinned_reasoning"] = row.pop("merged_reasoning")
+        return row
 
     def pop_last_message(self, session_id: str, role: str, content: Optional[str] = None) -> bool:
         """Xoá tin CUỐI của phiên nếu nó đúng vai (và đúng nội dung, khi có truyền).
@@ -1682,6 +1703,36 @@ class SessionStore:
             tuple(params + skip_params + [max(1, min(int(limit or 20), 50))]))
         return [dict(r) for r in rows]
 
+    def channel_unread(self, brain: Any, prefixes: Tuple[str, ...] = ("agent:", "workflow:"), skip: Any = None,
+                       cap: int = 99) -> Dict[str, Dict[str, int]]:
+        """{channel: {"chats": unread chats, "n": unread replies (at most `cap`)}} for the chats whose channel starts
+        with one of `prefixes`, archived ones left out. 2026-11-27 (owner: the dot hides in an assistant's history and
+        nothing says which assistant): the count on an assistant's row is built from the very dots of its history rows
+        (UNREAD_SQL, each chat's own read mark), not from a separate per-assistant read mark that opening ANY of its
+        chats cleared. `skip`: chats still running or open on screen (_skip_sql), the same ones the history leaves dotless."""
+        prefixes = tuple(p for p in (prefixes or ()) if p)
+        if not prefixes:
+            return {}
+        skip_sql, skip_params = _skip_sql(skip)
+        cond, bparams = loc_brain(brain)
+        pre = " OR ".join("s.channel LIKE ?" for _ in prefixes)
+        rows = self._read(
+            "SELECT s.id, s.channel, COALESCE((SELECT r.read_at FROM session_read r WHERE r.session_id = s.id), 0) AS ra "
+            f"FROM sessions s WHERE s.archived = 0 AND ({pre}) AND {UNREAD_SQL} = 1"
+            + (f" AND {cond}" if cond else "") + skip_sql,
+            [p + "%" for p in prefixes] + list(bparams) + skip_params)
+        cap = max(1, int(cap))
+        out: Dict[str, Dict[str, int]] = {}
+        for r in rows:
+            got = out.setdefault(str(r["channel"]), {"chats": 0, "n": 0})
+            got["chats"] += 1
+            if got["n"] >= cap:
+                continue
+            c = self._read("SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE session_id = ? AND role = 'assistant' "
+                           "AND ts > ? LIMIT ?)", (r["id"], float(r["ra"] or 0), cap))
+            got["n"] = min(cap, got["n"] + max(1, int(c[0][0] or 0) if c else 1))
+        return out
+
     def count_unread(self, brain: Any = None, project: Optional[str] = None, skip: Any = None) -> int:
         """Unread chats of the Chat page's history (archived ones left out), optionally in one project or, with
         `project="none"`, in no project. Feeds the dot on "Chưa xếp nhóm" in the project picker (2026-11-20).
@@ -1741,20 +1792,25 @@ class SessionStore:
         sql += " GROUP BY channel"
         return {r["channel"]: float(r["m"] or 0) for r in self._read(sql, tuple(params))}
 
-    def agent_activity(self, brain: Any, since: Dict[str, float], cap: int = 99) -> Dict[str, Dict[str, float]]:
+    def agent_activity(self, brain: Any, since: Dict[str, float], cap: int = 99,
+                       count: bool = True) -> Dict[str, Dict[str, float]]:
         """0.205.0, private partner chats: {slug: {"n": partner messages after since[slug] (at most `cap`), "last_at": the
         newest message of any side}} over every `agent:<slug>` chat of this brain. `last_at` reads the messages, not
-        sessions.updated_at, which also moves on a rename or an archive."""
+        sessions.updated_at, which also moves on a rename or an archive. `count=False` reads only `last_at` (n is 0):
+        the unread count of a partner's row now comes from channel_unread (2026-11-27)."""
         cond, bparams = loc_brain(brain)
         extra = (" AND " + cond) if cond else ""
         out: Dict[str, Dict[str, float]] = {}
         for slug, ts in since.items():
             ch = "agent:" + str(slug)
-            rows = self._read(
-                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id "
-                f"WHERE s.channel = ?{extra} AND m.role = 'assistant' AND m.ts > ? LIMIT ?)), "
-                f"(SELECT MAX(m.ts) FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.channel = ?{extra})",
-                tuple([ch] + list(bparams) + [float(ts or 0), max(1, int(cap)), ch] + list(bparams)))
+            last_sql = f"(SELECT MAX(m.ts) FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.channel = ?{extra})"
+            if not count:
+                rows = self._read(f"SELECT 0, {last_sql}", tuple([ch] + list(bparams)))
+            else:
+                rows = self._read(
+                    "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id "
+                    f"WHERE s.channel = ?{extra} AND m.role = 'assistant' AND m.ts > ? LIMIT ?)), {last_sql}",
+                    tuple([ch] + list(bparams) + [float(ts or 0), max(1, int(cap)), ch] + list(bparams)))
             n, last = (rows[0][0], rows[0][1]) if rows else (0, 0)
             out[str(slug)] = {"n": int(n or 0), "last_at": float(last or 0)}
         return out
@@ -1807,16 +1863,9 @@ class SessionStore:
             "UPDATE sessions SET project_id = ? WHERE id = ?", (pid, session_id)))
         return True
 
-    def set_pinned_reasoning(self, session_id: str, level: Optional[str]) -> bool:
-        """Persist an ordinary tab's effort without changing its model or other tabs."""
-        if not self.get_session(session_id):
-            return False
-        self._write(lambda c: c.execute(
-            "UPDATE sessions SET pinned_reasoning = ? WHERE id = ?", (level, session_id)))
-        return True
-
     def set_pinned_model(self, session_id: str, provider: Optional[str],
-                         model: Optional[str], *, brain: Optional[str] = None) -> bool:
+                         model: Optional[str], *, brain: Optional[str] = None,
+                         by_owner: Optional[bool] = None) -> bool:
         """Ghim model riêng cho MỘT phiên (provider rỗng = gỡ ghim, phiên quay về mặc
         định chung). Cùng khuôn set_project: `brain` khác None thì tạo hàng nếu phiên
         chưa kịp tồn tại - dashboard mint id phía client, user có thể đổi model trước
@@ -1833,6 +1882,29 @@ class SessionStore:
             "UPDATE sessions SET pinned_provider = ?, pinned_model = ?, "
             "pinned_reasoning = CASE WHEN ? IS NULL THEN NULL ELSE pinned_reasoning END WHERE id = ?",
             (prov, mdl, prov, session_id)))
+        if not prov:
+            self.set_pinned_reasoning(session_id, None)
+        if by_owner is not None:   # None = a stamp: who chose the model does not change
+            flag = 1 if (by_owner and prov) else 0
+            self._write(lambda c: c.execute(
+                "INSERT INTO session_prefs(session_id, pinned_by_owner) VALUES(?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET pinned_by_owner = excluded.pinned_by_owner",
+                (session_id, flag)))
+        return True
+
+    def set_pinned_reasoning(self, session_id: str, level: Optional[str], *,
+                             brain: Optional[str] = None) -> bool:
+        """Ghim mức suy nghĩ cho MỘT phiên (rỗng = gỡ, phiên theo lại cài đặt). Cùng khuôn set_pinned_model."""
+        lv = (level or "").strip() or None
+        if brain and not self.get_session(session_id):
+            self.create_session(brain=brain, session_id=session_id)
+        if not self.get_session(session_id):
+            return False
+        self._write(lambda c: c.execute("UPDATE sessions SET pinned_reasoning = ? WHERE id = ?", (lv, session_id)))
+        self._write(lambda c: c.execute(
+            "INSERT INTO session_prefs(session_id, pinned_reasoning) VALUES(?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET pinned_reasoning = excluded.pinned_reasoning",
+            (session_id, lv)))
         return True
 
     # ── projects (nhóm hội thoại) ──
@@ -2343,6 +2415,7 @@ class SessionStore:
         def _del(c):
             c.execute("DELETE FROM pin_order WHERE session_id = ?", (session_id,))   # 0.454.0
             c.execute("DELETE FROM session_read WHERE session_id = ?", (session_id,))
+            c.execute("DELETE FROM session_prefs WHERE session_id = ?", (session_id,))
             c.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         self._write(_del)
 
@@ -2408,6 +2481,23 @@ class SessionStore:
 
     def clear_last_context_input_tokens(self, session_id: str, provider: str = "codex") -> None:
         self._write(lambda c: subscription_context_store.clear(c, session_id, provider))
+
+    def reply_activity(self, session_id: str) -> Tuple[float, int]:
+        """(time of the newest assistant message, characters of user and assistant text) of a conversation.
+
+        What the cold-cache rule (compaction.cold_cache_rotates) needs to decide without loading the transcript: how
+        long the thread has been idle, and how large a fresh thread seeded from the transcript would be. One indexed
+        aggregate, so it stays cheap on a chat with thousands of messages."""
+        rows = self._read(
+            "SELECT MAX(CASE WHEN role = 'assistant' THEN ts END), "
+            "COALESCE(SUM(LENGTH(content)), 0) FROM messages "
+            "WHERE session_id = ? AND role IN ('user', 'assistant')",
+            (session_id,),
+        )
+        if not rows:
+            return 0.0, 0
+        last, chars = rows[0][0], rows[0][1]
+        return float(last or 0.0), int(chars or 0)
 
     def mark_thread_rotated(self, session_id: str) -> None:
         """Ghi mốc msg_count lúc vừa xoay mạch. Xem cột thread_rotated_msg ở migration."""

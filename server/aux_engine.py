@@ -48,7 +48,7 @@ CODEX = "openai-oauth"
 GROK_CLI = "grok-cli"
 ANTIGRAVITY = "antigravity-cli"
 API_PROVIDERS = ("openrouter", "openai", "gemini", "groq", "deepseek", "anthropic-api", "ollama",
-                 "ollama-local", "openai-compat", "anthropic-compat")
+                 "ollama-local", "openai-compat", "anthropic-compat", "muse")
 
 # provider -> tên trường chứa API key trong settings["model"]
 _KEY_FIELD = {
@@ -69,6 +69,9 @@ _KEY_FIELD = {
     "openai-compat": "openai_compat_key",
     # Anthropic-compatible gateway (0.254.0): usable once its base URL is set, like openai-compat.
     "anthropic-compat": "anthropic_compat_key",
+    # Muse (26/11/2026): the gateway's admin key, which may also come from the gateway's own config.json on this
+    # machine. Usable once the card is connected (`muse_on`), see `api_key_for`.
+    "muse": "muse_key",
 }
 
 # mode của Javis -> sandbox của Codex CLI. Bản đồ thật nằm ở `claude_cli.codex_sandbox_cho_mode`
@@ -93,6 +96,22 @@ _AUTH_FINAL_MAX = 400   # câu lỗi đăng nhập luôn ngắn; final dài là 
 # Providers signed in as the Models page counts them, `fn(settings) -> [id, ...]` (main._routing_connected_ids, set by
 # main at import). None when this module runs alone: the chain then follows the saved order only, as before 2026-11-22.
 CONNECTED_IDS = None
+
+# Effort of one Codex / Grok Build / Antigravity link, `fn(engine, provider, level)` (main._link_effort, set by main at
+# import). 25/11/2026: those links ran at the CLI's own default whatever effort the step asked for (an assistant's own
+# level, or a fallback card's setting). None when this module runs alone: such links keep their default, as before.
+LINK_EFFORT = None
+
+
+def _apply_link_effort(engines, prov: str, level: str):
+    if LINK_EFFORT is None or not level or level == "off":
+        return engines
+    for e in engines:
+        try:
+            LINK_EFFORT(e, prov, level)
+        except Exception as ex:  # noqa: BLE001 - a depth setting must never cost the link
+            print(f"[aux] effort {prov}/{level}: {type(ex).__name__}: {ex}", file=sys.stderr)
+    return engines
 
 
 def final_loi_dang_nhap(text: str) -> bool:
@@ -342,6 +361,9 @@ def api_key_for(provider: str, settings: dict = None) -> str:
         return (m.get(field) or "none") if (m.get("openai_compat_base") or "").strip() else ""
     if provider == "anthropic-compat":
         return (m.get(field) or "none") if (m.get("anthropic_compat_base") or "").strip() else ""
+    if provider == "muse":
+        import muse
+        return (muse.admin_key(m) or "none") if muse.connected(m) else ""
     if provider == "ollama-local":
         # Ollama at home has no auth: an empty key is normal. Same placeholder as the chat path (main.py, the key of a
         # routed provider) and `ollama_local_chat_with_mcp`. Before this, `_ApiAuxEngine` read "" as "no key", so a
@@ -406,6 +428,12 @@ def availability(spec: dict, settings: dict = None) -> tuple:
         s = settings if settings is not None else cfgmod.read_settings()
         if not (s.get("model", {}) or {}).get("anthropic_compat_base"):
             return False, "Chưa đặt Base URL cho Anthropic Compatible - vào trang Models."
+        return True, ""
+    if prov == "muse":
+        import muse
+        s = settings if settings is not None else cfgmod.read_settings()
+        if not muse.connected(s.get("model", {}) or {}):
+            return False, "Muse chưa kết nối - vào trang Models, dán cookie một tài khoản Muse."
         return True, ""
     if prov in API_PROVIDERS:
         if not api_key_for(prov, settings):
@@ -538,7 +566,8 @@ class _ApiAuxEngine:
                   "ollama": eng.ollama_chat_with_mcp,
                   "ollama-local": eng.ollama_local_chat_with_mcp,
                   "openai-compat": eng.openai_compat_chat_with_mcp,
-                  "anthropic-compat": eng.anthropic_compat_chat_with_mcp}[self.provider]
+                  "anthropic-compat": eng.anthropic_compat_chat_with_mcp,
+                  "muse": eng.muse_chat_with_mcp}[self.provider]
             # Việc nền có tool là việc CỦA CHỦ (task, loop, workflow, team), nên chạy với trần vòng của
             # chủ (mặc định 500) chứ không phải trần 30 của bot nói chuyện với khách. Trước 05/11/2026
             # việc nền bằng API key dừng ở vòng 30: điền Google Sheet, dựng video đều đứt giữa chừng.
@@ -553,7 +582,8 @@ class _ApiAuxEngine:
                   "ollama": eng.ollama_stream,
                   "ollama-local": eng.ollama_local_stream,
                   "openai-compat": eng.openai_compat_stream,
-                  "anthropic-compat": eng.anthropic_compat_stream}[self.provider]
+                  "anthropic-compat": eng.anthropic_compat_stream,
+                  "muse": eng.muse_stream}[self.provider]
             stream = fn(key, self.model, messages, self.reasoning)
 
         # Đường API sinh "text" theo mảnh; việc nền chỉ đọc "final" nên gom lại rồi phát MỘT lần.
@@ -1356,18 +1386,18 @@ def _links_for_step(step: dict, cli, mode, tag, codex_profile, settings, claude_
         return []
     try:
         if prov == CODEX:
-            return _per_account(CODEX, _build_codex(sp, cli, mode, tag, codex_profile), settings,
-                                lambda: _build_codex(sp, cli, mode, tag, codex_profile))
+            return _apply_link_effort(_per_account(CODEX, _build_codex(sp, cli, mode, tag, codex_profile), settings,
+                                                   lambda: _build_codex(sp, cli, mode, tag, codex_profile)), prov, level)
         if prov == GROK_CLI:
-            return _per_account(GROK_CLI, _build_grok(sp, cli, mode, tag), settings,
-                                lambda: _build_grok(sp, cli, mode, tag))
+            return _apply_link_effort(_per_account(GROK_CLI, _build_grok(sp, cli, mode, tag), settings,
+                                                   lambda: _build_grok(sp, cli, mode, tag)), prov, level)
         if prov == ANTIGRAVITY:
-            return [_build_antigravity(sp, cli, mode, tag)]
+            return _apply_link_effort([_build_antigravity(sp, cli, mode, tag)], prov, level)
         if prov in API_PROVIDERS:
             s = settings if settings is not None else cfgmod.read_settings()
             m = s.get("model", {}) or {}
             field = _KEY_FIELD.get(prov, "")
-            accs = ([] if prov in ("openai-compat", "anthropic-compat", "ollama-local")
+            accs = ([] if prov in ("openai-compat", "anthropic-compat", "ollama-local", "muse")
                     else model_routing.usable_accounts(m, prov, field))
             mk = lambda key="", acc="": _ApiAuxEngine(   # noqa: E731
                 provider=prov, model=sp["model"], system_prompt=getattr(cli, "system_prompt", None),
@@ -1391,7 +1421,8 @@ def swap(cli, mode: str = None, tag: str = None, spec: dict = None,
     """Engine Claude đã dựng -> ROUTER việc nền (0.350.0, docs/dev/2026-10-model-routing-spec.md part 2.4).
 
     Order: the background model (or `spec`, e.g. an assistant's own model) -> fallback 1, 2, ... of the Models page
-    usage order, each on the model picked on its card -> MAIN last, on its starting config. An API card contributes
+    usage order, each on the model picked on its card. 25/11/2026: the usage order is walked from the top (MAIN, then
+    fallback 1, 2, ...), each card at its own model and effort; MAIN used to come last. An API card contributes
     one link per usable key. The chain is the same at every permission level: a link that already called a tool and
     then broke stops the chain (_FallbackChain), so nothing is sent twice. Before 0.350.0 the chain was fixed
     (Claude, the main brain, OpenRouter free) and `full` jobs had none.

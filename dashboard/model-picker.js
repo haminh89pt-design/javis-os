@@ -35,6 +35,10 @@
   let pinBroken = false;   // phiên có ghim nhưng ghim HỎNG (provider mất key) - server đang chạy mặc định chung
   let pinLimited = 0;      // 0.285.0: the pinned plan is out of quota until this epoch; the chat runs on the main model
   let pinSid = null;       // phiên mà sessionPin đang nói về (chống vẽ nhầm khi đổi phiên nhanh)
+  // An assistant's chat (owner, 26/11/2026: "mỗi agent có ghim riêng khi chat"): where its model comes from. "window" =
+  // picked in this window, "agent_chat" = the assistant's chat pin (the last model picked in any chat with it),
+  // "agent" = the model in the assistant's settings, "" = the main model. Background work only ever uses "agent".
+  let pinSource = "";
   let pendingPin = null;   // model chọn khi CHƯA có phiên (chat trống) - áp ngay khi mint id
   let pinRead = 0;          // invalidate reads started before a model selection or chat switch
   let pinBrain = null;
@@ -92,14 +96,8 @@
   // (Models page) only seeds tabs that never set one. The server ignores a tab level while a card other than the
   // tab's pinned one answers, so the chip shows that card's own level then.
   const tabEffUsable = () => !(route && route.fallback && sessionPin);
-  const shownEffort = () => {
-    if (agentEff) return agentEff.level;
-    if (tabEffUsable()) {
-      const own = curSid() ? sessionEff : pendingEff;
-      if (own) return own;
-    }
-    return onFallback() ? route.reasoning : state.reasoning;
-  };
+  const shownEffort = () => (onFallback() ? route.reasoning : sessionEff || pendingEff
+    || (agentEff ? agentEff.level : state.reasoning));
 
   async function saveModel(patch) {
     const fd = new FormData();
@@ -108,12 +106,11 @@
     try { await fetch("/settings", { method: "POST", body: fd }); } catch (e) {}
   }
 
-  async function saveAgentEffort(slug, level) {
+  async function pinEffort(sid, level) {
     const fd = new FormData();
-    fd.append("level", level);
-    fd.append("brain", curBrain() || "brain");
-    try { await fetch(`/agents/${encodeURIComponent(slug)}/reasoning`, { method: "POST", body: fd }); } catch (e) {}
-    try { window.dispatchEvent(new CustomEvent("javis:agent-reasoning", { detail: { slug: slug, level: level } })); } catch (e) {}
+    fd.append("level", level || "");
+    fd.append("brain", curBrain());
+    try { await fetch(`/sessions/${encodeURIComponent(sid)}/reasoning`, { method: "POST", body: fd }); } catch (e) {}
   }
 
   async function saveSessionEffort(sid, level) {
@@ -200,11 +197,14 @@
       pinBroken = !!(d && d.pinned_provider && d.pin_ok === false);
       pinLimited = (d && d.pin_limited_until) || 0;
       // 0.193.0: in an assistant's chat the effort chip shows and sets that assistant's own level (default medium).
-      agentEff = d && d.agent_slug ? { slug: d.agent_slug, level: d.agent_reasoning || "medium" } : null;
-      sessionEff = (d && !d.agent_slug && d.pinned_reasoning) || "";
+      // 27/11/2026: `pinned` = the level comes from the assistant's chat pin (the last level picked in a chat with it).
+      agentEff = d && d.agent_slug ? { slug: d.agent_slug, level: d.agent_reasoning || "medium",
+                                       pinned: !!d.agent_reasoning_pinned } : null;
+      pinSource = (d && d.pin_source) || "";
+      sessionEff = (d && d.pinned_reasoning) || null;
       sessionPin = (d && d.pinned_provider && !pinBroken)
         ? { provider: d.pinned_provider, model: d.pinned_model || "" } : null;
-    } catch (e) {}
+    } catch (e) { if (pinSid === sid) { sessionPin = null; pinBroken = false; pinLimited = 0; agentEff = null; pinSource = ""; sessionEff = null; setRoute(null); } }
   }
 
   // FALLBACK_BEGIN
@@ -295,7 +295,9 @@
       mt.textContent = fb ? chipLabel({ provider: fb.provider, model: fb.model }, runP) : chipLabel(eff, p);
       mt.title = fb ? fallbackTitle(fb, state.providers.find((x) => x.id === fb.selected_provider), runP)
         : (p ? p.label + " · " + (eff.model || defText(eff.provider)) + "\n" : "") + (sessionPin
-        ? window.t(agentEff && agentEff.slug === "javis-core" ? "mpick.core_pin_title" : "mpick.pin_title")
+        ? window.t(agentEff && agentEff.slug === "javis-core" ? "mpick.core_pin_title"
+          : agentEff && pinSource === "agent_chat" ? "mpick.agent_chat_pin_title"
+            : agentEff && pinSource === "agent" ? "mpick.agent_model_title" : "mpick.pin_title")
         : pinBroken
           ? window.t(pinLimited ? "mpick.pin_limited_title" : "mpick.pin_broken_title")
           : window.t("mpick.follow_default"));
@@ -401,9 +403,11 @@
     let html = await window.JavisModelList.render(o);
     if (luot !== luotVe || pop.hidden) return;
     // An assistant's chat with its own model: one row to go back to following the main chat's model (0.285.0).
-    if (agentEff && (sessionPin || pinBroken)) {
+    // 27/11/2026: in a partner's chat it also shows when only the thinking level is pinned, and it brings back both.
+    if (agentEff && (pinBroken || (agentEff.slug === "javis-core" ? sessionPin
+      : (sessionPin && (pinSource === "window" || pinSource === "agent_chat")) || sessionEff || agentEff.pinned))) {
       html = '<button type="button" class="mb-follow">' + (typeof ic === "function" ? ic("rotate-cw") : "") + " " +
-        window.t("mpick.follow_main") + "</button>" + html;
+        window.t(agentEff.slug === "javis-core" ? "mpick.follow_main" : "mpick.follow_agent") + "</button>" + html;
     }
     // Ô tìm đang được gõ thì giữ con trỏ ở đó sau khi vẽ lại. Mới MỞ bảng thì chỉ tự focus
     // trên máy có bàn phím thật: trên điện thoại focus là bật bàn phím ảo che nửa bảng, người
@@ -449,14 +453,6 @@
   // Where the slider's level goes: the assistant's own level, the fallback card's own effort while one answers (its card
   // on the Models page; the chosen card's stays as it was), else the chosen card's.
   async function saveEffort(v) {
-    if (agentEff) { agentEff.level = v; renderBar(); await saveAgentEffort(agentEff.slug, v); return; }
-    if (tabEffUsable()) {
-      // An ordinary tab: its own level only. Nothing global changes, so no other tab or brain follows it.
-      const sid = curSid();
-      if (sid) { sessionEff = v; renderBar(); await saveSessionEffort(sid, v); }
-      else { pendingEff = v; renderBar(); }
-      return;
-    }
     if (onFallback()) {
       const pid = route.provider;
       route.reasoning = v; renderBar();
@@ -464,7 +460,10 @@
       await loadState(); renderBar();   // that card may be MAIN, whose effort is the chat's main level
       return;
     }
-    state.reasoning = v; renderBar(); await saveModel({ reasoning: v });
+    // 25/11/2026: this window only. The Models page, the assistant's file and every other chat stay as they are.
+    const sid = curSid();
+    if (sid) { sessionEff = v; pendingEff = null; renderBar(); await pinEffort(sid, v); }
+    else { pendingEff = v; renderBar(); }
   }
 
   // Effort chip (0.153.0): split from the model picker, opens a small popover with a slider.
@@ -857,6 +856,7 @@
       // (server `_chat_provider_for_session`). Showing the main model as pinned here made an unpinned Core chat look
       // pinned, and then "change" when the main model changed (owner, 04/11/2026).
       if (agentEff && agentEff.slug === "javis-core" && pinSid === sid) return;
+      if (pendingPin) return;   // claimPending pins the model picked before the first message
       sessionPin = { provider: state.main.provider, model: state.main.model };
       pinBroken = false; pinSid = sid;
       renderBar();
