@@ -1038,8 +1038,8 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
     --topbar-h: calc(46px + env(safe-area-inset-top, 0px));
   }   /* header thấp hơn trên mobile nhưng vẫn chừa tai thỏ khi chạy full-screen */
 
-  /* Phone header: menu, bell and the + button only (the model chip stays in the composer since 2026-11-09). */
-  .nav-toggle-btn, .new-chat-btn { display: inline-flex; }
+  /* Phone header: menu, bell, brain picker, Model and Chat shortcuts (the model chip stays in the composer since 2026-11-09). */
+  .nav-toggle-btn { display: inline-flex; }
   /* Nút menu nổi ở mép trái phía trên thanh nhập (tầm ngón tay cái trên điện thoại) thay vì góc trái trên. */
   /* 2026-11-23 (owner): back in the header, first on the left (it floated above the composer for a while). */
   .nav-toggle-btn {
@@ -1062,7 +1062,6 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
   .hud-center-title { display: none; }                /* mobile: ẩn tên workspace + ngày */
   /* 2026-11-09 (owner): the model chip left the header for the composer, next to the Effort chip as on a computer. The
      header centre is empty now, so the + button pushes itself to the right edge. */
-  .hud-top .new-chat-btn { margin-left: 0; }
   /* Brain picker and Chat shortcut live in the header (mobile-chat.js): the picker takes the free middle. */
   .hud-top .navbar-brain { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; margin-left: auto; }
   .hud-top .navbar-brain .graph-select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
