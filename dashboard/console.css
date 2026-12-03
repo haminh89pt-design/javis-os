@@ -124,6 +124,7 @@ body.in-console .hud-actions { display: none; }
 /* Select Brain - dời lên navbar (header trái), dùng dropdown sẵn có (.orb-graph-ctl) */
 .hud-top .navbar-brain { position: static; z-index: auto; gap: 8px; }
 .hud-top .navbar-brain .graph-select { max-width: 200px; }
+#headerNewConversation { flex: none; }
 /* Icon bộ não đứng trước dropdown chọn brain - đi theo khối .navbar-brain kể cả
    khi mobile-chat.js dời cả khối vào rail, nên không cần rule riêng cho mobile. */
 .navbar-brain .brain-select-ico { color: var(--accent); font-size: 17px; }
@@ -1060,9 +1061,7 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
   .hud-top #themeToggle, .hud-top #soundToggle, .hud-top #studioOpenBtn,
   .hud-top #settingsBtn, .hud-top #ttsToggle, .hud-top #resetBtn { display: none; }
   .hud-center-title { display: none; }                /* mobile: ẩn tên workspace + ngày */
-  /* 2026-11-09 (owner): the model chip left the header for the composer, next to the Effort chip as on a computer. The
-     header centre is empty now, so the + button pushes itself to the right edge. */
-  /* Brain picker and Chat shortcut live in the header (mobile-chat.js): the picker takes the free middle. */
+  /* On phones, mobile-chat.js moves the brain picker and its new-conversation button into the header. */
   .hud-top .navbar-brain { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; margin-left: auto; }
   .hud-top .navbar-brain .graph-select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
   .hud-top .hdr-chat-btn { display: inline-flex; flex: 0 0 auto; }

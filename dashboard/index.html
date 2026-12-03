@@ -42,7 +42,7 @@
   <link rel="stylesheet" href="/static/vendor/lucide-icons.css?v=1">
   <link rel="stylesheet" href="/static/style.css?v=187">
   <link rel="stylesheet" href="/static/pin-bar.css?v=1">
-  <link rel="stylesheet" href="/static/console.css?v=149">
+  <link rel="stylesheet" href="/static/console.css?v=150">
   <!-- Áp tông đã lưu TRƯỚC khi vẽ để không nháy tối rồi mới đổi sang sáng.
        Giá trị cũ "dim" (tông tối-nhạt, gỡ ở 0.9.250) quy về tối; theme.js sẽ ghi đè lại.
        Chưa chọn gì thì SÁNG (2026-11-05; trước đó là "auto"). Chế độ "auto" (0.74.0) tính theo khung giờ "HH:MM-HH:MM", cùng quy tắc với lightAt() trong
@@ -77,6 +77,10 @@
           <select id="graphSource" class="graph-select">
             <option value="brain">Brain Default</option>
           </select>
+          <button class="hud-icon-btn" id="headerNewConversation" type="button"
+                  title="Hội thoại mới" aria-label="Hội thoại mới" data-i18n-title="top.new_chat" data-i18n-aria="top.new_chat">
+            <i data-ic="plus" aria-hidden="true"></i>
+          </button>
           <!-- New, rename, delete and "outside folder" live inside the brain picker panel now (brain-picker.js, 2026-11-09).
                This hidden button stays only because app.js opens the outside-folder browser from its click. -->
           <button class="graph-folder-btn" id="pickFolderBtn" hidden tabindex="-1" aria-hidden="true"><i data-ic="folder-open"></i></button>
@@ -162,8 +166,6 @@
               <path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 4v5h5"/>
             </svg>
           </button>
-          <!-- The phone-only + (#newChatBtn) is gone (owner 2026-11-28): few people found it, and a new conversation is
-               one tap away in the conversation drawer of the Chat and Assistants pages. The bell takes its right corner. -->
         </div>
       </div>
     </header>
@@ -1283,7 +1285,7 @@
   <script src="/static/login-vault.js?v=3"></script>
   <!-- messenger-connect.js loads with the lazy group "packs" (2026-11-23): only the Connections page draws it. -->
   <script src="/static/voice-catalog.js?v=1"></script>
-  <script src="/static/console.js?v=218"></script>
+  <script src="/static/console.js?v=219"></script>
   <script src="/static/mobile-chat.js?v=22"></script>
   <script src="/static/brain-view.js?v=1"></script>
   <script src="/static/push.js?v=5"></script>

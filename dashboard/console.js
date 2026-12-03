@@ -11498,6 +11498,17 @@
 
   function boot() {
     document.body.classList.add("has-rail");
+    const newConversation = document.getElementById("headerNewConversation");
+    if (newConversation) newConversation.addEventListener("click", () => {
+      window.JavisNav.go("chat");
+      if (Alpine.store("nav").active !== "chat") return;
+      window.JavisSessions.new();
+      const input = document.querySelector("#chatPage #chatInput");
+      if (input && document.activeElement !== input) {
+        // The chat view may still be hidden during the Alpine page transition.
+        Alpine.nextTick(() => { if (input.closest("#chatPage")) input.focus(); });
+      }
+    });
     // Áp lại trạng thái thu gọn panel Vault ĐÃ LƯU ngay lúc tải trang (nút bấm gắn trong
     // _vtWire, nhưng chờ tới đó mới áp thì panel nháy to rồi mới thu).
     try { if (localStorage.getItem("javis_vault_thu") === "1") document.body.classList.add("vault-thu"); } catch (e) {}
