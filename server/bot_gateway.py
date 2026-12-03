@@ -100,11 +100,14 @@ def ten_tool(txt, human: bool = False) -> str:
     return nhan_ngan(m.group(1), human=human) if m else ""
 
 
-# Owner, issue #1893 (2026-11-27): the tool trail under every answer clutters a phone chat for someone who only logs a
-# meal. One switch for every owner chat channel (settings.chat.tool_trace, default on), read through this hook, which
-# main.py points at the settings. Customer-facing bots never show a trail, whatever the switch says.
+# Issue #1893 (2026-11-27): the tool trail under every answer clutters a phone chat for someone who only logs a meal.
+# One switch for every owner chat channel (settings.chat.tool_trace), read through this hook, which main.py points at
+# the settings. Customer-facing bots never show a trail, whatever the switch says.
+# 2026-12-01: OFF unless the owner turns it on. Owners kept finding the line under every phone answer after the switch
+# shipped default-on, and on Zalo the underscores in tool names turned into italics. The progress area of the web chat
+# still shows every tool; the trail is an opt-in for owners who want that on their phone too.
 def _trace_default() -> bool:
-    return True
+    return False
 
 
 trace_on = _trace_default
@@ -127,8 +130,8 @@ def with_trace(reply, tools, giay) -> str:
 def trace_wanted() -> bool:
     try:
         return bool(trace_on())
-    except Exception:  # noqa: BLE001 - a broken settings read keeps the default
-        return True
+    except Exception:  # noqa: BLE001 - a broken settings read keeps the default (off)
+        return False
 
 
 def dong_vet(tools, giay) -> str:
@@ -179,6 +182,26 @@ def noi_tin(texts):
         giu.append(t)
         tong += len(t)
     return "\n".join(reversed(giu))
+
+
+# What one message's meta says about the WHOLE conversation (the ad a customer tapped, the post a comment sits under).
+# Messages gathered into one turn keep only the last one's meta, so these are carried over from the earlier ones.
+CONVERSATION_META_KEYS = ("ad", "conversation_metadata")
+
+
+def merge_meta(old, new):
+    """`new` (the latest message's meta), plus the conversation-wide keys only an earlier gathered message carried.
+    Review of 2026-11-29: a customer who tapped an ad and wrote again within the quiet wait lost the ad card."""
+    if not isinstance(old, dict) or not old:
+        return new
+    if not isinstance(new, dict) or not new:
+        return old
+    out = dict(new)
+    if old.get("ad") and not out.get("ad"):
+        out["ad"] = old["ad"]
+    if isinstance(old.get("conversation_metadata"), dict) and old["conversation_metadata"]:
+        out["conversation_metadata"] = {**old["conversation_metadata"], **(out.get("conversation_metadata") or {})}
+    return out
 
 
 GATHER_MAX_TEXTS = 20   # messages gathered while waiting for a customer to finish (noi_tin trims by characters)
@@ -317,7 +340,7 @@ class HangLuot:
                     # Still waiting for this customer to finish (issue #1873): the message joins the same turn.
                     if len(g["texts"]) < GATHER_MAX_TEXTS:
                         g["texts"].append(str(text or ""))
-                    g["meta"] = meta or g["meta"]
+                    g["meta"] = merge_meta(g["meta"], meta)
                     g["last"] = time.monotonic()
                     return
                 # Người thật đang gõ dở mà nghe thêm một câu thì đọc nốt rồi trả lời một thể,
@@ -340,7 +363,7 @@ class HangLuot:
         luôn nằm ở đó, phần đuôi thường là sốt ruột nhắn thêm.
         """
         o = self._cho.setdefault(chat, {"texts": [], "meta": meta})
-        merged_meta = dict(meta or o.get("meta") or {})
+        merged_meta = dict(merge_meta(o.get("meta"), meta) or {})
         if len(o["texts"]) >= 1:
             merged_meta["_burst"] = True
         o["meta"] = merged_meta
@@ -370,7 +393,7 @@ class HangLuot:
         the turn that runs right after this one (`_turn` puts the unread rest back in the queue)."""
         sid = self._steer_sid(chat)
         if steer_inbox.INBOX.put(sid, text) is not None:
-            self._steer_meta[chat] = meta
+            self._steer_meta[chat] = merge_meta(self._steer_meta.get(chat), meta)
             live = steer_inbox.INBOX.live(sid)
         else:
             self._xep_hang(chat, text, meta)   # the turn has not opened its inbox yet, or too many are waiting

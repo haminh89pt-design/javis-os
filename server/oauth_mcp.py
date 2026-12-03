@@ -123,20 +123,31 @@ def _meta_token_error(tk, redirect_uri=""):
         f"Admin/Developer/Tester of the app; (3) the App ID + App Secret are pasted correctly.")
 
 
-async def _meta_longlive(token_endpoint, client_id, client_secret, token):
-    """Đổi token ngắn hạn (~1-2h) → dài hạn (~60 ngày) qua fb_exchange_token. Trả dict token hoặc None."""
+async def _meta_longlive_detail(token_endpoint, client_id, client_secret, token):
+    """Short-lived token (~1-2 h) to a long-lived one (~60 days) via fb_exchange_token.
+    Returns (token dict, "") or (None, Meta's reason) so a failed exchange can be shown, not hidden (#1926)."""
     if not (token_endpoint and client_id and client_secret and token):
-        return None
+        return None, localefmt.chu("thiếu App ID, App secret hoặc mã", "App ID, App secret or token missing")
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.get(token_endpoint, params={
                 "grant_type": "fb_exchange_token", "client_id": client_id,
                 "client_secret": client_secret, "fb_exchange_token": token})
         d = r.json()
-        return d if isinstance(d, dict) and d.get("access_token") else None
+        if isinstance(d, dict) and d.get("access_token"):
+            return d, ""
+        e = (d or {}).get("error") if isinstance(d, dict) else None
+        reason = (e or {}).get("message") if isinstance(e, dict) else ""
+        return None, str(reason or json.dumps(d, ensure_ascii=False)[:200])
     except Exception as e:
         print(f"[oauth meta longlive] {e}", file=sys.stderr)
-        return None
+        return None, f"{type(e).__name__}: {e}"
+
+
+async def _meta_longlive(token_endpoint, client_id, client_secret, token):
+    """Same exchange, token dict or None (the silent renewal in `_refresh`)."""
+    d, _ = await _meta_longlive_detail(token_endpoint, client_id, client_secret, token)
+    return d
 
 
 def _prm_candidates(url):
@@ -340,12 +351,25 @@ async def _discover(url):
 # (`blocked_scopes`, ghi lúc nhận invalid_scope) bị bỏ ở mọi nguồn; `scope_omit` = không gửi scope nào.
 # #1343: a connection set to read-only (`perm` "readonly") does not ask for the write scope the menu offers (impact.com:
 # `mcp:read`, `mcp:write`), so the provider itself refuses writes; the hub's tool-name check stays the main guard.
-# Only names ending in "write" are dropped, and only when a scope other than a sign-in one (openid, profile, email,
-# offline_access) is left, so a server whose only working scope is a write one still signs in. Other spellings
-# (`repo`, `Mail.ReadWrite`, `mcp:admin`) are not touched. Raising the connection above read-only later needs a new
-# sign-in for the write scope; nothing flags that yet.
-_WRITE_SCOPE = re.compile(r"(?:^|[:._/])write$", re.IGNORECASE)
+# Two rules drop a scope at read-only, and only when a scope other than a sign-in one (openid, profile, email,
+# offline_access) is left, so a server whose only working scope is a write one still signs in:
+#   1. its last segment is a write verb (`write`, `trade`, `manage`, `admin`, `delete`, `send`, `publish`, `transfer`,
+#      `withdraw`). Telegram Wallet's MCP offers `perps.trade` next to `perps.readonly`; ending in "write" alone let the
+#      trading scope through on a read-only connection.
+#   2. it shares a prefix with a read-marked scope (`perps.readonly` next to `perps.execute`): the provider named the
+#      read flavour of that family, so the other members are its write side.
+# Scopes outside both rules (`repo`, `Mail.ReadWrite`, `rewrite_rules`) are kept: guessing wrong would break a tool.
+# Raising the connection above read-only later needs a new sign-in for the write scope; nothing flags that yet.
+_WRITE_SCOPE = re.compile(
+    r"(?:^|[:._/])(?:write|trade|trading|manage|admin|delete|send|publish|transfer|withdraw)$", re.IGNORECASE)
+_READ_SCOPE = re.compile(r"(?:^|[:._/])(?:read|readonly|read_only|read-only)$", re.IGNORECASE)
+_SCOPE_TAIL = re.compile(r"[:._/][^:._/]*$")
 _SIGN_IN_SCOPES = {"openid", "profile", "email", "offline_access"}   # sign-in only, no tool works with these alone
+
+
+def _scope_family(scope):
+    """`perps.readonly` -> `perps`; a scope with no separator has no family."""
+    return _SCOPE_TAIL.sub("", scope) if _SCOPE_TAIL.search(scope) else ""
 
 
 def _pick_scopes(md, ent, perm=None):
@@ -357,7 +381,10 @@ def _pick_scopes(md, ent, perm=None):
         if source:
             picked = [str(x) for x in source if str(x).strip() and str(x) not in blocked]
             if perm == "readonly":
-                read_only = [x for x in picked if not _WRITE_SCOPE.search(x)]
+                read_families = {_scope_family(x) for x in picked if _READ_SCOPE.search(x)} - {""}
+                read_only = [x for x in picked if not _WRITE_SCOPE.search(x)
+                             and (_READ_SCOPE.search(x) or x.lower() in _SIGN_IN_SCOPES
+                                  or _scope_family(x) not in read_families)]
                 if any(x.lower() not in _SIGN_IN_SCOPES for x in read_only):
                     return read_only
             return picked
@@ -409,13 +436,16 @@ def _scope_bi_tu_choi(desc):
 _SCOPE_THU_LAI = 2   # tự bỏ phạm vi bị từ chối rồi mở lại trang đăng nhập tối đa ngần ấy lần, tránh vòng lặp
 
 
-async def start_auth(conn_id, redirect_uri, _retry=0):
+async def start_auth(conn_id, redirect_uri, _retry=0, after=None):
     """Bắt đầu OAuth cho 1 connection. Trả {ok, url?} hoặc {ok:False, error}.
 
     2 nhánh:
     - EXPLICIT (connector.auth khai authorize_url + token_url, vd Google): dùng cấu hình khai
       sẵn + client_id/secret user tự tạo (BYO). Dành cho provider KHÔNG hỗ trợ DCR như Google.
-    - DISCOVERY (còn lại, vd Meta): tự tìm metadata + tự đăng ký client (DCR) như chuẩn MCP."""
+    - DISCOVERY (còn lại, vd Meta): tự tìm metadata + tự đăng ký client (DCR) như chuẩn MCP.
+
+    `after`: what the callback does once the token is in, `{"enable": bool, "chat": "web:<sid>", "brain": str}`. A
+    sign-in link sent in chat carries it, so the connection switches itself on and the chat that asked hears back."""
     conn = _conn(conn_id)
     if not conn:
         return {"ok": False, "error": localefmt.chu("Kết nối không tồn tại", "Connection does not exist")}
@@ -530,7 +560,8 @@ async def start_auth(conn_id, redirect_uri, _retry=0):
     _pending[state] = {"conn_id": conn_id, "verifier": verifier, "token_endpoint": token_endpoint,
                        "client_id": client_id, "client_secret": client_secret,
                        "redirect_uri": redirect_uri, "provider": provider, "ts": now,
-                       "discovery": not explicit, "retry": _retry, "resource": resource}
+                       "discovery": not explicit, "retry": _retry, "resource": resource,
+                       "after": dict(after or {})}
     q = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "state": state}
     if not is_meta:                   # Meta classic flow KHÔNG dùng PKCE (client_secret đủ)
         q["code_challenge"] = challenge
@@ -554,6 +585,40 @@ async def start_auth(conn_id, redirect_uri, _retry=0):
     store[conn_id] = ent
     _save(store)
     return {"ok": True, "url": authorize_endpoint + "?" + urllib.parse.urlencode(q)}
+
+
+# A self-added (custom) connection that answers 401 is usually an OAuth server: the form and the chat tool both used to
+# stop at "check your key". These two pieces let both offer the sign-in instead.
+async def offers_sign_in(url):
+    """True when the MCP `url` publishes OAuth metadata Javis can sign in with (mcp_probe)."""
+    try:
+        return bool(await _discover(url))
+    except Exception:
+        return False
+
+
+_UNAUTHORIZED = re.compile(r"\b401\b|unauthori[sz]ed", re.IGNORECASE)
+
+
+def looks_unauthorized(error):
+    """True when a connection test failed because the server wants credentials (HTTP 401)."""
+    return bool(_UNAUTHORIZED.search(str(error or "")))
+
+
+async def begin_custom_sign_in(conn_id, redirect_uri, after=None):
+    """Switch a self-added connection to OAuth and return start_auth's answer ({ok, url} or {ok: False, error}).
+
+    On failure the connection goes back to header auth unless it already holds a token, so the owner's URL and headers
+    stay as typed and the edit form opens again (same rule as /connect/oauth/start)."""
+    conn = mcp_store.get_connection(conn_id) or {}
+    if not conn:
+        return {"ok": False, "error": localefmt.chu("Kết nối không tồn tại", "Connection does not exist")}
+    previous = conn.get("auth") or "header"
+    mcp_store.update_connection(conn_id, {"auth": "oauth"})
+    res = await start_auth(conn_id, redirect_uri, after=after)
+    if not res.get("ok") and not status(conn_id).get("connected"):
+        mcp_store.update_connection(conn_id, {"auth": previous if previous != "oauth" else "header"})
+    return res
 
 
 def _email_from_id_token(idt):
@@ -587,7 +652,8 @@ async def handle_callback(state, code, error="", error_description=""):
                 ent["scope_omit"] = True   # không biết phạm vi nào sai: thử lại không xin phạm vi nào
             store[p["conn_id"]] = ent
             _save(store)
-            again = await start_auth(p["conn_id"], p["redirect_uri"], _retry=p.get("retry", 0) + 1)
+            again = await start_auth(p["conn_id"], p["redirect_uri"], _retry=p.get("retry", 0) + 1,
+                                     after=p.get("after"))
             if again.get("ok"):
                 return {"ok": False, "retry_url": again["url"], "conn_id": p["conn_id"]}
         detail = f"{error}: {error_description}" if error_description else error
@@ -605,10 +671,18 @@ async def handle_callback(state, code, error="", error_description=""):
             tk = r.json()
             if not (isinstance(tk, dict) and tk.get("access_token")):
                 return {"ok": False, "error": _meta_token_error(tk, p["redirect_uri"])}
-            # Nâng ngay lên token dài hạn ~60 ngày (short-lived chỉ 1-2h).
-            ll = await _meta_longlive(p["token_endpoint"], p["client_id"], p.get("client_secret", ""),
-                                      tk["access_token"])
-            tk = ll or tk
+            # Upgrade to the ~60-day token right away. A short-lived one lasts 1-2 h, and the Page tokens read with it
+            # die with it, so falling back to it silently made Page tools stop a few hours later with "Session has
+            # expired" (#1926). Refuse the sign-in with Meta's reason instead.
+            ll, why = await _meta_longlive_detail(p["token_endpoint"], p["client_id"], p.get("client_secret", ""),
+                                                  tk["access_token"])
+            if not ll:
+                return {"ok": False, "error": localefmt.chu(
+                    f"Facebook không cấp mã dài hạn ({why}). Mã ngắn hạn chỉ dùng được 1-2 giờ nên Javis không "
+                    f"lưu nó. Kiểm tra App secret khớp đúng app, rồi bấm Kết nối lại.",
+                    f"Facebook did not issue a long-lived token ({why}). A short-lived one lasts only 1-2 hours, so "
+                    f"Javis does not keep it. Check the App secret belongs to this app, then press Connect again.")}
+            tk = ll
         else:
             data = {"grant_type": "authorization_code", "code": code, "redirect_uri": p["redirect_uri"],
                     "client_id": p["client_id"], "code_verifier": p["verifier"]}
@@ -640,7 +714,7 @@ async def handle_callback(state, code, error="", error_description=""):
     store[p["conn_id"]] = ent
     _save(store)
     return {"ok": True, "conn_id": p["conn_id"], "first_auth": first_auth,
-            "email": _email_from_id_token(tk.get("id_token", ""))}
+            "email": _email_from_id_token(tk.get("id_token", "")), "after": p.get("after") or {}}
 
 
 async def _refresh(conn_id, ent):
@@ -780,6 +854,52 @@ def credentials_env(conn_id, mapping):
         if part in OAUTH_ENV_PARTS and isinstance(env_name, str) and env_name.strip():
             out[env_name.strip()] = parts[part]
     return out
+
+
+def renewable(ent) -> bool:
+    """Whether the end date of this sign-in should be left alone (True) or shown and reminded (False). Only Meta is
+    reminded: its ~60-day token can only be re-exchanged while still valid, often with the same end date (issue #1926
+    follow-up). Other providers either hold a refresh token or store a guessed one-hour `expires_at` (no `expires_in`
+    in their reply) that says nothing about when the sign-in really stops, so reminding them raised false alarms."""
+    return (ent or {}).get("provider") != "meta"
+
+
+def expiry_info(conn_id) -> dict:
+    """{"expires_at": seconds, "renewable": bool} of a signed-in OAuth connection, {} when not signed in. Never holds a
+    token. A renewable sign-in's `expires_at` is only its short access token (often one hour), not a date to show."""
+    ent = _load().get(conn_id) or {}
+    if not ent.get("access_token"):
+        return {}
+    return {"expires_at": float(ent.get("expires_at") or 0), "renewable": renewable(ent)}
+
+
+async def try_extend(conn_id) -> dict:
+    """Try once to push back a non-renewable expiry (Meta: fb_exchange_token while the token is still valid). Returns
+    expiry_info afterwards. Shares the per-connection lock with auth_headers so it never races a refresh."""
+    ent = _load().get(conn_id)
+    if not ent or not ent.get("access_token"):
+        return {}
+    lock = _refresh_locks.setdefault(conn_id, asyncio.Lock())
+    async with lock:
+        ent = _load().get(conn_id) or ent
+        old_end = float(ent.get("expires_at") or 0)
+        if ent.get("provider") == "meta" and time.time() < old_end:
+            try:
+                cur = secrets_store.decrypt(ent.get("access_token", ""))
+                cs = mcp_store.connection_secrets(conn_id).get("client_secret")
+                ll = await _meta_longlive(ent.get("token_endpoint"), ent.get("client_id"), cs, cur)
+                # Move the end date only when Meta states a real, later one. Without `expires_in` the old code guessed
+                # 60 days, which silenced the reminder while the token still died on its old date; and the same
+                # remaining time measured again each day would shift the date by seconds and ring the bell daily.
+                new_end = time.time() + float(ll["expires_in"]) if ll and ll.get("expires_in") else 0
+                if ll and ll.get("access_token") and new_end > old_end + 86400:
+                    ent.update(access_token=secrets_store.encrypt(ll["access_token"]), expires_at=new_end)
+                    store = _load()
+                    store[conn_id] = ent
+                    _save(store)
+            except Exception as e:  # noqa: BLE001
+                print(f"[oauth extend] {type(e).__name__}", file=sys.stderr)
+    return expiry_info(conn_id)
 
 
 def status(conn_id):

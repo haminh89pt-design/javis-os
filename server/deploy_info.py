@@ -25,13 +25,22 @@ def deploy_mode() -> str:
     return "native"
 
 
-OFFICIAL_IMAGE = "ghcr.io/blogminhquy/javis-os"
+# The official image lives on git.javisos.com (Cloudflare R2) since 0.686.0; ghcr.io went with the GitHub account.
+OFFICIAL_IMAGE = "git.javisos.com/javis-os"
 
 
 def image_source() -> str:
     """Where this Docker image is published, stamped by the release workflow (Dockerfile ARG JAVIS_IMAGE_SOURCE).
     Empty for an image built anywhere else: a pull or Watchtower can never bring a new version for it."""
     return os.getenv("JAVIS_IMAGE_SOURCE", "").strip()
+
+
+def pulls_from_github() -> bool:
+    """True for an install whose compose file still names the ghcr.io copy (installs from before 0.686.0). That copy
+    is kept up to date, but it lives on GitHub: when GitHub locked the account in late 2026 those installs could not
+    update for days. The copy is stamped with its own JAVIS_IMAGE_SOURCE (publish-image.yml), read here rather than
+    named, so the version card can show the one-time move to OFFICIAL_IMAGE."""
+    return deploy_mode() == "docker" and image_source().startswith("ghcr.io/")
 
 
 def docker_gateway() -> str:

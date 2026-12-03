@@ -18,7 +18,7 @@
 > Dùng cả ba cùng lúc cũng được, chúng không đụng nhau.
 
 Javis kết nối Zalo cá nhân bằng MCP của
-[`javis-zalo`](https://github.com/blogminhquy/javis-zalo), bản CLI Zalo riêng của Javis. Chỉ có
+[`javis-zalo`](https://git.javisos.com/javis-zalo), bản CLI Zalo riêng của Javis. Chỉ có
 một tiến trình MCP: đăng nhập QR, đọc hoặc tìm hội thoại và gửi tin qua các tool của nó.
 
 > `javis-zalo` dùng API Zalo không chính thức qua `zca-js`. Zalo không hỗ trợ cách
@@ -47,7 +47,7 @@ kết nối đã đăng nhập từ trước tự chuyển sang mà không phả
 
 Nút **Hướng dẫn trên GitHub** trong thẻ Zalo luôn mở trang tài liệu này:
 
-<https://github.com/blogminhquy/javis-os/blob/main/docs/12-zalo.md>
+<https://git.javisos.com/javis-os/blob/docs/12-zalo.md>
 
 ## Nhập tin cũ vào Hộp thư (từ 0.174.0)
 
@@ -69,7 +69,7 @@ Mới đăng nhập Zalo vào Javis thì Hộp thư chỉ có tin từ lúc bậ
 | `zalo_list_join_requests` | Ai đang xin vào một nhóm phải duyệt | Đọc |
 | `zalo_review_join_requests` | Duyệt hoặc từ chối người xin vào nhóm | Nguy hiểm |
 | `zalo_list_threads` | Liệt kê các cuộc chat đang có trong bộ đệm | Đọc |
-| `zalo_search_threads` | Tìm nhóm hoặc người theo tên | Đọc |
+| `zalo_search_threads` | Tìm nhóm hoặc người theo tên. Mỗi kết quả ghi cách khớp (`exact` đúng cả tên, `words` đúng nguyên chữ, `partial` chỉ một mẩu chữ) và `best` là cuộc chat duy nhất an toàn để gửi; không có `best` thì Javis hỏi lại (từ javis-zalo 1.15.0) | Đọc |
 | `zalo_get_labels` | Tag (thẻ phân loại) chủ gắn cho cuộc chat trong app Zalo, của một cuộc chat hoặc tất cả (từ javis-zalo 1.6.0) | Đọc |
 | `zalo_view_media` | Tải/mở ảnh, âm thanh hoặc video trên máy chủ (bộ não không thấy ảnh, xem `zalo_read_images` bên dưới) | Đọc |
 | `zalo_mark_read` | Đánh dấu đã xử lý đến một cursor | Ghi |
@@ -322,6 +322,6 @@ hỏi Javis; MCP có thể dùng `zalo_get_messages` cho tin đang đệm hoặc
 
 ## Tham khảo
 
-- [Repository `javis-zalo`](https://github.com/blogminhquy/javis-zalo)
+- [Repository `javis-zalo`](https://git.javisos.com/javis-zalo)
 - [zca-js](https://github.com/RFS-ADRENO/zca-js), thư viện nói chuyện với Zalo bên dưới
 - [Kết nối và phân quyền MCP trong Javis](09-mcp-va-so-lieu.md)

@@ -165,7 +165,7 @@ main._read_version = lambda: "0.65.26"
 main._docker_image_published = _img
 main._watchtower_update = _fake_wu
 _old_src = os.environ.get("JAVIS_IMAGE_SOURCE")
-os.environ["JAVIS_IMAGE_SOURCE"] = "ghcr.io/blogminhquy/javis-os"   # official image (stamped by the release workflow)
+os.environ["JAVIS_IMAGE_SOURCE"] = "git.javisos.com/javis-os"   # official image (stamped by the release workflow)
 try:
     us.write_state({"phase": "idle"})
     _ri = asyncio.run(main.do_update())
@@ -190,7 +190,7 @@ try:
     _sbb = json.loads(_sb.body) if isinstance(_sb, JSONResponse) else {}
     check("self-built image → says pulling cannot update it, names the official image, never calls Watchtower",
           isinstance(_sb, JSONResponse) and _sb.status_code == 400 and _sbb.get("self_built") is True
-          and "ghcr.io/blogminhquy/javis-os:latest" in _sbb.get("error", "") and _triggered == []
+          and "git.javisos.com/javis-os:latest" in _sbb.get("error", "") and _triggered == []
           and _sbb.get("manual") == "docker compose up -d --pull always")
     check("self-built image → releases the claim", us.read_state().get("phase") == "idle")
 finally:
@@ -361,14 +361,16 @@ check("/notifications có release tự động", any(
 ))
 _index_text = (main.DASHBOARD_PATH / "index.html").read_text(encoding="utf-8")
 _noti_js = (main.DASHBOARD_PATH / "notifications.js").read_text(encoding="utf-8")
+# 2026-11-29: bell-panel.js draws the bell's list (one list with a filter).
+_panel_js = (main.DASHBOARD_PATH / "bell-panel.js").read_text(encoding="utf-8")
 _mobile_js = (main.DASHBOARD_PATH / "mobile-chat.js").read_text(encoding="utf-8")
 check("navbar có nút chuông và panel thông báo",
       'id="notificationTrigger"' in _index_text and 'id="notificationPanel"' in _index_text)
 check("frontend ghi nhớ đã đọc", "javis.notifications.read" in _noti_js)
-check("hộp thư giới hạn 5 tin và có tải thêm",
-      "PAGE_SIZE = 5" in _noti_js and "notificationLoadMore" in _noti_js)
-check("release không render toàn bộ body trong card",
-      'kind !== "update" && item.body' in _noti_js)
+check("hộp thư mỗi lần 20 tin và có tải thêm",
+      "PAGE_SIZE = 20" in _panel_js and "notificationLoadMore" in _panel_js)
+check("tin tức chỉ hiện tóm tắt, không render toàn bộ body trong thẻ",
+      'var sub = news ? (it.summary || "")' in _panel_js and "it.body" not in _panel_js)
 check("nút chuông được dời lên header mobile", "origNotificationParent" in _mobile_js)
 
 print()

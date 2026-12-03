@@ -459,8 +459,9 @@
     // đang tô, mỗi khung hình soi lại giá trị: lệch là vẽ lại ngay, không để gương hiện chữ cũ.
     var hl = null, hlKey = "", hlLoop = 0;
     var CHEP = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing",
-      "textIndent", "textTransform", "textAlign", "direction", "paddingTop", "paddingRight", "paddingBottom",
-      "paddingLeft", "tabSize"];
+      "textIndent", "textTransform", "textAlign", "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+      "tabSize", "fontStretch", "fontVariant", "fontKerning", "fontFeatureSettings", "fontVariationSettings",
+      "fontOpticalSizing", "textRendering"];
     function syncHl() {
       var input = document.getElementById("chatInput");
       if (!input) return;
@@ -492,6 +493,13 @@
         hl.innerHTML = esc(v.slice(0, r.start)) + '<mark class="ci-cmd">' + esc(v.slice(r.start, r.end)) + "</mark>" +
           esc(v.slice(r.end)) + "\n";
         hl.hidden = false;
+        // Check the placement: the mirror's text must start exactly where the input's text does. The containing block
+        // of an absolute box is not always the edge offsetLeft/offsetTop count from (a grid area, for one), so measure
+        // both boxes and move the mirror by whatever is left over.
+        var a = input.getBoundingClientRect(), b = hl.getBoundingClientRect();
+        var dx = a.left + input.clientLeft - b.left, dy = a.top + input.clientTop - b.top;
+        if (Math.abs(dx) > 0.25) hl.style.left = (parseFloat(hl.style.left) + dx) + "px";
+        if (Math.abs(dy) > 0.25) hl.style.top = (parseFloat(hl.style.top) + dy) + "px";
         hl.scrollTop = input.scrollTop;
         input.classList.add("has-cmd");
       }

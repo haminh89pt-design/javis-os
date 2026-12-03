@@ -6,6 +6,450 @@ Lịch sử phiên bản Javis OS. Bản mới nhất ở trên cùng. Xem ngay 
 
 Định dạng: mỗi phiên bản là một khối `## [x.y.z] - ngày`, bên dưới nhóm thay đổi theo `### Thêm mới / Sửa lỗi / Cải thiện / Bảo mật`.
 
+## [0.691.1] - 2026-12-03
+### Cải thiện
+- **Vòng màu quanh ảnh cộng sự giờ chỉ báo khung chat.** Xanh dương quay khi cộng sự đang trả lời trong chat, xanh lá khi đã trả lời mà bạn chưa xem, đỏ khi cần bạn duyệt. Việc chạy ngầm không còn tô màu, và khối "Đang chạy" chỉ gồm cộng sự đang trả lời chat.
+- **Thẻ cộng sự thôi ghi chữ "Đang làm",** vì vòng xanh đã nói điều đó. Chỉ còn "Cần bạn" khi có việc phải xem.
+
+## [0.691.0] - 2026-12-03
+### Cải thiện
+- **Nhìn là biết cộng sự nào đang làm.** Ảnh mỗi cộng sự có một vòng màu: xanh dương quay khi đang làm (cả lúc đang trả lời trong chat), đỏ khi cần bạn duyệt, xanh lá khi vừa xong. Không cần rê chuột.
+- **Cộng sự đang chạy lên đầu danh sách,** trong khối "Đang chạy" ngay dưới Javis Core. Màu cam "đang chờ" bỏ đi cho gọn.
+
+## [0.690.0] - 2026-12-03
+### Thêm mới
+- **Thêm MCP chỉ cần dán link rồi bấm Kết nối.** Javis tự dò máy chủ trước khi lưu: vào được thì xong, đòi đăng nhập thì mở trang đăng nhập ngay, đòi key thì hiện đúng một ô API key. Tên tự điền, phần còn lại nằm trong Nâng cao.
+- **Nhờ Javis thêm MCP qua chat thì nhận luôn link đăng nhập.** Đăng nhập xong kết nối tự bật và Javis báo lại vào đúng chat đó.
+- **Thẻ kết nối báo đỏ vì chưa đăng nhập có nút Đăng nhập ngay trên thẻ.**
+### Bảo mật
+- **Mức chỉ đọc chỉ xin quyền đọc.** Kết nối OAuth ở mức chỉ đọc không còn xin thêm các quyền như giao dịch, gửi, xoá khi máy chủ có sẵn quyền đọc riêng.
+
+## [0.689.6] - 2026-12-03
+### Sửa lỗi
+- **Nhắn Zalo theo tên không còn gửi nhầm người có tên na ná.** Trước đây bảo Javis nhắn "Quý" thì có thể tin đi tới "Quỳnh" vì tên này chứa mẩu chữ đó. Javis giờ chạy javis-zalo 1.15.0: kết quả tìm theo tên ghi rõ khớp đúng cả tên, đúng nguyên chữ hay chỉ một mẩu chữ, và Javis chỉ gửi khi có đúng một cuộc chat an toàn, còn lại thì hỏi anh chị chọn ai. Kết nối Zalo cũ tự chuyển sang bản mới, không cần cài lại.
+
+## [0.689.5] - 2026-12-03
+### Sửa lỗi
+- **Bot nhóm Zalo ở chế độ Mọi tin trả lời cả ảnh gửi không kèm chữ.** Trước đây ảnh trơn trong nhóm chỉ được nhớ cho tin người đó nhắn sau, ở mọi chế độ, nên bot im khi khách chỉ gửi ảnh. Nay một người gửi liền nhiều ảnh thì bot chờ người đó ngừng gửi 20 giây rồi trả lời một lần; người đó nhắn chữ trong lúc chờ thì bot trả lời tin chữ kèm ảnh, không trả lời hai lần. Các chế độ khác giữ nguyên.
+
+## [0.689.4] - 2026-12-03
+### Sửa lỗi
+- **Bot chăm khách mức Toàn quyền không còn quên tin nhân viên gửi tay khi một lượt bị hỏng.** Lượt bot trước không gửi được gì thì lượt sau được xem lại các tin nhân viên và chủ đã gửi trong chat riêng, nên không trả lời ngược với điều nhân viên vừa báo khách.
+
+## [0.689.3] - 2026-12-03
+### Sửa lỗi
+- **Bot chăm khách chạy Claude Code không còn trả lời như trợ lý lập trình.** Lượt của bot giờ chạy trong một thư mục trống riêng, không nạp CLAUDE.md hay cài đặt của chủ, và tin của khách luôn kèm nhãn "[Tin nhắn của khách]". Trước đây, ở tin đầu chỉ có sticker hay vài chữ ngắn, bot có thể hỏi lại khách "muốn mình làm gì trong thư mục E:\JAVIS-OS".
+### Bảo mật
+- **Câu trả lời có đường dẫn thư mục của máy chủ không bao giờ tới tay khách.** Javis giữ lại câu đó, không gửi, và báo chủ ở chuông thông báo. Đường dẫn trên máy của chính khách (ví dụ C:\Users) vẫn gửi bình thường.
+
+## [0.689.2] - 2026-12-03
+### Cải thiện
+- **Thanh chế độ của cuộc chat ở trang Chatbot gọn hơn.** Bỏ nút "Javis soạn" (cả trên máy tính lẫn bảng chọn trên điện thoại), chỉ còn "A.I. trả lời" và "Tôi trả lời". Khung soạn tin đã có sẵn nút để Javis soạn câu trả lời. Cuộc chat nào đang ở chế độ "Javis soạn" thì vẫn thấy nút này để chuyển sang chế độ khác.
+
+## [0.689.1] - 2026-12-03
+### Sửa lỗi
+- **Bước workflow chạy nền giới hạn công cụ của agent dùng Ollama giờ chạy đúng bằng Ollama.** Trước đây bước đó âm thầm chạy bằng Claude Code và bỏ mất model Ollama đã chọn. Nay bước chạy bằng Ollama (trên máy hoặc Ollama Cloud), chỉ thấy đúng các công cụ bước đó được cấp, không có lệnh máy. Ollama chưa cài hay không kết nối được thì bước báo lỗi rõ, không chuyển sang Claude Code.
+
+## [0.689.0] - 2026-12-03
+### Thêm mới
+- **Xếp chat vào dự án bằng lời.** Nhắn "gợi ý xếp các chat chưa có dự án" để Javis liệt kê chat nào hợp dự án nào, kèm mức Chắc hay Có thể và từ khớp. Nhắn "xếp chat này vào dự án X" là Javis xếp luôn. Javis chỉ xét chat của bộ não đang mở và không tự tạo dự án mới. Chat đã ở dự án khác chỉ được chuyển khi anh chị nói rõ.
+- **Tự xếp chat vào dự án (tuỳ chọn).** Trong menu chọn dự án ở cột chat có công tắc mới "Tự xếp chat vào dự án", mặc định tắt. Khi bật, chat chưa có dự án mà rõ ràng thuộc một dự án sẽ tự vào dự án đó, kèm dòng "Đã xếp chat này vào dự án" có nút Hoàn tác. Chat chỉ có thể thuộc thì hiện dòng gợi ý kèm nút "Xếp vào". Mỗi chat chỉ được báo một lần.
+- Ghi chú dự án loại "term" được dùng làm từ khoá nhận diện chat của dự án đó.
+
+## [0.688.0] - 2026-12-03
+### Thêm mới
+- **Bot trả lời bình luận Facebook có gắn tên người bình luận.** Câu trả lời công khai của bot dưới một bình luận trên Fanpage giờ gắn tên người đã bình luận (tên tô xanh, họ nhận thông báo). Meta chỉ cho gắn tên khi ứng dụng có tính năng Page Mentioning: Trang nào bị từ chối, hoặc tên hiện ra thành chữ thô, thì Javis tự gửi lại câu trả lời không gắn tên và thôi gắn tên cho Trang đó. Instagram giữ cách cũ.
+
+## [0.687.0] - 2026-12-03
+### Thêm mới
+- **Bot hết lượt dùng model thì trả lời bằng model kế tiếp.** Trong cài đặt từng bot có công tắc mới "Hết lượt dùng model: trả lời bằng model kế tiếp". Bật lên, khi model của bot hết hạn mức (ví dụ Antigravity báo hết quota), bot trả lời khách bằng model kế tiếp theo thứ tự ở trang Models, vẫn đúng vai Agent và mức quyền của bot. Lượt nào bot đã dùng công cụ thì không chạy lại, để không làm một việc hai lần. Khách không thấy dòng báo đổi model. Mặc định tắt.
+
+## [0.686.22] - 2026-12-03
+### Cải thiện
+- **Nhắc hẹn gọn thành một dải.** Nhắc hẹn và vòng lặp chạy xong thu lại thành một dải một dòng giống dải việc nền trên thanh trên cùng: icon, tên lịch, giờ chạy. Chạm vào dải mới mở kết quả, kèm nút icon mở trang Việc định kỳ. Thẻ lỗi, bị chặn, đang hỏi hay chưa xác minh vẫn mở nguyên để anh chị đọc ngay. Nút mở trang trên các thẻ việc giờ là icon, ít chữ hơn.
+- **Lịch chỉ nhắc vào chuông.** Nhắc thuần (nhắc uống thuốc, nhắc đi bộ) giờ chỉ báo ở chuông, thông báo điện thoại và Telegram, không đẩy vào khung chat nữa. Lịch làm việc (viết bài, báo cáo) vẫn về chat để trợ lý đọc được khi anh chị nhắn tiếp.
+### Sửa lỗi
+- **Lịch dài không còn bị cắt mất bước cuối.** Nội dung lịch trước đây bị cắt âm thầm ở 2.000 ký tự, nên việc nhiều bước có thể bỏ sót các bước sau. Nay giữ nguyên tới 20.000 ký tự; dài hơn thì báo ngay lúc tạo hoặc sửa để rút gọn hay tách lịch.
+
+## [0.686.21] - 2026-12-03
+### Sửa lỗi
+- **Việc định kỳ ghi đúng bộ não của nó.** Công cụ đọc, ghi file của một việc chạy nền trước đây theo bộ não anh chị vừa chat gần nhất, nên việc của bộ não A có thể ghi nhầm sang bộ não B. Nay việc nào ghi đúng bộ não của việc đó.
+- **Vòng lặp viết code ở mức Toàn quyền ghi được vào thư mục Javis/.** Trước đây nó bị chặn như mức nhẹ hơn.
+- **Đọc được đoạn chữ dài trong kết quả công cụ đã lưu.** `javis_query` không còn từ chối khi đường dẫn trỏ vào một đoạn chữ dài hay một khối dữ liệu.
+- **Thông báo đổi model có số để hoàn tác,** và một model bị bỏ qua không còn bị tính là chạy lỗi.
+- **Bot trả lời khách biết giờ hiện tại,** nên phân biệt được tin nhắn đến trước hay sau đơn hàng. Lịch sử hội thoại vẫn giữ nguyên lời khách.
+- **Soạn tin trả lời trong Hộp thư trên điện thoại không còn bị bàn phím che.** Khi đang sửa bản nháp, các nút phụ tạm ẩn và nút Gửi tự cuộn vào tầm nhìn.
+- **Phiếu "đã nhớ" dưới câu trả lời chỉ liệt kê điều nhớ trong cuộc chat này,** không lẫn điều một cuộc chat khác vừa ghi.
+- **Trang Việc không báo lỗi khi rời trang lúc đang đếm ngược hoàn tác.**
+- **Windows: Javis tìm thấy Claude Code cài từ bên trong app Claude Desktop,** và câu báo thiếu Claude Code chỉ cách cài lại cho đúng.
+
+## [0.686.20] - 2026-12-03
+### Sửa lỗi
+- **Link cài Hostinger chuyển về GitHub.** Ô "Compose từ URL" của Hostinger không nhận link git.javisos.com, nên tài liệu cài đặt (README, DEPLOY, QUICKSTART và các bản dịch) nay dùng link GitHub: https://raw.githubusercontent.com/blogminhquy/javis-os/main/docker-compose.hostinger.yml
+
+## [0.686.19] - 2026-12-03
+### Cải thiện
+- **Hướng dẫn dùng Muse.** Trang mới giải thích hai cách dùng Muse trong Javis: API key chính thức của Meta qua thẻ OpenAI Compatible (khuyên dùng), hoặc cookie tài khoản Muse qua Muse Gateway (bản beta). Thẻ Muse trên trang Models có link "Hướng dẫn dùng Muse" ngay dưới ô cookie, trong cảnh báo khi không nối được gateway và trong nút (i).
+- **Cài Muse Gateway bằng một lệnh.** Javis build sẵn gateway từ mã nguồn mở và để ở git.javisos.com, kèm mã kiểm tra: Windows dùng `irm https://git.javisos.com/dl/muse/latest/install.ps1 | iex`, macOS và Linux dùng `curl -fsSL https://git.javisos.com/dl/muse/latest/install.sh | sh`. Javis chạy bằng Docker trên VPS thì thêm dịch vụ `git.javisos.com/muse-gateway` vào file compose, hướng dẫn có sẵn đoạn YAML.
+### Sửa lỗi
+- **Trên Mac, Javis tự đọc được khoá quản trị của Muse Gateway** (trước đây tìm sai thư mục nên phải gõ tay).
+- **Gateway đổi cổng (`muse serve --port 8090`) thì Javis tự nhận cổng mới,** không cần gõ lại địa chỉ.
+
+## [0.686.18] - 2026-12-03
+### Sửa lỗi
+- **Mọi việc chạy Claude đều theo đúng thứ tự tài khoản trên thẻ Claude Code.** Trước đây chỉ khung chat, Telegram và việc nền làm đúng. Tóm tắt, đặt tiêu đề, bot có công cụ, quét Wiki, các bước workflow và cuộc gọi thoại vẫn chạy bằng tài khoản 1, kể cả khi tài khoản 1 đã tắt.
+- **Vòng đo hạn mức tách theo từng tài khoản.** Chuyển sang tài khoản khác thì không còn hiện % và tên gói của tài khoản cũ (ví dụ đã chuyển sang Max mà vòng vẫn ghi "Claude · Pro" và 71%).
+- **Thẻ Claude Code ghi rõ phiên claude.ai đang chạy là email nào, gói gì,** kèm nút **Đổi tài khoản claude.ai**. Trước đây "Lấy token mới" chỉ thay token dự phòng, phiên claude.ai cũ (có thể là tài khoản khác) vẫn chạy mà thẻ không nói.
+- **Kết nối Claude, bước 2 không lấy được token dự phòng thì thẻ nói rõ bước 1 đã đăng nhập xong,** kèm nút thử lại và Để sau. Trước đây thẻ vẫn ghi "Chưa đăng nhập" nên người dùng tưởng hỏng cả. Javis cũng chờ Claude Code lâu hơn (45 giây) trên máy chậm.
+
+## [0.686.17] - 2026-12-02
+### Sửa lỗi
+- **Máy Docker cũ lại nhận được bản mới qua ghcr.io.** Ở bản 0.686.16, bước kiểm bản chép ghcr.io so sai một dấu xuống dòng nên không đẩy được, máy còn kéo từ ghcr.io chưa thấy bản mới. Bản sau sẽ được chép lên bình thường.
+
+## [0.686.16] - 2026-12-02
+### Cải thiện
+- **Máy Docker cài trước 0.686.0 được nhắc đổi nguồn cập nhật.** Máy còn lấy bản mới từ ghcr.io (nằm trên GitHub) thấy lời nhắc ở thẻ phiên bản: một lệnh cho VPS, hoặc các bước trong Docker Manager của Hostinger, để chuyển sang git.javisos.com một lần và vẫn cập nhật được khi GitHub gặp sự cố. Dữ liệu giữ nguyên.
+
+## [0.686.15] - 2026-12-02
+### Sửa lỗi
+- **Việc định kỳ của trợ lý hiện trong khung Công việc.** Nhắc hẹn và vòng lặp chạy dưới tên một trợ lý trước đây chỉ thấy ở trang Nhiệm vụ. Nay chúng có nguồn "Việc định kỳ" ngay trong khung Công việc của trợ lý đó: đang chạy, giờ chạy tới, lặp ra sao, và nút Mở dẫn sang trang Nhiệm vụ.
+### Cải thiện
+- **Việc đã xong gấp gọn như Lưu trữ.** Khung Công việc mở ra là thấy việc còn đang chạy; mục Đã xong thu thành một dòng, bấm mới mở, và nhớ lựa chọn đó.
+
+## [0.686.14] - 2026-12-02
+### Cải thiện
+- **Đường dự phòng tự cập nhật theo GitHub.** Khi GitHub không trả lời, máy cài vẫn cập nhật được và Zalo vẫn cài được từ bản sao trên Cloudflare, nay được chép lại từ GitHub 10 phút một lần thay vì đứng yên ở bản cũ.
+
+## [0.686.13] - 2026-12-02
+### Sửa lỗi
+- **Cài từ kho không còn dừng ở bước tải với lỗi 404:** token GitHub đã lưu mà hết hạn thì GitHub trả 404 như thể không có tệp. Giờ Javis hỏi lại một lần không kèm token, vì tệp trong kho là công khai. Kho chính thức cũng có hai nơi chứa (git.javisos.com và GitHub): nơi này hỏng thì Javis tải ở nơi kia, vẫn đối chiếu dấu vân tay như trước.
+
+## [0.686.12] - 2026-12-02
+### Sửa lỗi
+- **Máy Docker không còn kẹt ở "image đang đóng gói" khi có bản mới:** bản phát hành từ nhiều nơi từng không có image cho tới khi có người build tay. Giờ GitHub tự build image cho mỗi bản mới khi kho chưa có, rồi đưa lên cả git.javisos.com lẫn kho cũ trên GitHub, không cần mã bí mật nào.
+
+## [0.686.11] - 2026-12-02
+### Sửa lỗi
+- **Ảnh kèm lời nhắn mà agent gửi qua Zalo không còn bị mất khỏi hộp thư Chatbot.** Trước đây, nếu trong 15 phút trước đó có một lần gửi ảnh hỏng hoặc chưa có hồi âm, vòng đọc Zalo coi ảnh kế tiếp của tài khoản là tiếng vọng của ảnh cũ và bỏ qua. Khách vẫn nhận được tin (ví dụ ảnh bill kèm chi tiết đơn), nhưng hộp thư không có dòng đó. Nay ảnh có lời nhắn luôn được ghi vào hộp thư, và một lần gửi ảnh hỏng không còn để lại bản ghi treo.
+
+## [0.686.10] - 2026-12-02
+### Sửa lỗi
+- **Bot không còn chèn tên app cờ bạc hay web đen tiếng Trung vào câu trả lời.** Model đời GPT-4o trở về sau thỉnh thoảng nhả bừa một cụm chữ Hán rác (ví dụ tên app cờ bạc "彩神争霸电脑版"), nhất là khi câu trả lời rất ngắn. Javis nay xoá các cụm đó trước khi gửi ra mọi kênh (Zalo, Telegram, Messenger, hòm thư, nhắc việc, kết quả việc nền) và trước khi ghi vào lịch sử. Chữ Hán bình thường giữ nguyên. Câu trả lời chỉ toàn rác thì tính là lượt lỗi, không gửi gì cho khách.
+
+## [0.686.9] - 2026-12-02
+### Sửa lỗi
+- **Máy cài bằng Docker từ trước bản 0.686.0 cập nhật lại được:** các máy này báo "image Docker còn đang đóng gói" mãi không xong, vì chúng tìm bản mới ở kho image cũ trên GitHub. Mỗi bản phát hành giờ được chép sang cả kho đó, nên nút Cập nhật ngay chạy lại như trước.
+
+## [0.686.8] - 2026-12-02
+### Sửa lỗi
+- **Anthropic API không còn dừng giữa chừng khi gọi công cụ:** với Claude Opus 5.5, Sonnet 5.5 và Fable, lượt nhiều bước từng hỏng với lỗi "Invalid signature in thinking block ... bound to a different conversation" sau khi Javis rút gọn kết quả công cụ cũ. Giờ Javis báo cho Anthropic bỏ qua các khối suy nghĩ cũ không còn khớp, hoặc tự gỡ chúng rồi gửi lại, nên lượt chạy tiếp tới cuối.
+- **Haiku 5.5 bật "độ sâu suy nghĩ" được:** trước đây Javis gửi kiểu cài đặt cũ mà model này từ chối.
+
+## [0.686.7] - 2026-12-02
+### Sửa lỗi
+- **Cài trên Hostinger không còn bị chặn vì vượt 32.768 ký tự:** file compose cho Docker Manager gọn hơn một phần tư (rút bớt ghi chú, thiết lập giữ nguyên), nên hPanel nhận được kể cả khi bạn sửa thêm tên miền trong khung soạn. Dự án tạo từ bản cũ: vào Docker Manager, Compose, URL, dán lại link cài và Deploy với cùng tên dự án, dữ liệu vẫn giữ nguyên.
+
+## [0.686.6] - 2026-12-02
+### Sửa lỗi
+- **Con trỏ không còn nhảy lung tung sau thẻ agent hay skill:** chọn một agent hay skill trong ô chat rồi gõ tiếp, con trỏ nằm đúng sau chữ vừa gõ thay vì lùi lại gần một ký tự, trên cả điện thoại lẫn máy tính.
+
+## [0.686.5] - 2026-12-02
+### Cải thiện
+- **Phát hành nhẹ hơn cho GitHub:** mỗi bản mới không còn build image Docker và file cài đặt trên GitHub. Chúng được build trên máy cloud và phát hành ở git.javisos.com, GitHub chỉ còn chạy test và đánh số phiên bản.
+
+## [0.686.4] - 2026-12-01
+### Cải thiện
+- **Bản Docker mới tải nhẹ trở lại:** image mới dùng lại các lớp của bản trước, nên mỗi lần cập nhật chỉ tải phần thay đổi (thường vài chục MB) thay vì gần 1GB.
+
+## [0.686.3] - 2026-12-01
+### Sửa lỗi
+- **Nút A.I. trả lời đọc cả cuộc chat.** Khi bạn hoặc bot đã nhắn sau tin cuối của khách, bản nháp viết tiếp từ tin mới nhất trong cuộc chat, không trả lời lại một tin cũ của khách như thể khách vừa gửi.
+- **Bỏ bản nháp không còn mất câu lệnh.** Câu lệnh bạn gõ cho A.I. quay lại khung nhập (nếu khung đang trống) để sửa và bấm lại ngay.
+- **Dòng công cụ dưới câu trả lời tắt sẵn.** Telegram, Zalo, Discord, Slack và các kênh chat của bạn không còn dòng "⚙ Chạy lệnh · 12s" dưới mỗi tin, trừ khi bạn bật lại ở trang Kênh.
+
+## [0.686.2] - 2026-12-01
+### Sửa lỗi
+- **Nút tải bộ cài máy tính chạy lại.** Bản Windows (`JavisOS-Setup.exe`) và bản Mac nay nằm trên Cloudflare ở `git.javisos.com/dl/desktop/`, không còn mất theo GitHub. Bộ cài tải Javis từ `git.javisos.com`.
+- **Bản Mac là file `.zip`** thay cho `.dmg`: tải về, mở ra rồi kéo **JAVIS OS** vào **Applications**. Lệnh cài một dòng cho Mac đọc file mới; link `.dmg` cũ tự chuyển sang file `.zip`.
+
+## [0.686.1] - 2026-12-01
+### Cải thiện
+- **Bản mới được kiểm tra đầy đủ ngay trên máy cloud trước khi phát hành**, không phải chờ GitHub, nên ra bản nhanh hơn. Test nào đỏ vì lý do nằm ngoài mã thì có danh sách riêng kèm lý do; test đỏ mới vẫn chặn phát hành.
+
+## [0.686.0] - 2026-12-01
+### Cải thiện
+- **Image Docker chính thức nay là `git.javisos.com/javis-os:latest`**, lưu trên Cloudflare, thay cho ghcr.io đã ngừng theo tài khoản GitHub. Máy chạy Docker cần đổi dòng `image:` trong file compose một lần, sau đó nút Cập nhật chạy như cũ.
+- **Mỗi bản mới tải về nhẹ hơn:** thư viện Python nằm dưới Claude Code và Codex, nên khi hai CLI này lên bản mới thì không phải tải lại gần 600MB thư viện.
+- **Nút Cập nhật trên Docker báo đúng hơn** khi bản mới đã phát hành mà image chưa đóng gói xong: image được đóng gói theo đợt, thường xong trong ngày.
+
+## [0.685.0] - 2026-12-01
+### Cải thiện
+- **Javis lấy mã nguồn, bản cập nhật, Kho gói và gói Zalo qua một địa chỉ riêng: git.javisos.com.** Phía sau là GitHub, GitLab rồi bản chép trên Cloudflare, nên một nơi hỏng hay khoá tài khoản thì Javis vẫn cập nhật và cài gói được.
+- **Nút Cập nhật tự chuyển sang lịch sử mã mới** khi máy chưa sửa mã riêng. Máy có commit riêng thì Javis dừng, giữ nguyên commit và chỉ cách chuyển bằng tay.
+- **Đường dẫn hướng dẫn, báo lỗi và lệnh cài** trong ứng dụng và tài liệu trỏ về git.javisos.com.
+
+## [0.684.0] - 2026-12-01
+### Thêm mới
+- **Form thêm tài khoản của kênh từ gói Store có nút Mở Kết nối**, cạnh ô chọn tài khoản đã nối ở trang Kết nối, giống thẻ Zalo cá nhân. Thiếu tài khoản thì bấm sang nối một lần ở đó, không phải dán lại khoá.
+### Cải thiện
+- **Ô Kiểm tra page của Pancake gọn và đẹp hơn:** ô chọn page cùng kiểu, cùng chiều cao với các ô nhập; bấm Kiểm tra page mà ra đúng một page thì tự chọn luôn. Trên điện thoại tên page hiện đủ, nút Kiểm tra page nằm trên ô chọn.
+- **Đoạn hướng dẫn dài của Pancake, Zernio, WhatsApp cá nhân** gập vào nút (i) cạnh tiêu đề, không còn nằm dưới các ô.
+### Sửa lỗi
+- **Form Zernio, WhatsApp cá nhân, Pancake và API nội bộ không còn hiện thừa ô token kiểu Telegram** ("Dạng 123456789:AbC-xyz" kèm nút Kiểm tra).
+
+## [0.683.1] - 2026-12-01
+### Sửa lỗi
+- **Việc Auto chạy được khi bộ não việc nền là ChatGPT (Codex).** Trước đây mục tiêu dừng ngay với lý do "còn công cụ native" và chưa gọi model lượt nào. Giờ Javis chạy Codex ở chế độ chỉ chữ: tắt công cụ chạy lệnh, web, ghi file, không MCP, sandbox chỉ đọc. Lời khuyên trên thẻ việc cũng nêu ChatGPT là một lựa chọn chạy được.
+### Bảo mật
+- **Các lượt chỉ chữ chạy trên Codex không còn giữ shell.** Lượt phán xử nhóm, chính sách trả lời và các lượt đọc chữ người lạ chạy trên Codex trước đây chỉ bị gỡ MCP. Giờ chúng dùng chung công thức chỉ chữ đã kiểm của lượt nhóm.
+
+## [0.683.0] - 2026-12-01
+### Thêm mới
+- **Khung Bàn với Agent có nút + để đính kèm ảnh và file.** Agent mở file ra đọc rồi mới trả lời. Dán ảnh thẳng vào ô cũng được, và tin đã gửi vẫn hiện kèm file sau khi tải lại trang.
+- **Số điện thoại và email của khách tách thành hai dòng ở bảng Thông tin.** Email có dấu @, mỗi dòng có cây bút để sửa ngay tại chỗ. Khách để lại email sau thì không còn đè mất số điện thoại.
+- **Dừng Agent giữa chừng.** Khi Agent đang trả lời, nút Gửi đổi thành nút Dừng màu đỏ. Bấm là Agent dừng ngay, lần hỏi sau Agent đọc lại toàn bộ cuộc chat với khách.
+### Sửa lỗi
+- **Thẻ Javis Core ở trang Cộng sự không còn đè chữ lên giờ khi kéo cột hẹp.** Nhãn Hệ thống tự thu gọn, chật quá thì nhường chỗ để giờ luôn đọc rõ như các trợ lý khác.
+
+## [0.682.0] - 2026-12-01
+### Thêm mới
+- **Bot Fanpage nhắn riêng cho người bình luận**: khi bật ở thẻ Page (chỉ khi bình luận do bot tự trả lời công khai), bot được gửi một tin nhắn riêng Messenger hoặc Instagram cho người bình luận, ví dụ khi họ xin link hay thông tin. Phần nhắn riêng không bao giờ hiện công khai, mỗi bình luận chỉ một tin theo luật của Meta, và tin đó hiện trong Hộp thư như khi chủ bấm "Nhắn riêng". Mặc định tắt.
+
+## [0.681.4] - 2026-12-01
+### Cải thiện
+- **Thẻ Tin gửi khách trong Bàn với Agent gửi được luôn.** Sửa chữ ngay trong thẻ rồi bấm Gửi khách, không phải đưa vào ô trả lời nữa. Gửi xong thẻ mờ đi, kèm dấu Đã gửi khách và giờ gửi.
+- **Nút Nhắn riêng dưới bình luận mở hẳn khung chat riêng.** Chưa có chat riêng thì khung vẫn chuyển sang chat riêng với người đó, ghi rõ chưa nhắn riêng (cả bạn lẫn A.I.) và có ô gõ tin đầu tiên, tách khỏi ô trả lời bình luận. Mũi tên ở đầu khung đưa về bình luận.
+### Sửa lỗi
+- **Bot trả lời bình luận không còn nói là đã nhắn riêng.** Bot không tự nhắn riêng được, nên giờ được dặn không bao giờ nói đã gửi gì qua Messenger, chỉ mời khách nhắn tin cho Trang.
+
+## [0.681.3] - 2026-11-30
+### Sửa lỗi
+- **Nút thu khung chat khi đang mở file bấm được trở lại.** Trước đây dải mục lục ở mép phải phủ lên nút này, nên rê chuột vào là mục lục bung ra và bấm không trúng nút. Giờ nút nằm trên dải mục lục, rê vào không còn mở mục lục.
+
+## [0.681.2] - 2026-11-30
+### Sửa lỗi
+- **Ô tìm hội thoại không còn bị trình duyệt tự điền.** Trước đây Chrome có thể tự điền tên đăng nhập đã lưu vào ô tìm ở cột trái, nên danh sách bị lọc và mỗi dòng hiện một đoạn trích thay cho tên hội thoại. Giờ ô tìm luôn để trống khi mở trang, danh sách hiện đủ tên như thường.
+
+## [0.681.1] - 2026-11-30
+### Cải thiện
+- **Khung Bàn với Agent hiện đúng avatar của agent.** Đầu khung và cạnh mỗi câu trả lời giờ là avatar của agent nối với bot (hình đã chọn hoặc ảnh tự tải lên ở trang Cộng sự), không còn là icon của bot.
+
+## [0.681.0] - 2026-11-30
+### Thêm mới
+- **Gói trong Kho giờ thêm được kết nối đăng nhập bằng quét QR**, như Zalo cá nhân. Trước đây chỉ Zalo có đường này, gói nào muốn làm tương tự phải vá thẳng vào Javis và mất sau mỗi lần cập nhật.
+- **Màn quét QR của gói hiện cảnh báo trước khi hiện mã.** Một câu rủi ro ngắn, danh sách cảnh báo đầy đủ trong nút (i), và phải tích "đã đọc" thì mới bấm hiện mã được. Đóng hộp giữa chừng là Javis dừng luôn lượt đăng nhập.
+- **Gói tự mang bản tiếng Anh** cho tên, mô tả, hướng dẫn và cảnh báo của kết nối, nên người dùng giao diện tiếng Anh đọc được.
+
+## [0.680.0] - 2026-11-30
+### Thêm mới
+- **Bot biết gọi khách là anh hay chị nhờ ảnh đại diện.** Lần đầu bot trả lời một khách ở chat riêng trên Zalo OA, Messenger, Instagram hay Zalo cá nhân, một bộ não xem được ảnh nhìn ảnh đại diện một lần và chỉ ghi lại giới tính, độ tuổi và cách gọi. Bot dùng phỏng đoán đó khi chưa có gì chắc hơn, không nhắc tới ảnh với khách. Ảnh là logo, phong cảnh hay nhiều người thì bot vẫn gọi "anh/chị". Tắt bằng `JAVIS_AVATAR_HINT=0`.
+
+## [0.679.0] - 2026-11-30
+### Cải thiện
+- **Hộp thư chỉ tải lại khi có chuyện mới.** Trước đây trang Hội thoại tải lại danh sách và cuộc chat đang mở mỗi 5 giây dù không có gì đổi. Giờ server báo ngay khi một cuộc chat đổi (tin khách, tin bot, gắn nhãn, ghim, ẩn, đổi tên...) và trang chỉ tải đúng lúc đó, ở mọi kênh: Zalo, Zalo OA, Messenger, Threads, Telegram, Slack, WhatsApp, WeChat, Lark và API. Vẫn có một lần làm mới dự phòng mỗi phút, và khi mất kết nối thì quay về nhịp 5 giây như cũ.
+
+## [0.678.0] - 2026-11-30
+### Cải thiện
+- **Thẻ việc Auto kẹt vì bộ não việc nền giờ nói rõ cách gỡ.** Thay cho "Bộ não việc nền chưa chạy được", thẻ ghi cần đổi sang Claude Code hoặc một API, có nút **Đổi bộ não** mở thẳng trang Mô hình và nút **Thử lại** chạy lại việc thật.
+- **Việc kẹt không gỡ được thì Javis tự đóng sau 3 ngày**, kèm một tin báo trong chat. Thẻ ghi trước điều này để bạn biết.
+- **"Giao kiểm chứng" đổi thành "Nhờ kiểm tra lại"** và chỉ hiện trên việc đã xong, vì việc đang kẹt chưa có gì để kiểm.
+
+## [0.677.5] - 2026-11-30
+### Cải thiện
+- **Danh sách "Nhóm và người" ở tab Kênh hiện ra nhanh hơn nhiều.** Bấm vào một nick hay Page, khung bên phải chỉ tải đúng 20 cuộc chat của trang đang xem và tổng số, không còn đếm lại cả hòm thư mỗi lần, và không gửi cùng một yêu cầu hai ba lần lúc mở. Trên hòm thư 3.000 cuộc chat, thời gian chờ còn khoảng một phần tư.
+
+## [0.677.4] - 2026-11-30
+### Sửa lỗi
+- **Việc Claude hay ChatGPT gửi qua Javis Gate giờ mở hội thoại mới.** Trước đây tool gửi bắt buộc phải chọn một hội thoại có sẵn, nên AI bên ngoài lấy luôn hội thoại mới nhất và tin chen vào khung chat đang mở dù không liên quan. Nay việc mới tự mở một hội thoại riêng có tên; chỉ khi chủ chỉ đúng hội thoại nào thì mới gửi vào hội thoại đó.
+
+## [0.677.3] - 2026-11-30
+### Cải thiện
+- **Cảm xúc trợ lý thả lên tin nhắn hiện như Zalo.** Thay cho chip dài "emoji + tên" dưới bong bóng, giờ là một viên nhỏ trên mép bong bóng gồm emoji và số người thả. Rê chuột (điện thoại: chạm) vào viên là hiện thẻ gọn, mỗi dòng một emoji và tên trợ lý. Áp cho cả trang Trò chuyện và trang Nhóm.
+
+## [0.677.2] - 2026-11-30
+### Sửa lỗi
+- **Nút A.I. trả lời đã quay lại ở khung Nhắn riêng của hội thoại bình luận.** A.I. soạn tin nhắn riêng gửi tới đúng người bình luận (theo lệnh bạn gõ, hoặc tự soạn khi ô trống) và đặt vào ô để bạn xem trước khi gửi; tin không bị viết kiểu trả lời công khai dưới bài.
+
+## [0.677.1] - 2026-11-30
+### Cải thiện
+- **Hộp thư tốn ít dung lượng mạng hơn khi để mở.** Nhịp tự làm mới 5 giây không tải lại danh sách kênh và logo các mạng nữa, vì chúng chỉ đổi khi cài hay gỡ gói. Mở trang hay đổi bộ lọc vẫn tải đủ.
+
+## [0.677.0] - 2026-11-30
+### Thêm mới
+- **Hộp thư hiện đúng logo và tên của từng sàn.** Cuộc chat đi qua một kênh của gói Store (Pancake, Zernio) giờ mang logo Shopee, Lazada, LINE, Bluesky, Reddit... và tên chuẩn như "TikTok Shop", cả ở danh sách lẫn bộ lọc theo mạng. Logo do gói khai, đã lọc an toàn; mạng có sẵn logo trong Javis thì giữ logo gốc.
+
+## [0.676.0] - 2026-11-30
+### Thêm mới
+- **Bàn với Agent ngay trong cuộc chat.** Cột phải trang Hội thoại có thêm tab "Bàn với Agent" (và nút mở nhanh ở đầu cuộc chat): hỏi Agent đứng sau bot cách xử lý khách, nhờ soạn tin, hoặc dạy bot. Agent đã đọc sẵn cuộc chat và hồ sơ khách, khách không thấy phần này.
+- **Một chạm đưa tin Agent soạn vào ô trả lời**, bạn vẫn là người bấm Gửi. Bài học bạn dạy lưu cho mọi khách (bot làm theo từ tin sau, hiện ở mục Đã học của Agent) hoặc chỉ khách này (bot chỉ dùng ở cuộc chat đó, xem và bỏ ở bảng Thông tin), có Hoàn tác.
+- Mỗi khách có một cuộc bàn riêng, mở lại khách là thấy lại, và Agent tự học từ các cuộc bàn này như mọi cuộc chat riêng.
+### Sửa lỗi
+- **Hội thoại bình luận mang tên khách** như Pancake, và mỗi bình luận hiện tên người viết. Mỗi bình luận có nút Trả lời (đáp ngay dưới bình luận đó) và Nhắn riêng (mở chat riêng với khách, không ghi chung vào hội thoại bình luận nữa).
+
+## [0.675.1] - 2026-11-30
+### Sửa lỗi
+- **Kênh Hộp thư cài từ Store chạy ngay, không cần khởi động lại Javis.** Trước đây tin khách của kênh vừa cài (ví dụ Pancake, Zernio) bị Hộp thư bỏ qua và bot tạo trên kênh đó bị lưu nhầm thành bot Telegram, cho tới lần khởi động lại.
+
+## [0.675.0] - 2026-11-30
+### Cải thiện
+- **Thanh công cụ khi mở file .md, .html, .txt gọn lại còn một hàng.** Chép đường dẫn, Vị trí file, Mở tab mới, Tải về, Đổi tên và Xoá nằm trong nút ⋯; Xoá ở cuối, chữ đỏ, hỏi lại ngay trong menu. Đổi tên sửa ngay trên tên file.
+- **Bỏ nút Lưu.** Dòng nhỏ dưới tên file báo Đã lưu, Đang lưu, hoặc chữ đỏ "Chưa lưu được, bấm để thử lại", kèm số từ. Javis vẫn tự lưu khi ngừng gõ, khi bấm OK hoặc X, khi rời màn hình, và Ctrl+S.
+- **Định dạng gọn bằng dropdown:** Văn bản và Tiêu đề 1-3, kiểu danh sách, đồ chèn thêm; Đậm, Nghiêng, Link vẫn ở ngoài trên máy tính. Khung sửa nằm trong cột chat hẹp cũng không còn rớt nút xuống hai hàng.
+### Thêm mới
+- **Trên điện thoại, thanh định dạng chỉ hiện lúc gõ và nằm sát trên bàn phím:** T (đậm, nghiêng, tiêu đề), Danh sách, Link, Chèn, Mic và nút OK để lưu, ẩn bàn phím. Nút ⋯ mở khay từ dưới lên. Bôi đen chữ thì hiện một thanh nhỏ ngay sát chỗ bôi: đậm, nghiêng, H1, H2, trích dẫn, gạch đầu dòng, danh sách số.
+
+## [0.674.2] - 2026-11-30
+### Sửa lỗi
+- **Popup ở giao diện tối đặc hẳn.** Bảng chọn kênh Chatbot, menu, ngăn kéo và bảng kéo lên không còn để lộ mờ chữ của trang phía sau.
+
+## [0.674.1] - 2026-11-30
+### Sửa lỗi
+- **Chấm màu tự chọn (vòng cầu vồng) thẳng hàng với các ô màu khác.** Ở bộ chỉnh avatar của trợ lý, chấm này nằm thấp hơn ô đen, ô trắng chừng 10px, và dòng "Mã màu" bên dưới bị vỡ bố cục, chữ nhỏ lại. Nay cả hai giữ đúng chỗ dù bộ chỉnh nằm trong khung nào.
+
+## [0.674.0] - 2026-11-30
+### Thêm mới
+- **Trợ lý trong team tự thả cảm xúc vào tin của anh và của đồng đội**, như người thật bấm giữ tin. Bộ phán xử quyết định ai thả, thả gì, ngay trong lần chấm nói/chờ/im vốn đã chạy, nên không tốn thêm lượt model.
+- **Mỗi tin tối đa 2 trợ lý thả**, chỉnh ở bảng giới hạn của team (0 là tắt). Lịch sử quyết định của từng trợ lý ghi rõ đã thả emoji nào.
+- **Chỉ học từ cảm xúc của anh.** Emoji do trợ lý thả không dạy bộ phán xử, không đánh thức ai, và không hiện như góp ý ở lượt sau của đồng đội.
+
+## [0.673.0] - 2026-11-30
+### Thêm mới
+- **Trợ lý ở trang Cộng sự tự thả cảm xúc vào tin của anh**, như người thật bấm giữ tin, khi tin đáng có (cảm ơn, khen, tin vui buồn, câu đùa). Emoji hiện ngay dưới tin của anh và vẫn còn khi tải lại trang.
+- **Chỉ học từ cảm xúc của anh.** Emoji trợ lý thả không đi vào phần học của trợ lý hay của bộ phán xử.
+
+## [0.672.0] - 2026-11-30
+### Thêm mới
+- **Cộng sự làm được nhiều project.** Tab Lịch sử của mỗi cộng sự có thanh project y như trang Trò chuyện: lọc, tạo, ghim, đổi tên, sắp xếp, chuyển cuộc chat vào project.
+- **Chat mới rơi đúng project đang chọn.** Cộng sự giữ vai và giọng của mình, đồng thời nhận hướng dẫn, tài liệu, repo GitHub và phần đã học của project ngay từ tin đầu. Chip tên project hiện trên khung chat, bấm vào mở khung Hướng dẫn và Tài liệu.
+### Cải thiện
+- **Số đếm cạnh mỗi project là của đúng danh sách đang xem.** Trang Trò chuyện chỉ đếm chat của Javis, lịch sử cộng sự chỉ đếm chat của cộng sự đó. Mỗi nơi nhớ project đã chọn riêng.
+- **Dễ nhìn hơn.** Bảng chọn kênh ở trang Chatbot dùng đúng logo Zalo, mỗi kênh có dải tiêu đề riêng tách khỏi danh sách nick. Trên điện thoại, nút mục lục ≡ của cộng sự nằm cùng hàng với tên, không còn đè lên tin nhắn đầu.
+
+## [0.671.6] - 2026-11-30
+### Sửa lỗi
+- **Cài Javis trên Windows không còn dừng ở bước 4 với lỗi "Failed building wheel for cryptography".** Thư viện cryptography giờ chỉ có bản dựng sẵn cho Python 64-bit, nên máy có sẵn Python 32-bit hay bản ARM thì bước cài thư viện luôn hỏng, chạy lại Setup cũng vậy. Setup nay chỉ nhận Python 64-bit: máy chỉ có bản khác thì cài thêm Python 3.12 64-bit riêng cho Javis (bản cũ để nguyên), và tự dựng lại thư mục `.venv` hỏng từ lần cài trước. Cài thư viện, cả lúc cập nhật, cũng ưu tiên bản dựng sẵn.
+
+## [0.671.5] - 2026-11-30
+### Sửa lỗi
+- **Việc nền chạy bằng ChatGPT đọc ghi được file trên VPS cài thẳng (không Docker).** Ubuntu 24.04 chặn rào sandbox riêng của Codex y như trong Docker, nên mọi lệnh đọc ghi file của nó đều hỏng. `install.sh` nay chạy thử rào đó bằng đúng tài khoản chạy Javis, và chỉ khi rào hỏng mới ghi `JAVIS_CODEX_SANDBOX=off` vào `.env`, kèm lời nói rõ đánh đổi. Giá trị chủ máy đã tự đặt thì giữ nguyên.
+### Cải thiện
+- **Thông báo "rào sandbox của Codex không khởi động được" chỉ đúng cách sửa.** Câu cũ chỉ bảo "đặt biến môi trường" và gọi mọi máy là container. Câu mới nói thêm dòng nào vào tệp `.env`, khởi động lại Javis, và tắt rào thì đánh đổi gì. Tài liệu cũng bỏ lời dặn sai "chạy ngoài Docker thì để auto".
+
+## [0.671.4] - 2026-11-30
+### Cải thiện
+- **Dòng trạng thái trên cùng giữ tin mới nhất tới khi bạn thấy.** Tin chỉ đếm ngược khi bạn đang xem: đến lúc bạn ở tab khác thì chờ, quay lại mới đếm rồi ẩn. Mở app là tin mới nhất bạn chưa thấy nằm sẵn trên dòng, tới khi đọc hoặc bấm X. Tin đã thấy (đủ thời gian trên màn, bấm X, bấm vào, hoặc mở chuông) không hiện lại nữa.
+- **Ba tab Lịch sử, Công việc, Cài đặt của trang Cộng sự chỉ còn biểu tượng trên máy tính**, như trên điện thoại. Tab đang chọn hiện thêm tên.
+- **Tab Công việc bỏ nút "Giao việc".** Giao việc ngay trong khung chat.
+### Sửa lỗi
+- **Menu lọc của chuông không còn bị cắt.** Khi danh sách ngắn, menu cuộn được tới mục cuối và rộng bằng khung chuông.
+- **Con trỏ không còn trông như dính vào tên agent hay skill vừa chọn.** Phần tô màu lệnh trong ô chat vẽ chữ giống hệt ô nhập trên mọi máy.
+
+## [0.671.3] - 2026-11-30
+### Sửa lỗi
+- **Máy Windows đăng nhập Claude Code được trở lại.** Bấm **Kết nối Claude** không còn báo "Máy này không chạy được bước lấy token tự động": trên Windows nút này đăng nhập claude.ai đầy đủ, tài khoản phụ cũng vậy. Token dự phòng vẫn dán được bằng nút **Dán token**.
+- **Claude Code cũ tự được cập nhật lúc đăng nhập.** Máy còn Claude Code cũ hơn 2.1.126 thì thẻ báo dòng vàng, và bấm Kết nối Claude là Javis cập nhật trước rồi mới đưa link, kể cả khi tắt tự cập nhật mỗi ngày.
+- **Thẻ không còn kẹt ở "Chưa đăng nhập" vì Claude Code quá cũ.** Không hỏi được trạng thái thì thẻ nói là chưa kiểm được, không báo nhầm là đã đăng xuất.
+- **Bước 1 hỏng thì có lối ra.** Đăng nhập claude.ai không xong thì cạnh lời báo có nút **Dùng token thay**, Claude Code vẫn chạy được.
+
+## [0.671.2] - 2026-11-30
+### Sửa lỗi
+- Hộp thư tự lấy tên hiển thị từ hồ sơ Zalo cho chat riêng còn trống tên, kể cả khi khách chưa nhắn lại.
+
+## [0.671.1] - 2026-11-30
+### Cải thiện
+- **Thông báo đẩy trong chuông gọn còn một dòng:** tên, trạng thái và một công tắc bật tắt. Gửi thử và báo mỗi câu trả lời chuyển vào "Cài đặt bộ lọc", bỏ tuỳ chọn ẩn nội dung, nên danh sách tin có thêm chỗ, nhất là trên điện thoại.
+- Dòng "Làm mới / Xem nhật ký cập nhật" ở đáy chuông được bỏ: làm mới thành biểu tượng cạnh nút đóng, nhật ký cập nhật nằm cuối menu lọc.
+
+## [0.671.0] - 2026-11-30
+### Cải thiện
+- **Chuông thông báo gộp một danh sách, có nút lọc.** Bỏ ba tab Của tôi, Tin tức, Bộ lọc. Tin xếp theo Hôm nay, Hôm qua, Trước đó; bấm "Tất cả" để xem riêng Cần bạn xử lý, Kết quả việc, Nhắc hẹn hoặc Tin từ Javis, mỗi loại kèm số tin chưa đọc.
+- **Mỗi tin một cột, chữ chạy hết bề ngang,** dễ đọc trên điện thoại. Loại tin chỉ là một chấm màu nhỏ: đỏ cần bạn, xanh lá kết quả, xanh dương nhắc hẹn, tím tin từ Javis. Tin cần bạn có nút chính ngay trên thẻ, như "Trả lời khách".
+- **Nút ⋯ trên mỗi tin** gom các việc phụ: đánh dấu đã đọc, "Tin này có ích", "Không cần báo loại này" (Javis Core vẫn học từ đó), xoá. Tin Javis Core đã lọc bớt và cài đặt bộ lọc nằm cuối menu lọc. "Đọc hết" đọc đúng loại đang xem.
+
+## [0.670.0] - 2026-11-29
+### Thêm mới
+- **Dòng trạng thái trên cùng.** Viên "đang chạy ngầm" dời từ trên khung nhập lên khoảng trống giữa thanh trên cùng, dài hết dòng, trang nào cũng thấy. Bấm vào thì danh sách việc thả xuống, mỗi việc một dòng. Việc kẹt hiện tam giác vàng kèm nút bật tự vận hành ngay tại chỗ.
+- **Tin mới trượt xuống phủ dòng đó vài giây,** chỉ có chữ, bấm vào là mở. Chỉ tin cần anh mới trượt. Kết quả của hội thoại đang mở thì không trượt, vì nó đã hiện trong khung chat. Từ 3 tin trở lên thì gộp thành một dòng.
+- **Đếm ngược lịch hẹn.** Từ lúc nhắc tới lúc bắt đầu, dòng hiện "Họp nhóm K9 · 19:30 · còn 12 phút". Nhắc nhở của Việc của tôi bấm vào là mở đúng việc đó.
+### Cải thiện
+- **Chuông chỉ còn biểu tượng** ở mọi màn hình, nhường chỗ cho dòng trạng thái. **"Đọc tất cả" chỉ đọc tab đang mở** ("Đọc hết tin của tôi" hoặc "Đọc hết tin tức"), và nói tab kia còn bao nhiêu tin.
+
+## [0.669.0] - 2026-11-29
+### Thêm mới
+- **Biết trước khi kết nối Facebook hết hạn.** Thẻ kết nối Facebook Trang và Meta Ads giờ ghi đăng nhập dùng được tới ngày nào. Còn dưới 7 ngày thì chuông báo một lần và thẻ hiện sẵn nút Kết nối lại, thay vì các công cụ đột nhiên báo lỗi.
+
+## [0.668.0] - 2026-11-29
+### Thêm mới
+- **Thẻ Muse cho gõ thêm tên model.** Muse Gateway có thể chạy model không có trong danh sách nó công bố, ví dụ `muse-wonder-1.0`. Mở menu của thẻ Muse, chọn Muse Gateway, gõ tên model (cách nhau bằng dấu phẩy) rồi lưu: model hiện ngay trong ô chọn model.
+
+## [0.667.0] - 2026-11-29
+### Cải thiện
+- **Duyệt một lần cho cả việc khi chỉ là đọc trang web.** Trong nhóm cần chủ duyệt, chủ đã duyệt cho đọc một trang web công khai thì các bước sau của cùng việc đọc lại trang đó không phải hỏi lại. Thẻ duyệt ghi rõ "chỉ đọc, duyệt cho cả việc".
+- **Hành động thật vẫn duyệt từng lần.** Gửi tin, đăng bài, đặt đơn, sửa file hay chạy lệnh vẫn chỉ được làm đúng một lần ở đúng bước đã duyệt.
+
+## [0.666.1] - 2026-11-29
+### Cải thiện
+- **ChatGPT chờ Javis lâu hơn trước khi thôi.** Mỗi lần hỏi kết quả chờ 45 giây thay vì 25 giây, và ChatGPT được dặn chờ tới khoảng 20 phút thay vì 10 phút, nên việc dài ít khi bị bỏ dở giữa chừng.
+
+## [0.666.0] - 2026-11-29
+### Thêm mới
+- **Mỗi cuộc chat ghi mạng xã hội nó đến từ.** Một kênh nối nhiều mạng (Messenger nhận cả Facebook lẫn Instagram, gói Store nối TikTok, LinkedIn...) giờ ghi đúng mạng của từng cuộc chat. Cuộc chat cũ của Messenger được điền một lần khi cập nhật.
+- **Logo đúng theo mạng.** Cuộc chat hiện logo của mạng nó đến từ (Instagram, TikTok, LinkedIn, X, YouTube), không chỉ logo của kênh.
+- **Lọc theo mạng.** Menu Lọc ở Hộp thư có thêm mục Mạng xã hội, kèm số cuộc chat của từng mạng. Mục này chỉ hiện khi đã có cuộc chat mang mạng.
+
+## [0.665.2] - 2026-11-29
+### Sửa lỗi
+- **Bot Zalo mất đăng nhập giờ báo rõ "đăng nhập lại bằng mã QR".** Trước đây thẻ bot chỉ hiện một dòng lỗi bị cắt cụt kết thúc ở chữ "No", vì lý do thật nằm sau một dòng cấu hình dài và bị bỏ mất.
+
+## [0.665.1] - 2026-11-29
+### Sửa lỗi
+- **ChatGPT (Codex) thấy lại đủ tool của Javis trên máy Windows.** Bản cài Windows đặt Codex ở thư mục riêng, mà Javis lại ghi cấu hình kết nối vào chỗ khác nên Codex và việc nhóm chạy bằng Codex không gọi được tool nào.
+- **Truy cập từ xa bằng Tailscale trên macOS không còn báo nhầm "chưa đăng nhập".** Khi Javis chạy nền, ứng dụng Tailscale nay trả lời đúng trạng thái.
+- **Kết nối Facebook Trang không còn hỏng sau vài giờ.** Khi Facebook từ chối cấp mã dài hạn, Javis báo rõ lý do ngay lúc kết nối thay vì lặng lẽ dùng mã chỉ sống 1-2 giờ.
+
+## [0.665.0] - 2026-11-29
+### Cải thiện
+- **ChatGPT tự nhận kết quả Javis làm xong lúc nó đã thôi chờ.** Lần tới ChatGPT (hay AI nào nối qua Javis Gate) gọi bất kỳ công cụ nào của Javis, kết quả còn chưa đọc tự đi kèm, nên chủ không cần nhắn đúng câu "xem kết quả Javis" nữa.
+
+## [0.664.3] - 2026-11-29
+### Sửa lỗi
+- **Đồng bộ brain lớn với GitHub không còn bị cắt sau 30 giây.** Các bước git chạy cả cây thư mục nay có tới 15 phút, nên lần đồng bộ đầu của brain nhiều file chạy xong được. Nếu vẫn quá giờ, lỗi nói rõ bước nào và cần làm gì.
+- **Sao lưu nhẹ hơn.** Thư mục tạm (tmp, temp, node_modules, cache) và bản chép skill trong `.claude/skills` mà Javis tự dựng lại từ `skills/` không còn được đẩy lên. Skill cũ chỉ nằm ở `.claude/skills` vẫn được sao lưu.
+### Cải thiện
+- **Sao lưu lỗi hai lần liên tiếp thì báo lên chuông**, mỗi ngày một lần, kèm lỗi gần nhất. Đồng bộ lại được thì thông báo tự đánh dấu đã đọc.
+
+## [0.664.2] - 2026-11-29
+### Sửa lỗi
+- **Nhóm cần duyệt không còn bắt bạn duyệt những file Javis tự ghi.** Lượt Javis tự lưu brain (tự học, đồng bộ GitHub) và cấu hình kết nối của Antigravity, Grok không còn bị tính là thành viên đã sửa file chạy mã. Ai khác sửa vào đó thì vẫn bị chặn như cũ.
+- **"Cần bạn" không còn đếm trùng.** Một việc nhóm đang chờ bạn chỉ hiện ở cộng sự mà việc đó thật sự chờ, không nhân lên cho mọi thành viên.
+### Cải thiện
+- **Tin báo nghiệm thu trượt nói rõ hơn.** Tin có file kết quả, tối đa ba chỗ chưa đạt và điều bạn cần quyết. Nếu máy đã tự sửa một lần mà vẫn trượt, tin gợi ý gửi lại kèm một câu chỉ dẫn.
+
+## [0.664.1] - 2026-11-29
+### Sửa lỗi
+- **Cộng sự chạy Muse dùng đúng model đã chọn.** Trước đây mọi lượt đều bị ép về `muse-1`, nên cộng sự đặt `muse-wonder-1.0` gọi tool không được và việc nhóm báo lỗi "bỏ qua tool bắt buộc".
+- **Muse gọi tool ổn định hơn.** Khi Muse trả lời bằng một khối JSON trần ở cuối câu thay vì khối quy ước, Javis vẫn nhận ra lệnh gọi tool, miễn là tên tool nằm trong danh sách được cấp.
+- **Danh sách model của thẻ Muse lấy từ gateway**, nên model nào gateway công bố thì chọn được trên trang Model.
+
+## [0.664.0] - 2026-11-29
+### Thêm mới
+- **Khách nhắn từ quảng cáo Facebook thì Hộp thư hiện thẻ bài quảng cáo.** Đầu cuộc chat có ảnh và chữ của bài quảng cáo khách vừa bấm, giống Pancake. Bấm thẻ để mở bài trên Facebook, bấm nút bình luận để xem các bình luận dưới đúng bài đó ngay trong Hộp thư. WhatsApp cũng có thẻ này.
+### Sửa lỗi
+- **Bot không còn hỏi lại "anh muốn lấy loại nào" khi khách đến từ quảng cáo.** Trước đây Javis chỉ biết tên quảng cáo trong trình quản lý (kiểu "Quảng cáo Lượt tương tác mới"), nay đọc nội dung bài quảng cáo và đưa vào mọi lượt trả lời của cuộc chat đó, kể cả khi bấm A.I. trả lời từ Hộp thư.
+- **Thông báo không còn bị biến thành nhiệm vụ trong tab Của tôi.** Webhook (đơn POS mới), bot khách (khách Messenger mới) và việc chạy nền từng "báo" bằng cách thêm việc kiểu "Xử lý đơn mới..." vào tab Của tôi. Nay tab đó chỉ nhận việc khi chính bạn giao trong lúc chat; tin cần báo đi vào chuông thông báo như bình thường.
+
+## [0.663.0] - 2026-11-29
+### Cải thiện
+- **Mức suy nghĩ mặc định giờ là High.** Thẻ model mới đấu vào, chat chính, việc nền, Javis Core và trợ lý chưa chọn mức đều nghĩ ở High, nên câu trả lời tốt hơn ngay từ đầu.
+- **Mức Off cũ được nâng lên High một lần.** Off trước đây phần lớn là mặc định chứ không phải bạn chọn. Muốn nhanh hơn thì chọn lại Off ở chip Effort, Javis sẽ giữ nguyên lựa chọn đó.
+
+## [0.662.0] - 2026-11-29
+### Thêm mới
+- **Chọn nhà cung cấp có sẵn trên trang Models.** Thẻ OpenAI Compatible và Claude Compatible có thêm ô chọn: Kimi Code, GLM Coding Plan, MiniMax, Qwen, xAI, Mistral, Cerebras, NVIDIA, Hugging Face và vài nhà khác. Chọn tên là địa chỉ tự điền, chỉ cần dán API key.
+- **Có link lấy key ngay dưới ô chọn,** mở đúng trang quản lý của nhà đó.
+- **Thẻ Claude Compatible gợi ý đúng tên model của nhà đó** (ví dụ Kimi Code) khi nhà đó không tự báo danh sách, thay vì gợi ý nhầm tên Claude.
+- **Nối Facebook là có luôn Instagram và số liệu bài viết,** không còn ô tick. Javis đọc được lượt share, bình luận, cảm xúc của bài Fanpage, và like, bình luận, lượt lưu, lượt share của bài Instagram. App Meta chưa thêm quyền thì bấm **Chỉ Messenger** khi đăng nhập.
+
 ## [0.661.2] - 2026-11-29
 ### Sửa lỗi
 - **Thẻ Muse ở trang Model ngăn nắp lại.** Ô tên tài khoản và ô dán cookie kéo hết bề ngang thẻ, nút Kết nối Muse nằm bên phải ngang mép trên ô cookie, giống các thẻ model khác. Trên điện thoại nút xuống dòng dưới.

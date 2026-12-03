@@ -40,9 +40,9 @@
   <!-- Biến --ic-* cho icon dùng trong content: của CSS. Phải đứng TRƯỚC style.css
        vì style.css tham chiếu các biến này. -->
   <link rel="stylesheet" href="/static/vendor/lucide-icons.css?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=187">
+  <link rel="stylesheet" href="/static/style.css?v=188">
   <link rel="stylesheet" href="/static/pin-bar.css?v=1">
-  <link rel="stylesheet" href="/static/console.css?v=150">
+  <link rel="stylesheet" href="/static/console.css?v=151">
   <!-- Áp tông đã lưu TRƯỚC khi vẽ để không nháy tối rồi mới đổi sang sáng.
        Giá trị cũ "dim" (tông tối-nhạt, gỡ ở 0.9.250) quy về tối; theme.js sẽ ghi đè lại.
        Chưa chọn gì thì SÁNG (2026-11-05; trước đó là "auto"). Chế độ "auto" (0.74.0) tính theo khung giờ "HH:MM-HH:MM", cùng quy tắc với lightAt() trong
@@ -92,11 +92,20 @@
            (panel ghim right:18px, để nút ở giữa thì bấm một nơi hộp bung nơi khác). -->
       <div class="hud-center-title">
         <span class="engine-banner" id="engineBanner" hidden></span>
+        <!-- 2026-11-29 (owner): the empty middle of the header is a status line, like a phone's. Running background work
+             (the background-work pill fills #bgStrip, hidden when nothing runs) spans the whole line; a new notice slides
+             over it for a few seconds and an appointment about to start counts down on it. -->
+        <div class="status-line" id="statusLine">
+          <button type="button" class="status-appt" id="statusAppt" hidden></button>
+          <div class="bg-strip" id="bgStrip" hidden></div>
+          <div class="status-notice" id="statusNotice" role="status" aria-live="polite" hidden></div>
+        </div>
       </div>
       <!-- NHÓM PHẢI: chuông Thông báo + nút đổi tông (LUÔN hiện) + cụm nút cockpit (ẩn ở trang quản lý) -->
       <div class="hud-top-right">
         <button class="notification-trigger" id="notificationTrigger" type="button"
-                aria-haspopup="dialog" aria-expanded="false" title="Mở hộp thư Thông báo" data-i18n-title="top.notifications">
+                aria-haspopup="dialog" aria-expanded="false" title="Mở hộp thư Thông báo" data-i18n-title="top.notifications"
+                aria-label="Mở hộp thư Thông báo" data-i18n-aria="top.notifications">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
             <path d="M10 21h4"></path>
@@ -174,50 +183,36 @@
     <div class="notification-shade" id="notificationShade" hidden></div>
     <aside class="notification-panel" id="notificationPanel" role="dialog"
            aria-modal="false" aria-label="Hộp thư Thông báo" data-i18n-aria="top.notifications" aria-hidden="true" hidden>
+      <!-- 2026-11-29 (owner): one list with a filter button instead of the three tabs. bell-panel.js (lazy) draws the
+           filter menu and the list; notifications.js owns the data and the actions. -->
       <div class="noti-head">
-        <div>
-          <div class="noti-title" data-i18n="noti.label">Thông báo</div>
-          <div class="noti-sub" id="notificationSummary" data-i18n="noti.summary">Cập nhật mới và tin từ Javis OS</div>
-        </div>
-        <div class="noti-head-actions">
-          <button class="noti-text-btn" id="notificationReadAll" type="button" data-i18n="noti.read_all">Đọc tất cả</button>
-          <button class="noti-close" id="notificationClose" type="button" aria-label="Đóng" data-i18n-aria="common.close">×</button>
-        </div>
+        <div class="noti-title" data-i18n="noti.label">Thông báo</div>
+        <span class="noti-count" id="notificationCount" hidden>0</span>
+        <span class="noti-sp"></span>
+        <button class="noti-close noti-refresh" id="notificationRefresh" type="button" aria-label="Làm mới" data-i18n-aria="noti.refresh_l"
+                title="Làm mới" data-i18n-title="noti.refresh_l"><i data-ic="rotate-cw"></i></button>
+        <button class="noti-close" id="notificationClose" type="button" aria-label="Đóng" data-i18n-aria="common.close">×</button>
       </div>
-      <!-- Hai tab: thư RIÊNG của người dùng và tin PHÁT CHUNG. Gộp một danh sách thì kết quả
-           công việc thật bị chôn dưới mấy dòng changelog, mà đó mới là thứ cần đọc ngay. -->
-      <div class="noti-tabs" role="tablist">
-        <button class="noti-tab active" id="notiTabMine" type="button" role="tab" aria-selected="true">
-          <span data-i18n="noti.tab_mine">Của tôi</span><span class="noti-tab-count" id="notiTabMineCount" hidden>0</span>
-        </button>
-        <button class="noti-tab" id="notiTabNews" type="button" role="tab" aria-selected="false">
-          <span data-i18n="noti.tab_news">Tin tức</span><span class="noti-tab-count" id="notiTabNewsCount" hidden>0</span>
-        </button>
-        <!-- 0.403.0: Javis Core's notification filter (each group's mode, per-kind rules, undo). -->
-        <button class="noti-tab noti-tab-filter" id="notiTabFilter" type="button" role="tab" aria-selected="false">
-          <span data-i18n="noti.filter_btn">Bộ lọc</span>
-        </button>
+      <div class="noti-bar">
+        <button class="noti-filter-btn c-all" id="notiFilterBtn" type="button" aria-haspopup="menu" aria-expanded="false"
+                aria-controls="notiFilterMenu"><span class="noti-fdot"></span><span id="notiFilterLabel" data-i18n="noti.cat_all">Tất cả</span><i data-ic="chevron-down"></i></button>
+        <button class="noti-text-btn primary" id="notificationReadAll" type="button" data-i18n="noti.read_all_f">Đọc hết</button>
+        <div class="noti-menu" id="notiFilterMenu" role="menu" hidden></div>
       </div>
       <div class="noti-list" id="notificationList">
         <div class="noti-loading" data-i18n="noti.loading">Đang tải thông báo…</div>
       </div>
-      <!-- Công tắc thông báo đẩy. Ẩn khi trình duyệt/ngữ cảnh không cho (http trần, iOS chưa
-           cài PWA) và nói LÝ DO thay vì để một cái nút bấm không lên. -->
+      <!-- Push: one row with a switch (owner, 2026-11-30: "gọn, ít nút, bỏ checkbox"). Send test, hiding the preview and
+           "every answer" live in the filter settings (bell-panel.js). Hidden when the browser cannot push, and the note
+           says why instead of a button that never turns on. -->
       <div class="noti-push" id="notificationPush" hidden>
+        <span class="noti-push-ic"><i data-ic="bell"></i></span>
         <div class="noti-push-main">
           <span class="noti-push-title" data-i18n="noti.push">Thông báo đẩy</span>
           <span class="noti-push-note" id="notificationPushNote" data-i18n="noti.push_note">Báo cả khi bạn không mở Javis</span>
         </div>
-        <button class="noti-text-btn" id="notificationPushTest" type="button" hidden data-i18n="noti.push_test">Gửi thử</button>
-        <button class="noti-text-btn primary" id="notificationPushToggle" type="button" data-i18n="noti.push_on">Bật</button>
-        <label class="noti-push-hide" id="notificationPushHideRow" hidden><input type="checkbox" id="notificationPushHide">
-          <span data-i18n="noti.push_hide">Ẩn nội dung trên thông báo đẩy</span></label>
-        <label class="noti-push-hide" id="notificationPushEveryRow" hidden><input type="checkbox" id="notificationPushEvery">
-          <span data-i18n="noti.push_every">Báo mỗi câu trả lời khi bạn không xem hội thoại đó</span></label>
-      </div>
-      <div class="noti-foot">
-        <button class="noti-text-btn" id="notificationRefresh" type="button" data-i18n="noti.refresh">↻ Làm mới</button>
-        <button class="noti-text-btn primary" id="notificationOpenUpdates" type="button" data-i18n="noti.open_updates">Xem nhật ký cập nhật →</button>
+        <button class="noti-switch" id="notificationPushToggle" type="button" role="switch" aria-checked="false"
+                aria-label="Thông báo đẩy" data-i18n-aria="noti.push"></button>
       </div>
     </aside>
 
@@ -598,8 +593,8 @@
               <div id="domainGuide" class="dom-guide" style="display:none"></div>
               <div class="opt-sub" id="domainStatus"></div>
               <div class="dom-docs">
-                <a href="https://github.com/blogminhquy/javis-os/blob/main/docs/15-thuong-hieu-ten-mien.md" target="_blank" rel="noopener" data-i18n="qs.domain_docs">Hướng dẫn cài tên miền ↗</a>
-                <a href="https://github.com/blogminhquy/javis-os/blob/main/DEPLOY.md" target="_blank" rel="noopener" data-i18n="qs.deploy_docs">Hướng dẫn deploy/SSL ↗</a>
+                <a href="https://git.javisos.com/javis-os/blob/docs/15-thuong-hieu-ten-mien.md" target="_blank" rel="noopener" data-i18n="qs.domain_docs">Hướng dẫn cài tên miền ↗</a>
+                <a href="https://git.javisos.com/javis-os/blob/DEPLOY.md" target="_blank" rel="noopener" data-i18n="qs.deploy_docs">Hướng dẫn deploy/SSL ↗</a>
               </div>
             </div>
 
@@ -616,12 +611,6 @@
         </details>
       </aside>
     </div>
-
-    <!-- Việc nền đang sống của hội thoại này (app.js JavisBackground bơm nội dung, ẩn khi rỗng).
-         Nằm NGAY trên khung nhập vì đó là chỗ mắt người dùng đang ở lúc họ tự hỏi "nó có chạy
-         thật không". Được đăng ký trong CHAT_NODE_IDS (console.js) nên sang trang Trò chuyện
-         là nó đi theo, không bị bỏ lại như thanh #toolBar cũ. -->
-    <div class="bg-strip" id="bgStrip" hidden></div>
 
     <!-- Thanh MỤC TIÊU của /goal (chat-goal.js, 0.290.0): mục tiêu đang theo đuổi, đồng hồ, nút xoá, tạm dừng,
          xem chi tiết; nhiều mục tiêu thì có số ở đầu, bấm xổ danh sách. Ẩn khi không có mục tiêu. Nằm trong
@@ -1063,12 +1052,22 @@
   <!-- Code của từng trang nạp khi cần (nap-cham.js, 0.417.0): các file LỚN chỉ một trang dùng không còn chặn lúc mở app.
        Nhóm nào trang nào cần: console.js renderPage. Trang rảnh thì nạp nốt ở nền theo đúng thứ tự dưới đây. -->
   <script id="javis-lazy" type="application/json">{
+ "bellpanel": [
+  "/static/bell-panel.js?v=4"
+ ],
+ "editor": [
+  "/static/editor-bar.js?v=2",
+  "/static/file-editor.js?v=18"
+ ],
+ "statusline": [
+  "/static/status-line.js?v=2"
+ ],
  "congviec": [
   "/static/improvement-candidates.css?v=3",
-  "/static/agent-jobs.js?v=8",
+  "/static/agent-jobs.js?v=9",
   "/static/agent-pulse.js?v=4",
   "/static/agent-lessons-ui.js?v=4",
-  "/static/agent-judge-ui.js?v=2",
+  "/static/agent-judge-ui.js?v=3",
   "/static/improvement-experiments.js?v=1",
   "/static/improvement-candidates.js?v=3",
   "/static/studio.js?v=49",
@@ -1076,7 +1075,7 @@
  ],
  "teams": [
   "/static/team-github.js?v=1",
-  "/static/teams.js?v=36"
+  "/static/teams.js?v=37"
  ],
  "packs": [
   "/static/messenger-connect.js?v=4",
@@ -1084,8 +1083,8 @@
   "/static/packs.js?v=7"
  ],
  "hoithoai": [
-  "/static/inbox-v5.css?v=16",
-  "/static/inbox-compact.css?v=10",
+  "/static/inbox-v5.css?v=18",
+  "/static/inbox-compact.css?v=13",
   "/static/date-range.css?v=1",
   "/static/chatbots-reply-policy.js?v=1",
   "/static/chatbots-try.js?v=1",
@@ -1095,7 +1094,8 @@
   "/static/inbox-v5.js?v=4",
   "/static/inbox-channels.js?v=5",
   "/static/inbox-stats.js?v=4",
-  "/static/conversations.js?v=38"
+  "/static/inbox-agent-chat.js?v=4",
+  "/static/conversations.js?v=40"
  ],
  "usage": [
   "/static/usage.js?v=3"
@@ -1103,6 +1103,9 @@
  "webhooks": [
   "/static/webhooks.css?v=1",
   "/static/webhooks.js?v=8"
+ ],
+ "models": [
+  "/static/provider-presets.js?v=1"
  ],
  "nhiemvu": [
   "/static/date-range.css?v=1",
@@ -1138,7 +1141,7 @@
   <script src="/static/mic-test.js?v=1" defer></script>
   <script src="/static/voice-chunker.js?v=2"></script>
   <script src="/static/voice-lang.js?v=1"></script>
-  <script src="/static/voice.js?v=29"></script>
+  <script src="/static/voice.js?v=30"></script>
   <script src="/static/graph.js?v=17"></script>
   <script src="/static/pan-zoom.js?v=1"></script>
   <script src="/static/chat-render.js?v=26"></script>
@@ -1150,7 +1153,7 @@
   <script src="/static/task-suggest.js?v=1"></script>
   <!-- Bảng lệnh của trình soạn .md (nút thanh công cụ + phím tắt + menu "/"). PHẢI đứng
        trước console.js: _neBuildToolbar đọc window.JavisEditorCmds để vẽ nút. -->
-  <script src="/static/editor-cmds.js?v=2"></script>
+  <script src="/static/editor-cmds.js?v=3"></script>
   <!-- Đếm từ + ký tự cho trình sửa file (0.65.32). Thuần, console.js dùng qua window.JavisWordCount. -->
   <script src="/static/word-count.js?v=1"></script>
   <!-- .html opens on its preview with a Code tab (0.430.2): before file-editor.js and console.js. -->
@@ -1159,7 +1162,9 @@
        attach them when a text file opens. editor-dictate.js uses window.JavisDictate at press time only. -->
   <script src="/static/editor-autosave.js?v=1"></script>
   <script src="/static/editor-dictate.js?v=1"></script>
-  <script src="/static/file-editor.js?v=16"></script>
+  <!-- file-editor.js (the editor that opens from a file link in chat) loads with editor-bar.js in the lazy group "editor"
+       (2026-11-30): neither is needed until a file opens. nap-cham.js keeps window.JavisEditFile and
+       JavisFileEditor callable before that; they wait for the group, then go to the real ones. -->
   <!-- Insert images into a note (paste/drop/button): compress, then save into images/. After
        editor-cmds.js because it shares its editor lookup (contextFor). -->
   <script src="/static/note-images.js?v=1"></script>
@@ -1192,7 +1197,7 @@
   <script src="/static/msg-press.js?v=5"></script>
   <!-- Vuốt tin sang trái để trích dẫn trên điện thoại (0.216.0): nạp TRƯỚC chat-reactions.js. -->
   <script src="/static/msg-swipe.js?v=1"></script>
-  <script src="/static/chat-reactions.js?v=7"></script>
+  <script src="/static/chat-reactions.js?v=8"></script>
   <script src="/static/chat-marks.js?v=5"></script>
   <!-- Khối tiến trình từng bước trong khung chat: phải đứng TRƯỚC app.js vì app.js gọi
        window.JavisSteps ngay khi khung tool_call đầu tiên về. -->
@@ -1213,12 +1218,12 @@
   <script src="/static/screen-awake.js?v=1"></script>
   <script src="/static/incoming-call.js?v=1"></script>
   <script src="/static/call-bar.js?v=1"></script>
-  <script src="/static/app.js?v=169"></script>
+  <script src="/static/app.js?v=170"></script>
   <!-- Pinned answers bar above the main chat, Partners and Chat (chat-pins.js, 2026-11-24). After app.js: it reads
        window.JavisChatPinHost. -->
   <script src="/static/chat-pins.js?v=1"></script>
   <!-- Sau app.js: dải việc nền đọc window.JavisSessions (app.js dựng) để biết phiên + brain. -->
-  <script src="/static/background-strip.js?v=4"></script>
+  <script src="/static/background-strip.js?v=5"></script>
   <!-- Thân bảng chọn model dùng chung: phải đứng TRƯỚC model-picker.js (thanh chat) và
        studio.js (ô Model của trợ lý) vì cả hai gọi window.JavisModelList lúc vẽ. -->
   <script src="/static/model-list.js?v=4"></script>
@@ -1286,14 +1291,14 @@
   <!-- messenger-connect.js loads with the lazy group "packs" (2026-11-23): only the Connections page draws it. -->
   <script src="/static/voice-catalog.js?v=1"></script>
   <script src="/static/console.js?v=219"></script>
-  <script src="/static/mobile-chat.js?v=22"></script>
+  <script src="/static/mobile-chat.js?v=23"></script>
   <script src="/static/brain-view.js?v=1"></script>
   <script src="/static/push.js?v=5"></script>
   <script src="/static/install-nudge.js?v=3"></script>
   <!-- Mời tặng sao GitHub (0.324.0): thẻ hiện ở khoảnh khắc vui, xem server/star_nudge.py. -->
   <link rel="stylesheet" href="/static/star-nudge.css?v=3">
   <script src="/static/star-nudge.js?v=2"></script>
-  <script src="/static/notifications.js?v=19"></script>
+  <script src="/static/notifications.js?v=21"></script>
   <script src="/static/rail-unread.js?v=1"></script>
   <!-- Linh vật ở mép màn hình. Nạp SAU app.js vì nó chỉ được app.js gọi vào
        (setOrbState -> JavisPet.setState), và sau console.js để trang Cài đặt vẽ được thẻ chọn. -->

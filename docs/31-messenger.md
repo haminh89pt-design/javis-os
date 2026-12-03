@@ -31,22 +31,41 @@ Không cần Graph API Explorer, không cần chép Page ID hay token. Làm lầ
 
 Cùng một lần nối ở thẻ Facebook Messenger, Javis đăng được bài lên Trang: chữ, ảnh, album, video, sửa và xoá bài. Nhắn Javis "đăng bài này lên Fanpage" để đăng ngay, hoặc "8 giờ sáng mỗi ngày đăng một bài" để đặt lịch. Cần quyền `pages_manage_posts` (nút Đăng nhập Facebook tự xin; app phải thêm quyền này trước, xem [hướng dẫn từng bước](31-messenger-tung-buoc.md)). Trang nối trước bản 0.438.0 thì Đăng nhập Facebook lại một lần. Bảng kiểm tra có dòng **Đăng bài lên Trang** báo còn thiếu quyền hay không. Kho cài đặt đã gỡ thẻ Facebook Trang; máy đã cài thẻ đó vẫn dùng như cũ.
 
-## Số liệu bài viết (không bắt buộc)
+## Instagram và số liệu bài viết (mặc định, từ 29/11/2026)
 
-Muốn Javis đọc lượt tiếp cận, lượt lưu, lượt bấm của bài viết và của Trang thì tick **Đọc số liệu bài viết (lượt tiếp cận, lượt lưu)** trên form trước khi bấm Đăng nhập Facebook. Ô này xin thêm quyền `read_insights`; app Meta phải thêm quyền đó trước, nếu chưa thì Facebook báo `Invalid Scopes: read_insights` và từ chối cả lần đăng nhập, nên ô để trống sẵn.
+Nút **Đăng nhập Facebook** nay xin luôn quyền Instagram và quyền đọc số liệu, không còn ô tick nào. Nối xong, Javis đọc được:
 
-Cách thêm quyền: vào developers.facebook.com, mở app của bạn, mục **Use cases**, chọn **Manage everything on your Page**, bấm **Customize**, tìm `read_insights` và bấm **Add**. Xong quay lại tick ô và đăng nhập Facebook.
+- **Bài Facebook của Trang:** lượt share, số bình luận, số cảm xúc (like, thả tim...). Hỏi Javis "bài nào tuần này nhiều share nhất".
+- **Bài Instagram của Trang:** like, bình luận, **lượt lưu**, lượt share, lượt tiếp cận, lượt xem.
+- **Số liệu Trang:** lượt xem, người xem, tương tác, lượt theo dõi theo ngày, tuần, 28 ngày.
 
-Trang đã nối thì bấm **Đổi token**, tick ô này và đăng nhập lại. Bảng kiểm tra có dòng **Đọc số liệu bài viết** báo token Trang đã có quyền chưa.
+Facebook không cho đọc lượt lưu của bài Trang qua API, nên lượt lưu chỉ có ở bài Instagram.
+
+App Meta phải có sẵn các quyền này, nếu chưa thì Facebook báo `Invalid Scopes` và từ chối cả lần đăng nhập. Cách thêm (một lần), ở developers.facebook.com, app của bạn, mục **Use cases**:
+
+1. Dòng **Manage everything on your Page**, bấm **Customize**, tìm `read_insights` và bấm **Add**.
+2. Thêm trường hợp sử dụng Instagram (**Manage messaging & content on Instagram**), bấm **Customize**, **Add** đủ `instagram_basic`, `instagram_manage_messages`, `instagram_manage_comments`, `instagram_manage_insights`.
+3. Instagram phải là tài khoản chuyên nghiệp (doanh nghiệp hoặc nhà sáng tạo) đã gắn vào Trang.
+
+Chưa kịp thêm quyền, hoặc không dùng Instagram: lúc đang chờ đăng nhập, bấm **Chỉ Messenger** ngay dưới nút. Javis đăng nhập lại chỉ với quyền của Trang; tin nhắn, bình luận và đăng bài vẫn chạy, chỉ thiếu Instagram và số liệu.
+
+Trang đã nối từ trước thì bấm **Đổi token** và đăng nhập lại một lần. Bảng kiểm tra có dòng **Đọc số liệu bài viết** và dòng Instagram báo token Trang đã đủ quyền chưa.
 
 ## Bình luận Fanpage (từ 0.434.0)
 
-Giống cách Pancake hiển thị: **mỗi bình luận gốc dưới bài viết là một hội thoại riêng** trong Hộp thư, các trả lời bên dưới bình luận đó gom chung vào hội thoại ấy. Tiêu đề hội thoại ghi vài chữ đầu của bài viết. Bạn gõ trả lời trong Hộp thư thì câu đó hiện **công khai ngay dưới bình luận gốc** trên Facebook. Ảnh gửi kèm được, file khác thì không (bình luận chỉ nhận ảnh).
+Giống cách Pancake hiển thị: **mỗi bình luận gốc dưới bài viết là một hội thoại riêng** trong Hộp thư, các trả lời bên dưới bình luận đó (của khách khác, hay của Page) gom chung vào hội thoại ấy. Bạn gõ trả lời trong Hộp thư thì câu đó hiện **công khai ngay dưới bình luận gốc** trên Facebook. Ảnh gửi kèm được, file khác thì không (bình luận chỉ nhận ảnh).
+
+Từ 30/11/2026, cũng giống Pancake:
+
+- **Hội thoại mang tên khách** đã viết bình luận gốc (bài viết vẫn hiện ở thẻ trên đầu cuộc chat). Bạn tự đổi tên thì giữ tên bạn đặt. Facebook không gửi kèm tên thì Javis tự đọc tên người bình luận bằng quyền của Trang.
+- **Mỗi bình luận hiện tên người viết**, và dưới mỗi bình luận có hai nút:
+  - **Trả lời**: ô nhập ghi rõ đang trả lời ai, câu gửi đi nằm ngay dưới đúng bình luận đó. Instagram chỉ cho trả lời dưới bình luận gốc nên Javis gắn `@tên` của người đó vào đầu câu.
+  - **Nhắn riêng**: mở chat Messenger (hoặc tin nhắn Instagram) riêng với người đó, tách hẳn khỏi hội thoại bình luận. Chưa có chat riêng thì khung chat vẫn chuyển sang chat riêng với người đó, ghi rõ **chưa nhắn riêng** (cả bạn lẫn A.I.), kèm ô gõ tin đầu tiên; mũi tên ở đầu khung đưa bạn về bình luận. Gửi xong là mở luôn chat riêng vừa tạo. Một khách vừa bình luận vừa nhắn riêng thì có hai hội thoại: một cho bình luận, một cho tin nhắn riêng.
 
 Mỗi Fanpage chọn một trong ba cách, ở form kết nối hoặc trong danh sách Fanpage đã nối:
 
 - **Hiện ở Hộp thư, bạn trả lời** (mặc định): bình luận vào Hộp thư, bot không tự trả lời. Bấm nhờ bot soạn câu trả lời vẫn được như mọi hội thoại khác.
-- **Bot tự trả lời công khai**: bot trả lời như tin nhắn, nhưng được dặn rằng câu trả lời ai cũng đọc được nên ngắn gọn, không nêu thông tin riêng, cần thì mời khách nhắn tin cho Page.
+- **Bot tự trả lời công khai**: bot trả lời như tin nhắn, nhưng được dặn rằng câu trả lời ai cũng đọc được nên ngắn gọn, không nêu thông tin riêng, cần thì mời khách nhắn tin cho Page. Bot không tự nhắn riêng được, nên cũng được dặn không bao giờ nói là đã nhắn riêng hay đã gửi gì qua Messenger.
 - **Tắt**: bỏ qua bình luận.
 
 Bình luận cần thêm quyền `pages_read_user_content` và `pages_manage_engagement` (nút Đăng nhập Facebook tự xin). Bảng kiểm tra có dòng **Nhận bình luận Trang**: vàng là còn thiếu quyền hoặc Trang chưa gửi bình luận sang Javis, bấm Đăng nhập Facebook lại rồi **Sửa tự động**. Thiếu quyền bình luận thì tin nhắn Messenger vẫn chạy bình thường.

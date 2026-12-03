@@ -466,6 +466,11 @@ class _ApiAuxEngine:
         # Được terminal thật hay không: chỗ dựng engine quyết theo engine Claude nó thay
         # (`cli_cho_bash`), ở đây chỉ còn rào chót là mức `full`.
         self.terminal = bool(terminal) and (mode or "full") == "full"
+        # Issue #1955: a gated workflow step on an API model (Ollama) gets only the hub tools its step grants, by name
+        # (mcp_hub.discover_all `tool_allowlist`). None = every tool the level allows, as before.
+        self.tool_allowlist = None
+        # A step that must not run (a grant the list cannot express): the turn reports this instead of running.
+        self.refuse = ""
 
     def is_available(self) -> bool:
         return bool(self.api_key or api_key_for(self.provider))
@@ -477,6 +482,9 @@ class _ApiAuxEngine:
         import engine as eng
         import mcp_hub
 
+        if self.refuse:
+            yield {"type": "error", "content": self.refuse}
+            return
         key = self.api_key or api_key_for(self.provider)
         if not key:
             import localefmt
@@ -513,11 +521,13 @@ class _ApiAuxEngine:
                 if ctx is not None:
                     tools, route = await mcp_hub.discover_all(
                         self.javis_mode or "full", vault_root=self.vault_root,
-                        workspace_root=list(ctx.workspace_roots), coding_ctx_cua_phien=ctx)
+                        workspace_root=list(ctx.workspace_roots), coding_ctx_cua_phien=ctx,
+                        tool_allowlist=self.tool_allowlist)
                     co_terminal = "javis_terminal" in route
                 else:
                     tools, route = await mcp_hub.discover_all(self.javis_mode or "full",
-                                                              vault_root=self.vault_root)
+                                                              vault_root=self.vault_root,
+                                                              tool_allowlist=self.tool_allowlist)
             except Exception as e:
                 print(f"[aux discover] {e}", file=sys.stderr)
 
@@ -1277,8 +1287,9 @@ def strip_tools(engine, base):
     set, empty MCP file, empty cwd), so it is safe as is. Every other link is stripped or DROPPED:
 
     - API engines: `no_tools` skips `discover_all`.
-    - Codex: no `-p` profile (that is where the hub entry lives) and `mcp_servers={}` wipes any MCP the user's
-      own config.toml declares.
+    - Codex: `claude_cli.codex_text_only` (2026-11-30): no `-p` profile (that is where the hub entry lives),
+      `mcp_servers={}`, its native shell, web and file tools switched off, and a read-only sandbox. Before, only the
+      MCP was wiped, so a judge turn on Codex still had a shell.
     - Grok: its MCP file lives in the working directory (the empty sandbox folder), so the hub entry is removed.
     - Antigravity (`agy`) and anything unknown: dropped. `agy` reads MCP servers from the shared HOME file, which
       also serves the owner's own chats, so there is no way to take the hub away for one turn.
@@ -1299,11 +1310,9 @@ def strip_tools(engine, base):
                 e.no_tools = True
                 keep.append(e)
                 continue
-            from claude_cli import CodexCLI
+            from claude_cli import CodexCLI, codex_text_only
             if isinstance(e, CodexCLI):
-                e.profile = None
-                e.extra_config = [c for c in (e.extra_config or []) if not str(c).startswith("mcp_servers")]
-                e.extra_config.append("mcp_servers={}")
+                codex_text_only(e)
                 keep.append(e)
                 continue
             import grok_cli

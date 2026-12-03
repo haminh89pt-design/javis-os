@@ -333,7 +333,7 @@ tools Javis already has, that door carries five tools only the outside AI sees (
 |---|---|---|
 | `javis_chat_find` | Find chats by title (accents ignored) or content | Any |
 | `javis_chat_read` | Read the last messages of a chat | Any |
-| `javis_chat_send` | Post into a chat as if the owner typed it, wait for the answer | Full only |
+| `javis_chat_send` | Post into a chat as if the owner typed it (no `id` opens a new chat), wait for the answer | Full only |
 | `javis_chat_result` | Read the answer when Javis takes long | Any |
 | `javis_chat_note` | Save a note of the outside chat: what the owner said and decided (since 0.441.0) | Draft, Full |
 | `javis_sync_setup` | Turn on Javis Sync on a coding agent's machine: returns one install command the AI runs | Draft, Full |
@@ -390,7 +390,7 @@ and reports back. No command to type, no token to copy. To turn it on later, tel
 Manual setup (a machine not connected to Gate): create a token on the **Integrations** page, **API tokens** tab, then:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/blogminhquy/javis-os/main/tools/javis-sync/javis_sync.py
+curl -fsSLO https://git.javisos.com/javis-os/raw/tools/javis-sync/javis_sync.py
 python3 javis_sync.py install --url https://<your-javis-domain> --token jvs_...
 ```
 

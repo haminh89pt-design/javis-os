@@ -2950,6 +2950,8 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
                 result = await chat_bridge.goi_tool(name, params.get("arguments") or {}, mode,
                                                     (gate or {}).get("source") or "",
                                                     base_url=str((gate or {}).get("base_url") or ""))
+                # #1924: finished work this AI has not read rides on whatever it calls next.
+                result = chat_bridge.attach_unread(name, result, (gate or {}).get("source") or "")
                 return {"jsonrpc": "2.0", "id": mid, "result": {
                     "content": [{"type": "text", "text": result}],
                     "isError": result.startswith("ERROR:"),
@@ -2986,6 +2988,9 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
             if gate_bound and (vault_root or result.startswith("ERROR:")):
                 import gate_brain
                 result += "\n\n" + gate_brain.result_line(vault_root, vault_nguon)
+            # #1924: finished work this AI has not read rides on any Javis tool it calls next, not only the chat ones.
+            import chat_bridge
+            result = chat_bridge.attach_unread(name, result, (gate or {}).get("source") or "")
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text", "text": result}],
                 "isError": result.startswith("ERROR:"),
@@ -3143,8 +3148,9 @@ def claude_config_path(mode="full", vault_root=None, bot=False):
 
     `vault_root` gắn thêm header X-Javis-Vault, tức hub cấp CẢ nhóm tool file
     (javis_read_file/javis_write_file/javis_use_skill) và khoá chúng vào đúng brain đó qua
-    `_safe_path`. Mặc định KHÔNG gắn, và đó là chủ ý: engine Claude bình thường đã có Read/
-    Write native nên thêm nhóm này chỉ tạo hai bộ tool trùng chức năng.
+    `_safe_path`. Since 2026-12-02 (issue 2058) `_apply_mcp` always passes the run's brain when it knows it: without
+    the header the hub still offered the file tools, but on the brain guessed from the most recent chat, so a
+    scheduled job could read and write in another brain.
 
     Chỗ cần nó là đường Claude bị CHẶN tool native - bot chuyên trách ở mức Được ghi/Toàn
     quyền. Bot không được chạm Read/Write của Claude Code (nó nhận đường dẫn tuyệt đối, trèo
@@ -3246,8 +3252,28 @@ def codex_profile_name():
     return "javis" if p == 7777 else f"javis-{p}"
 
 
+def codex_home_dir() -> Path:
+    """The Codex home Javis runs account 1 with, so the profile lands where Codex reads it (#1939).
+
+    Same rule as claude_cli.codex_env (every Codex spawn) and plan_accounts.default_home (the folder an extra
+    ChatGPT account copies its `*.toml` from): CODEX_HOME when set, else `<home>/.codex`. The Windows install sets
+    CODEX_HOME to a folder under the install, and writing the profile to ~/.codex then left `codex -p javis` with
+    no hub at all."""
+    env = (os.environ.get("CODEX_HOME") or "").strip()
+    if env:
+        return Path(env).expanduser()
+    try:
+        import claude_cli   # lazy: claude_cli is heavy and mcp_hub loads early
+        home = claude_cli._home_dir()
+        if str(home) not in ("", "."):
+            return home / ".codex"
+    except Exception:
+        pass
+    return Path.home() / ".codex"
+
+
 def codex_profile_path():
-    return Path.home() / ".codex" / f"{codex_profile_name()}.config.toml"
+    return codex_home_dir() / f"{codex_profile_name()}.config.toml"
 
 
 # The hub entry pre-approves its own tool calls in Codex (#1722). Javis never runs Codex interactively: `codex exec`

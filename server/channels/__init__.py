@@ -57,6 +57,13 @@ Optional module attributes (0.459.0, internal API channel):
 Pack channels may also set `SPEC.logo_svg`: their own logo, the inner SVG of a 24x24 viewBox, filtered to plain
 drawing elements (`_clean_svg`), so icons.js does not need to know them.
 
+    NETWORK_LOGOS = {"<network>": {"nhan": "Shopee", "mau": "#EE4D2D", "logo_svg": "<inner SVG, 24x24>"}}
+                                  how the inbox draws the networks a channel reaches (a chat's logo and chip, the Network
+                                  filter), for networks icons.js does not know: Shopee, Lazada, TikTok Shop... through a
+                                  pack bridging them. The logo is filtered like `SPEC.logo_svg`; a network whose logo is
+                                  missing or refused still gets its display name. A network icons.js already draws keeps
+                                  its own logo and name, so a pack can never repaint a core network.
+
 Renaming a chat from the inbox (2026-11-27):
     RENAMES = {"group": "title", "private": "alias"}   which chats the platform lets Javis rename, and how: "title" is
                                   the chat's own name, the same for everyone (a Zalo or Telegram group); "alias" is the
@@ -67,6 +74,7 @@ Renaming a chat from the inbox (2026-11-27):
 """
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.util
 import re
@@ -251,6 +259,12 @@ _SVG_ATTRS = {"d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry"
 _SVG_BAD_VALUE = re.compile(r"url\(\s*(?!#)|javascript:|data:|expression|[<>]", re.I)
 
 
+@functools.lru_cache(maxsize=256)
+def _clean_svg_cached(svg: str) -> str:
+    """`_clean_svg` once per distinct logo: the channel list is served on every inbox refresh."""
+    return _clean_svg(svg)
+
+
 def _clean_svg(svg: str) -> str:
     svg = str(svg or "").strip()
     if not svg or len(svg) > 8000:
@@ -413,7 +427,38 @@ def cho_giao_dien() -> List[dict]:
             "cai_dat_tk": _account_settings(_MOD.get(s.id)),
             # Declarative credential form (pack channels): fields the dashboard draws instead of one token box.
             "token_form": _token_form(_MOD.get(s.id)),
+            # Logos and names of the networks this channel reaches (`NETWORK_LOGOS`), see `Icons.learnChannels`.
+            "network_logos": _network_logos(_MOD.get(s.id)),
         })
+    return out
+
+
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{3,8}$")
+MAX_NETWORK_LOGOS = 40
+
+
+def _network_logos(m) -> List[dict]:
+    """`NETWORK_LOGOS` of a channel module as [{"id", "nhan", "mau", "logo_svg"}], cleaned entry by entry: a bad
+    network id or an entry with neither a name nor a usable logo is dropped, a refused logo leaves the name."""
+    raw = getattr(m, "NETWORK_LOGOS", None)
+    if not isinstance(raw, dict):
+        return []
+    out = []
+    try:
+        for net, v in list(raw.items())[:MAX_NETWORK_LOGOS]:
+            net = clean_network(net)
+            if not net or not isinstance(v, dict):
+                continue
+            name = _form_text(v.get("nhan"), 40).strip()
+            svg = _clean_svg_cached(str(v.get("logo_svg") or ""))
+            if not name and not svg:
+                continue
+            color = str(v.get("mau") or "")
+            out.append({"id": net, "nhan": name or net, "mau": color if _HEX_COLOR.match(color) else "",
+                        "logo_svg": svg})
+    except Exception as e:  # noqa: BLE001 - a broken table must not take the channel list down
+        print(f"[channels] network logos of {getattr(m, '__name__', m)}: {type(e).__name__}: {e}", file=sys.stderr)
+        return []
     return out
 
 
@@ -429,7 +474,7 @@ def cho_giao_dien() -> List[dict]:
 #                "options": {"url": "/ext/<slug>/<path>", "list": "<array key>", "value": "<item key>",
 #                            "label": "@{username} ({platform})", "empty": label, "from": ["<keys>"],
 #                            "fill": {"<field key>": "<item key>"}, "button": label, "auto_single": bool,
-#                            "network": "<item key>"}}],
+#                            "network": "<item key>", "open_connections": bool}}],
 #    "webhook_params": {"<query param>": "<field key>"}}
 #
 # `webhook_params` goes into a GET query string (logs, browser history), so it may only name a NON-secret field: a
@@ -439,6 +484,9 @@ def cho_giao_dien() -> List[dict]:
 # a GET. Option URLs must stay under /ext/ (plugin routes), so a declared form can never call a core route.
 # `options.network` names the item key holding the item's social network: an item on a network a core channel already
 # answers (`covered_networks`) is never picked by itself and asks for an acknowledgement when the owner picks it.
+# `options.open_connections` (2026-11-30): the select lists accounts already connected on the Connections page (a QR
+# sign-in, a saved API key), so the dashboard puts an Open Connections button beside it, the way the personal Zalo card
+# does: the owner adds or fixes the connection there instead of pasting its secret a second time.
 _FORM_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _FORM_URL = re.compile(r"^/ext/[a-z0-9][a-z0-9._-]{0,63}(/[A-Za-z0-9._-]+){1,4}$")
 _FORM_TYPES = ("text", "password", "select")
@@ -493,6 +541,7 @@ def _token_form(m) -> dict:
                     "button": _form_text(op.get("button"), 60),
                     "auto_single": bool(op.get("auto_single")),
                     "network": _form_key(op.get("network")),
+                    "open_connections": op.get("open_connections") is True,
                 }
             fields.append(o)
         if not fields:

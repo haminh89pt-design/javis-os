@@ -139,11 +139,35 @@
   var projects = [];      // [{id,name,icon,session_count}] của brain đang xem
   var projBar = null;
   var ungroupedUnread = 0; // unread chats in no project (/projects ungrouped_unread), the dot on "Chưa xếp nhóm"
+  var autoProject = false; // issue #2045: chats go into the project they clearly belong to (/projects auto_project)
   var projectRefreshTimer = null, projectRequest = 0;
+  var projectsChannel = "";   // the column whose counts `projects` holds (unread_count, session_count)
 
-  function projKey() { return PROJ_KEY + "." + brain(); }
+  // 2026-11-30 (owner: "đưa toàn bộ phần quản lý project ở bên khung trò chuyện vào khung lịch sử chat của 1 agent"):
+  // each history column keeps its own pick. The Chat page's list and the history of each assistant (Partners page)
+  // are different lists, so picking a project for one assistant must not filter Javis's own chats, nor another
+  // assistant's. The Chat page keeps the key it always had.
+  function projKeyFor(channel) { return PROJ_KEY + "." + brain() + (channel ? "|" + channel : ""); }
+  function projKey() { return projKeyFor(kenhLoc); }
   function curProject() {
     try { return localStorage.getItem(projKey()) || ""; } catch (e) { return ""; }
+  }
+  // The Chat page's pick, whichever column is mounted. A chat whose id the dashboard mints itself is always one of
+  // Javis's own chats (an assistant's chat is made by the server first), so claim() and the chip read this one.
+  function mainProject() {
+    try { return localStorage.getItem(projKeyFor("")) || ""; } catch (e) { return ""; }
+  }
+  // Which columns group their chats into projects: the Chat page, an assistant's history and the Coding page. A
+  // workflow's history does not: a workflow run takes no project context on the server.
+  function projectsOnFor(channel) { return !channel || /^(agent|coding):/.test(String(channel)); }
+  function projectsOn() { return projectsOnFor(kenhLoc); }
+  // The project the list is filtered on ("" = all of them).
+  function listProject() { return projectsOn() ? curProject() : ""; }
+  // The channel part of the history's queries (/sessions, /sessions/search, /projects). An assistant's history also
+  // holds the chats of the bots that use it (`bots=1`, see main.py _agent_history_channels).
+  function chanQuery() {
+    if (!kenhLoc) return "";
+    return "&channel=" + encodeURIComponent(kenhLoc) + (kenhLoc.indexOf("agent:") === 0 ? "&bots=1" : "");
   }
   function setCurProject(id) {
     try {
@@ -188,7 +212,7 @@
     });
   }
   function refreshProjects() {
-    if (!projBar || kenhLoc) return;
+    if (!projBar) return;
     clearTimeout(projectRefreshTimer);
     projectRefreshTimer = setTimeout(function () { loadProjects(); }, 150);
   }
@@ -215,13 +239,17 @@
   }
 
   async function loadProjects() {
-    var requestedBrain = brain(), request = ++projectRequest;
+    var requestedBrain = brain(), requestedChannel = kenhLoc, request = ++projectRequest;
     var previousLabel = projLabelHtml();
     try {
-      var d = await (await fetch("/projects?brain=" + encodeURIComponent(requestedBrain) + unreadSkipQuery())).json();
-      if (request !== projectRequest || requestedBrain !== brain()) return;
+      // The counts belong to the column on screen: an assistant's history counts that assistant's chats.
+      var d = await (await fetch("/projects?brain=" + encodeURIComponent(requestedBrain) + chanQuery() +
+                                 unreadSkipQuery())).json();
+      if (request !== projectRequest || requestedBrain !== brain() || requestedChannel !== kenhLoc) return;
       projects = d.projects || [];
+      projectsChannel = requestedChannel;
       ungroupedUnread = Number(d.ungrouped_unread) || 0;
+      autoProject = d.auto_project === true;
     } catch (e) { return; }
     // Project đang mở vừa bị xoá (ở tab khác, hoặc brain khác) → về "Tất cả". Không có nhát
     // này thì danh sách rỗng trơn mà người dùng không hiểu vì sao.
@@ -289,7 +317,7 @@
       rows.push({
         label: p.name,
         icon: p.icon || "folder",
-        right: String(p.session_count || 0),
+        right: p.session_count == null ? "" : String(p.session_count),   // null: this column's counts are on the way
         on: cur === p.id,
         projectId: p.id,
         unread: projectNeedsAttention(p),
@@ -308,11 +336,31 @@
     });
     rows.push({ sep: true });
     rows.push({ label: window.t("sess.proj_new"), run: function () { newProject(); } });
+    // Issue #2045: a chat in no project goes into the project it clearly belongs to (a line with Undo), or gets one
+    // "may belong to" line. Off unless ticked here.
+    if (projects.length) {
+      rows.push({ label: window.t("sess.auto_project"), icon: autoProject ? "circle-check" : "circle", on: autoProject,
+                  run: function () { toggleAutoProject(); } });
+    }
     // 0.454.0: drag the projects into the owner's own order (reorder-dialog.js), like the brain picker.
     if (projects.length > 1 && window.JavisReorder) {
       rows.push({ label: window.t("reorder.menu_projects"), icon: "arrow-up-down", run: function () { reorderProjects(); } });
     }
     openMenu(anchor, rows);
+  }
+
+  function toggleAutoProject() {
+    var want = !autoProject, fd = new FormData();
+    fd.append("section", "chat");
+    fd.append("data", JSON.stringify({ auto_project: want }));
+    fetch("/settings", { method: "POST", body: fd, credentials: "same-origin" }).then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || d.ok === false) throw new Error("save");
+        autoProject = want;
+        if (window.JavisToast) window.JavisToast(window.t(want ? "sess.auto_project_on" : "sess.auto_project_off"));
+      }).catch(function () {
+        if (window.JavisToast) window.JavisToast(window.t("sess.auto_project_fail"));
+      });
   }
 
   function reorderProjects() {
@@ -393,7 +441,12 @@
     // Mở sẵn một hội thoại trống: bộ lọc vừa trỏ vào project mới nên tin đầu tiên rơi đúng
     // vào đó (JavisProjects.claim). Rồi mở luôn khung project kèm banner chào - một project
     // rỗng thì chưa đổi được gì cho lượt chat nào, phải nói ra chỗ để đổ hướng dẫn vào.
-    try { if (window.JavisSessions) window.JavisSessions.new(); } catch (e) {}
+    // An assistant's history opens a new chat with THAT assistant (its page makes the chat in the project, see
+    // JavisProjects.forChannel), never a plain Javis chat.
+    try {
+      if (hamTaoMoi) hamTaoMoi();
+      else if (window.JavisSessions) window.JavisSessions.new();
+    } catch (e) {}
     quenPhienProj();
     pdOnboard = true;
     openProjDrawer(r.id);
@@ -410,7 +463,9 @@
   async function delProject(p) {
     // Nói THẲNG hội thoại không mất. Người dùng gom nhóm để đỡ rối, không ai muốn một cú bấm
     // nhầm cuốn theo cả tháng trò chuyện - và cũng không có đường hoàn tác nào.
-    var n = p.session_count || 0;
+    // Every chat of the project, on every page (Javis's own and each assistant's), archived ones too: deleting the
+    // project unlinks all of them, while `session_count` counts only the column on screen.
+    var n = p.total_count != null ? Number(p.total_count) || 0 : (p.session_count || 0);
     if (!confirm(window.t("sess.proj_del_q", { ten: p.name || "" }) + "\n\n" +
                  (n ? window.t("sess.proj_del_n", { count: n })
                     : window.t("sess.proj_del_empty")))) return;
@@ -452,7 +507,10 @@
   /** Project ĐANG CÓ HIỆU LỰC cho lượt chat hiện tại. */
   async function duAnCuaLuot() {
     var sid = currentId();
-    var loc = curProject();
+    // An unsaved chat is one of Javis's own (an assistant's chat exists on the server before its first message), so
+    // the Chat page's pick is the one its first message is claimed into. The exception is the Partners page between
+    // "New conversation" and the server's answer: that chat will be born in the assistant column's pick.
+    var loc = partnersPageOnScreen() ? curProject() : mainProject();
     var locThat = (loc && loc !== "none") ? loc : "";
     // Chưa có phiên = khung chat trống. Tin sau sẽ được JavisProjects.claim() gắn vào đúng
     // project đang lọc, nên chip báo trước điều đó là đúng chứ không phải đoán.
@@ -476,6 +534,11 @@
   }
 
   function quenPhienProj() { phienProj = { sid: "", pid: "", title: "", archived: false }; }
+  // The Partners page is the page on screen and the column mounted is an assistant's (its chip host only lives there).
+  function partnersPageOnScreen() {
+    var h = document.querySelector(".proj-chip-host[data-proj-only]");
+    return !!(kenhLoc && h && h.getClientRects().length);
+  }
 
   // ── Conversation title (0.251.0) ─────────────────────────────────────────────
   // The open conversation's name, next to the collapse button on the Chat and Code pages. It
@@ -512,8 +575,13 @@
     // loadProjects() ở đây (nó gọi ngược lại hàm này - vòng lặp vô tận).
     if (pid && !p && !projects.length) {
       try {
-        var d = await (await fetch("/projects?brain=" + encodeURIComponent(brain()))).json();
-        projects = d.projects || [];
+        // Same counts as the mounted column's own load (chanQuery), so whichever answer lands last is right.
+        var requestedChannel = kenhLoc;
+        var d = await (await fetch("/projects?brain=" + encodeURIComponent(brain()) + chanQuery())).json();
+        if (!projects.length && requestedChannel === kenhLoc) {
+          projects = d.projects || [];
+          projectsChannel = requestedChannel;
+        }
         p = projById(pid);
       } catch (e) {}
     }
@@ -530,6 +598,7 @@
         '<button class="cts-btn cts-share" type="button" title="' + esc(pdT("cts.share")) + '"' +
           ' aria-label="' + esc(pdT("cts.share")) + '">' + ic("share-2") + "</button>"
       : "";
+    var chipHtml = "";
     if (p) {
       var meta = "";
       if (p.file_count) meta += '<span class="pc-n">' + ic("file-text") + (p.file_count) + '</span>';
@@ -538,13 +607,14 @@
       // CỘNG THÊM, không gán đè. Bản 0.54.0 viết `html =` ở đây nên hễ cuộc thuộc một project
       // là nút "file & link của cuộc" bị xoá sạch - mà đó lại là trường hợp thường gặp nhất,
       // nên nút coi như không tồn tại (chủ repo báo 01/09).
-      html += '<button class="proj-chip' + (coGi ? " co-gi" : "") + '" type="button" title="' +
+      chipHtml = '<button class="proj-chip' + (coGi ? " co-gi" : "") + '" type="button" title="' +
                esc(pdT("proj.chip_title")) + '">' +
                '<span class="pc-ico">' + projIcon(p) + '</span>' +
                '<span class="pc-name">' + esc(p.name) + '</span>' +
                (meta ? '<span class="pc-meta">' + meta + '</span>' : '') +
                '<span class="pc-dot"></span>' +
              '</button>';
+      html += chipHtml;
     }
     // 2026-11-09: the chat on screen is archived. Say it in the title bar, with the way back to the list.
     var sidNay = currentId();
@@ -552,8 +622,10 @@
       html = '<button class="cs-arch-chip" type="button" title="' + esc(pdT("sess.arch_back")) + '">' + ic("archive") +
         '<span>' + esc(pdT("sess.arch_chip")) + '</span><b>' + esc(pdT("sess.arch_back")) + '</b></button>' + html;
     }
+    // 2026-11-30: the Partners page bar has its own paperclip (documents of the assistant or of this chat), so its
+    // host (`data-proj-only`) takes the project chip alone: which project this chat with the assistant is in.
     hosts.forEach(function (h) {
-      h.innerHTML = html;
+      h.innerHTML = h.hasAttribute("data-proj-only") ? chipHtml : html;
       var ab = h.querySelector(".cs-arch-chip");
       if (ab) ab.onclick = function () { luuTru({ id: sidNay }, false); };
       var b = h.querySelector(".proj-chip");
@@ -1452,7 +1524,8 @@
   var agentHoc = null;       // {slug, lessons, loi} of the assistant whose Learned tab is showing
   var hocDangNap = null;     // {slug, p}: one load per assistant at a time
   var AGENT_LESSON_MAX = 300;
-  var HOC_WHERE_KEY = { all: "ags.where_all", dm: "ags.where_dm", team: "ags.where_team" };
+  // "customers" (2026-11-30): taught from the inbox, used only when the assistant answers customers.
+  var HOC_WHERE_KEY = { all: "ags.where_all", dm: "ags.where_dm", team: "ags.where_team", customers: "ags.where_customers" };
   var HOC_SRC_KEY = { owner: "ags.src_owner", learnt: "ags.src_learnt", legacy: "ags.src_legacy" };
 
   /** The drawer is about an assistant: its own drawer, or a chat of it opened from the Cộng sự page. */
@@ -2402,10 +2475,9 @@
   var archView = false, archCount = 0;
 
   async function fetchList() {
-    var b = brain(), p = kenhLoc ? "" : curProject(), arch = archView;
+    var b = brain(), p = listProject(), arch = archView;
     var r = await fetch("/sessions?brain=" + encodeURIComponent(b) + "&limit=" + (shown + 1) +
-                        (p ? "&project=" + encodeURIComponent(p) : "") +
-                        (kenhLoc ? "&channel=" + encodeURIComponent(kenhLoc) + (kenhLoc.indexOf("agent:") === 0 ? "&bots=1" : "") : "") +
+                        (p ? "&project=" + encodeURIComponent(p) : "") + chanQuery() +
                         (arch ? "&archived=1" : "") + "&unread_first=1");
     var data = await r.json();
     archCount = Number(data.archived_count) || 0;
@@ -2418,10 +2490,11 @@
   /** Gắn cột lịch sử vào một khung.
    *
    * `opts.kenh`      - chỉ hiện hội thoại của kênh này (trang Cộng sự: "agent:<slug>").
-   * `opts.chiHoiThoai` - bỏ hàng tab Hội thoại|Thư mục và thanh project. Cột phải trang Cộng
-   *                    sự đã có tab riêng bao ngoài rồi, lồng thêm một tầng tab nữa là rối;
-   *                    còn project là cách gom hội thoại của NGƯỜI DÙNG, không áp cho hội
-   *                    thoại của một trợ lý.
+   * `opts.chiHoiThoai` - bỏ hàng tab Hội thoại|Thư mục. Cột phải trang Cộng sự đã có tab riêng
+   *                    bao ngoài rồi, lồng thêm một tầng tab nữa là rối. The project bar stays
+   *                    (2026-11-30): an assistant's chats group into the same projects, so one
+   *                    assistant works on several of them (a workflow's history has none, see
+   *                    projectsOnFor).
    * `opts.onNew`     - thay hành vi nút "Hội thoại mới" (kênh cộng sự phải mở đúng kênh).
    * `opts.trangTri`  - hàm (s) -> {dau, meta}: HTML chèn thêm vào một hàng (xem hamTrangTri).
    */
@@ -2436,23 +2509,33 @@
     hamTaoMoi = typeof o.onNew === "function" ? o.onNew : null;
     hamTrangTri = typeof o.trangTri === "function" ? o.trangTri : null;
     var gonNhe = !!o.chiHoiThoai;
+    // The counts in `projects` belong to the column that loaded them. Mounting another column (another assistant,
+    // or back to the Chat page) must not show its red dots until /projects answers for this one.
+    if (projectsChannel !== kenhLoc) {
+      ungroupedUnread = 0;
+      projects.forEach(function (p) { p.unread_count = 0; p.session_count = null; });
+    }
     if (gonNhe) {
       side.classList.add("cside-gon");
       side.innerHTML =
         '<div class="cside-pane on" data-pane="chat">' +
           '<button class="cside-new" type="button" data-i18n="sess.new_chat">' + esc(window.t("sess.new_chat")) + '</button>' +
+          // 2026-11-30 (owner): the project bar of the Chat page, in an assistant's history too, so one assistant
+          // works on several projects. Same bar, same picker, same menus; only the list it filters differs.
+          (projectsOn() ? '<div class="cside-proj"></div>' : '') +
           // Câu mời khác của trang Trò chuyện: ở đây ô tìm CHỈ soi hội thoại của cộng sự đang
           // mở, hứa "mọi hội thoại" là hứa sai.
-          '<input class="cside-search" data-i18n-ph="sess.search_ph_kenh" placeholder="' + esc(window.t("sess.search_ph_kenh")) + '">' +
+          '<input class="cside-search"' + chatSearchAttrs() + ' data-i18n-ph="sess.search_ph_kenh" placeholder="' + esc(window.t("sess.search_ph_kenh")) + '">' +
           '<div class="cside-list"></div>' +
         '</div>';
       listEl = side.querySelector(".cside-list");
       ganTaiTruoc(listEl);
       ganChanLuuTru();
       searchEl = side.querySelector(".cside-search");
-      projBar = null;
+      projBar = side.querySelector(".cside-proj");
       cayEl = null;
       noiODoTimVaNutMoi();
+      if (projBar) { renderProjBar(); loadProjects(); }
       loadList();
       return;
     }
@@ -2468,8 +2551,8 @@
       '</div>' +
       '<div class="cside-pane" data-pane="chat">' +
         '<button class="cside-new" type="button" data-i18n="sess.new_chat">' + esc(window.t("sess.new_chat")) + '</button>' +
-        '<div class="cside-proj"></div>' +
-        '<input class="cside-search" data-i18n-ph="sess.search_ph" placeholder="' + esc(window.t("sess.search_ph")) + '">' +
+        (projectsOn() ? '<div class="cside-proj"></div>' : '') +
+        '<input class="cside-search"' + chatSearchAttrs() + ' data-i18n-ph="sess.search_ph" placeholder="' + esc(window.t("sess.search_ph")) + '">' +
         '<div class="cside-list"></div>' +
       '</div>' +
       '<div class="cside-pane" data-pane="files"></div>';
@@ -2483,10 +2566,28 @@
     side.querySelectorAll(".cside-tab").forEach(function (b) {
       b.onclick = function () { chonTab(b.dataset.tab); };
     });
-    renderProjBar();   // vẽ ngay từ localStorage, khỏi nháy thanh trống trong lúc chờ /projects
-    loadProjects();
+    if (projBar) {
+      renderProjBar();   // vẽ ngay từ localStorage, khỏi nháy thanh trống trong lúc chờ /projects
+      loadProjects();
+    }
     loadList();   // lần đầu mở panel: nạp THẲNG, không qua debounce 150ms của refresh()
     chonTab(tabDaLuu());
+  }
+
+  // 2026-11-30: ô tìm hội thoại không có type nên Chrome coi là ô tên đăng nhập và tự điền
+  // (chủ máy từng lưu mật khẩu cho trang Javis). Lọc theo chữ tự điền làm danh sách hiện đoạn
+  // trích thay cho tên hội thoại. autocomplete="off" một mình không đủ: trình quản lý mật khẩu
+  // của Chrome bỏ qua nó, nên thêm type="search", tên riêng, cờ bỏ qua của các trình quản lý mật
+  // khẩu phổ biến, và isAutofilled() làm lưới cuối.
+  function chatSearchAttrs() {
+    return ' type="search" name="javis-chat-q" autocomplete="off" spellcheck="false"' +
+      ' data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"';
+  }
+
+  function isAutofilled(el) {
+    try { if (el.matches(":autofill")) return true; } catch (e) {}
+    try { if (el.matches(":-webkit-autofill")) return true; } catch (e) {}
+    return false;
   }
 
   // Hai dây nối giống nhau ở cả hai chế độ gắn, tách ra cho khỏi chép đôi.
@@ -2498,7 +2599,10 @@
       closeDrawerIfNarrow();
     };
     if (!searchEl) return;
-    searchEl.oninput = function () {
+    searchEl.oninput = searchEl.onchange = function () {
+      // Trình duyệt vẫn tự điền thì xoá ngay: chữ đó không phải người dùng gõ, để nguyên là
+      // danh sách bị lọc theo tên đăng nhập và mỗi dòng hiện đoạn trích thay cho tên hội thoại.
+      if (searchEl.value && isAutofilled(searchEl)) searchEl.value = "";
       clearTimeout(searchTimer);
       var q = searchEl.value.trim();
       searchTimer = setTimeout(function () { q ? doSearch(q) : loadList(); }, 280);
@@ -2544,7 +2648,7 @@
     // debounce nhẹ: response + notifySessions có thể bắn sát nhau
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(function () {
-      if (projBar && !kenhLoc && !changedBrain) loadProjects();
+      if (projBar && !changedBrain) loadProjects();
       var q = searchEl && searchEl.value.trim();
       q ? doSearch(q) : loadList();
     }, 150);
@@ -2606,7 +2710,7 @@
     // không có cache mới hiện "Đang tải…". Các lần sau giữ danh sách cũ cho khỏi nháy.
     if (!listEl.querySelector(".cside-item")) {
       if (cached && cached.brain === brain() && cached.kenh === kenhLoc && cached.arch === archView &&
-          cached.project === (kenhLoc ? "" : curProject()) && cached.items.length) {
+          cached.project === listProject() && cached.items.length) {
         renderList(cached.items.slice(0, shown), cached.items.length > shown);
       } else {
         listEl.innerHTML = '<div class="cside-empty pg-loading">' + esc(window.t("sess.loading")) + '</div>';
@@ -2702,9 +2806,10 @@
       // luôn hiện đi theo từng hàng, đúng khuôn danh sách trợ lý / quy trình của trang Cộng sự
       // (chủ dự án chốt 16/09 sau khi dùng bản 0.59.20).
       // Red dot for a chat Javis answered after the owner last looked. The chat open on screen is being read right now.
-      // Project tag: only in the owner's own list (an agent's history has no projects) and only when the list is not
-      // already filtered to that very project, where every row would repeat the same name.
-      var pid = (!kenhLoc && s.project_id && s.project_id !== curProject()) ? String(s.project_id) : "";
+      // Project tag: in every column that groups into projects (the Chat page, an assistant's history since
+      // 2026-11-30), and only when the list is not already filtered to that very project, where every row would
+      // repeat the same name.
+      var pid = (projectsOn() && s.project_id && s.project_id !== curProject()) ? String(s.project_id) : "";
       var pTag = projById(pid);
       var chuaDoc = !!s.unread && !isRun;   // still working: the spinner says so, the dot waits for the end
       if (chuaDoc && s.id === cur && chatOnScreen() && !isHeldUnread(s.id)) { chuaDoc = false; s.unread = false; markRead(s.id); }
@@ -2764,7 +2869,7 @@
     listEl.innerHTML = '<div class="cside-empty">' + esc(window.t("sess.searching")) + '</div>';
     try {
       var r = await fetch("/sessions/search?q=" + encodeURIComponent(q) + "&brain=" + encodeURIComponent(brain()) +
-                          (kenhLoc ? "&channel=" + encodeURIComponent(kenhLoc) + (kenhLoc.indexOf("agent:") === 0 ? "&bots=1" : "") : "") + "&limit=40");
+                          chanQuery() + "&limit=40");
       var data = await r.json();
       var hits = data.results || [];
       if (!hits.length) { listEl.innerHTML = '<div class="cside-empty">' + esc(window.t("sess.no_result")) + '</div>'; return; }
@@ -2947,7 +3052,7 @@
         smItem("delete", "trash-2", "sess.del_forever", { danger: true });
     }
     var h2 = smItem("pin", s.pinned ? "pin-off" : "pin", s.pinned ? "proj.pin_off" : "sess.pin_top");
-    if (!kenhLoc) h2 += smItem("proj", "folder", "sess.move_to", { more: true });
+    if (projectsOn()) h2 += smItem("proj", "folder", "sess.move_to", { more: true });
     h2 += smItem("rename", "pencil", "sess.rename") + smSep() +
       smItem("share", "share-2", "sess.share_link") +
       smItem("export", "download", "sess.export_md");
@@ -3221,10 +3326,19 @@
   // trong DB thì tới lượt server xử lý mới có - endpoint tự tạo hàng khi nhận kèm brain.
   window.JavisProjects = {
     current: curProject,
+    // The project a new chat of `channel` is born in (2026-11-30): that history column's pick, "" for none. The
+    // Partners page sends it with POST /sessions/new, because an assistant's chat is made on the server before its
+    // first message, so claim() below never sees it.
+    forChannel: function (channel) {
+      if (!projectsOnFor(channel)) return "";
+      var p = "";
+      try { p = localStorage.getItem(projKeyFor(String(channel || ""))) || ""; } catch (e) {}
+      return p === "none" ? "" : p;
+    },
     // Returns the request (2026-11-15), so the first message of the chat waits for it: the server reads the chat's
     // project at the start of the turn to bring the project's GitHub repos in (main._seed_chat_repos).
     claim: function (sid) {
-      var p = curProject();
+      var p = mainProject();
       if (!sid || !p || p === "none") return;
       return post("/sessions/" + encodeURIComponent(sid) + "/project",
                   { project_id: p, brain: brain() });

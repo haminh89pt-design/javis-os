@@ -19,6 +19,10 @@
  * Lượt trợ lý tự làm (owner, 16/11/2026): mỗi lượt Auto tự nhìn quanh, tự xem lại là một thẻ ở nguồn Auto. Server gửi mã
  * (`title_code`, `outcome`), ở đây đọc bằng lời: tiêu đề nói lượt đó là gì, dòng kết quả nói nó kết thúc ra sao.
  *
+ * Việc định kỳ (2026-12-02): nhắc hẹn và vòng lặp chạy dưới tên trợ lý có nguồn riêng, thẻ nói khi nào chạy tới, lặp ra
+ * sao, và nút Mở dẫn sang trang Nhiệm vụ, nơi bật tắt và sửa chúng. Ngăn Đã xong gấp lại như Lưu trữ, nhớ lần mở gần
+ * nhất (`javis.ajobs.done_open`), để tab mở ra là thấy việc còn đang chạy.
+ *
  * Hàm vẽ là hàm THUẦN (test dưới node); `mount` gắn sự kiện và gọi API.
  */
 (function () {
@@ -45,18 +49,21 @@
   var RELOAD_MS = 800;
   var POLL_MS = 20000;
   var BUCKETS = ["needs_you", "running", "waiting", "done"];
-  var SOURCES = ["team", "chat", "auto", "workflow"];
+  var SOURCES = ["team", "chat", "auto", "workflow", "schedule"];
   var BUCKET_KEY = { needs_you: "ajobs.b.needs_you", running: "ajobs.b.running", waiting: "ajobs.b.waiting",
     done: "ajobs.b.done" };
   // Bốn vai hiển thị. Mã cũ (assignee, owner, reviewer) vẫn đọc được để dữ liệu cũ không hiện mã thô.
   var ROLE_KEY = { coordinator: "ajobs.role.coordinator", worker: "ajobs.role.worker", helper: "ajobs.role.helper",
     verifier: "ajobs.role.verifier", verifier_legacy: "ajobs.role.verifier_legacy",
     assignee: "ajobs.role.worker", owner: "ajobs.role.worker", reviewer: "ajobs.role.verifier_legacy" };
-  var SOURCE_KEY = { team: "ajobs.src.team", chat: "ajobs.src.chat", auto: "ajobs.src.auto", workflow: "ajobs.src.workflow" };
+  var SOURCE_KEY = { team: "ajobs.src.team", chat: "ajobs.src.chat", auto: "ajobs.src.auto", workflow: "ajobs.src.workflow",
+    schedule: "ajobs.src.schedule" };
   var SOURCE_CHIP = { team: "ajobs.srcf.team", chat: "ajobs.srcf.chat", auto: "ajobs.srcf.auto",
-    workflow: "ajobs.srcf.workflow" };
-  var REASON_KEY = { review_removed: "ajobs.reason.review_removed", paused: "ajobs.reason.paused" };
-  var SOURCE_ICON = { team: "users", chat: "message-circle", auto: "zap", workflow: "workflow" };
+    workflow: "ajobs.srcf.workflow", schedule: "ajobs.srcf.schedule" };
+  var REASON_KEY = { review_removed: "ajobs.reason.review_removed", paused: "ajobs.reason.paused",
+    stuck_closed: "ajobs.reason.stuck_closed" };
+  var SOURCE_ICON = { team: "users", chat: "message-circle", auto: "zap", workflow: "workflow", schedule: "repeat" };
+  var DONE_OPEN_KEY = "javis.ajobs.done_open";
 
   // Tên nhóm đã mở đầu bằng chữ "Nhóm" thì không ghép thêm chữ đó lần nữa ("Nhóm Nhóm kiểm thử"): `teamLabel` cho nhãn
   // "Nhóm {name}", `bareTeam` bỏ chữ đầu khi câu đã có sẵn "nhóm {team}".
@@ -110,6 +117,8 @@
     if (!n || !n.code) return "";
     if (n.code === "queue") return n.n ? tw("ajobs.next.queue", { n: n.n, team: bareTeam(n.team) }) : "";
     if (n.code === "busy") return tw("ajobs.next.busy", { team: bareTeam(n.team) });
+    // Stuck on the background engine (30/11/2026): name the fix, the card carries the buttons for it.
+    if (n.code === "engine") return tw("ajobs.next.engine");
     if (n.code === "needs_you") return n.reason ? tw("ajobs.next.needs_you", { reason: reasonText(n.reason) }) : tw("ajobs.next.needs_you_plain");
     if (n.code === "board_off") return tw("ajobs.next.board_off");
     if (n.code === "agent_busy") return tw("ajobs.next.agent_busy");
@@ -120,6 +129,31 @@
     if (n.code === "wf_other") return n.agent ? tw("ajobs.next.wf_other", { n: n.n, agent: n.agent }) : tw("ajobs.next.wf_other_plain", { n: n.n });
     if (n.code === "wf_review") return tw("ajobs.next.wf_review");
     if (n.code === "wf_stale") return tw("ajobs.next.wf_stale");
+    // A reminder or loop running as the assistant: when it runs next, or why it does not.
+    if (n.code === "sched_next") return n.at ? tw("ajobs.next.sched_next", { when: whenText(n.at, n.now) }) : "";
+    if (n.code === "sched_paused") return tw("ajobs.next.sched_paused");
+    if (n.code === "loop_off") return tw("ajobs.next.loop_off");
+    if (n.code === "loop_paused") return tw("ajobs.next.loop_paused");
+    return "";
+  }
+
+  // A coming time, short: "15:00" today, "15:00 ngày mai" tomorrow, "15:00 03/12" later.
+  function whenText(ts, nowSec) {
+    var d = new Date(Number(ts) * 1000), now = new Date((nowSec != null ? nowSec : Date.now() / 1000) * 1000);
+    if (isNaN(d.getTime())) return "";
+    var hm = (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
+    var day = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var diff = Math.round((day(d) - day(now)) / 86400000);
+    if (diff <= 0) return hm;
+    if (diff === 1) return tw("ajobs.when_tomorrow", { time: hm });
+    return hm + " " + (d.getDate() < 10 ? "0" : "") + d.getDate() + "/" + (d.getMonth() < 9 ? "0" : "") + (d.getMonth() + 1);
+  }
+  function repeatText(j) {
+    var r = j && j.repeat;
+    if (!r) return "";
+    if (r.text) return r.text;
+    if (r.every_min) return r.every_min % 60 === 0 && r.every_min >= 60
+      ? tw("ajobs.repeat_hours", { n: r.every_min / 60 }) : tw("ajobs.repeat_min", { n: r.every_min });
     return "";
   }
 
@@ -155,15 +189,21 @@
     if (j.board_off && !(j.next && j.next.code === "board_off")) lines.push(tw("ajobs.board_off"));
     if (j.cancelled) lines.push(tw("ajobs.cancelled"));
     if (j.failed) lines.push(tw("ajobs.failed"));
+    if (j.auto_close_days) lines.push(tw("ajobs.auto_close", { n: j.auto_close_days }));
+    var sched = j.source === "schedule";
+    var rep = repeatText(j);
+    if (rep) lines.push(rep);
+    if (sched && j.bucket === "running") lines.push(tw("ajobs.sched_running"));
     var when = relTime(j.updated_at, ui.now);
-    if (when) lines.push(tw("ajobs.updated", { when: when }));
+    if (when) lines.push(tw(sched ? "ajobs.sched_last" : "ajobs.updated", { when: when }));
     var nxt = nextText(j);
     // Mã lý do của mục tiêu Auto (đang dừng, đã gỡ người review cố định) đọc bằng lời thường; lý do khác hiện nguyên văn.
     // Bước kế "Chờ bạn: <lý do>" đã mang lý do thì không lặp lại dòng lý do.
     // A self-run that broke says so in plain words; its raw cause (an error class name) stays out of the card.
-    var why = j.kind === "auto_run" ? (j.failed ? tw("ajobs.run.failed") : "")
+    var why = sched ? (j.last_error ? tw("ajobs.sched_err", { why: j.last_error }) : "")
+      : j.kind === "auto_run" ? (j.failed ? tw("ajobs.run.failed") : "")
       : REASON_KEY[j.reason_code] ? tw(REASON_KEY[j.reason_code])
-      : (j.next && j.next.code === "needs_you" && j.next.reason ? "" : reasonText(j.reason));
+      : (j.next && (j.next.code === "engine" || (j.next.code === "needs_you" && j.next.reason)) ? "" : reasonText(j.reason));
     var reason = why ? '<div class="aj-reason">' + esc(why) + "</div>" : "";
     var res = resultText(j), title = titleText(j);
     var result = res ? '<div class="aj-result">' + esc(res) + "</div>" : "";
@@ -174,18 +214,24 @@
         (j.link.open ? '<button type="button" class="ws-btn aj-link-open" data-aj-link="' + esc(j.id) + '">' + esc(tw("ajobs.open")) +
           "</button>" : "") + "</div>";
     }
-    var openable = j.open && (j.open.team_id || j.open.session_id || j.open.task_id || (j.open.kind === "workflow" && j.open.slug));
+    var openable = j.open && (j.open.team_id || j.open.session_id || j.open.task_id || (j.open.kind === "workflow" && j.open.slug) ||
+      j.open.kind === "tasks");
     var busy = ui.cancelling && ui.cancelling[j.id];
     var working = ui.busy && ui.busy[j.id];
-    var acts = (openable ? '<button type="button" class="ws-btn aj-open" data-aj-open="' + esc(j.id) + '">' + ic("external-link") +
-      esc(tw("ajobs.open")) + "</button>" : "") +
+    var retry = j.resume && j.resume.label === "retry";
+    var acts = (j.fix === "models" ? '<button type="button" class="ws-btn aj-fix" data-aj-fix="models">' + ic("cpu") +
+      esc(tw("ajobs.fix_models")) + "</button>" : "") +
       (j.resume ? '<button type="button" class="ws-btn aj-resume" data-aj-resume="' + esc(j.id) + '"' + (working ? " disabled" : "") + ">" +
-        esc(tw("ajobs.resume")) + "</button>" : "") +
+        esc(tw(retry ? "ajobs.retry" : "ajobs.resume")) + "</button>" : "") +
+      (openable ? '<button type="button" class="ws-btn aj-open" data-aj-open="' + esc(j.id) + '">' + ic("external-link") +
+      esc(tw("ajobs.open")) + "</button>" : "") +
       (j.priority ? '<button type="button" class="ws-btn aj-prio" data-aj-prio="' + esc(j.id) + '"' + (working ? " disabled" : "") + ">" +
         esc(tw(j.priority.on ? "ajobs.prio_on" : "ajobs.prio_off")) + "</button>" : "") +
       // A workflow run or a self-run cannot be the subject of a verify job (resolve_link knows goals, team and Kanban
-      // jobs only).
-      (ui.canVerify && j.kind !== "verify" && j.kind !== "auto_run" && j.source !== "workflow" ? '<button type="button" class="ws-btn aj-verify" data-aj-verify="' + esc(j.id) + '">' +
+      // jobs only). Since 30/11/2026 only a job that finished with a result offers it: a stuck, running or cancelled
+      // job has nothing to check yet.
+      (ui.canVerify && j.bucket === "done" && !j.cancelled && !j.failed && j.kind !== "verify" && j.kind !== "auto_run" &&
+        j.source !== "workflow" ? '<button type="button" class="ws-btn aj-verify" data-aj-verify="' + esc(j.id) + '">' +
         esc(tw("ajobs.verify_this")) + "</button>" : "") +
       (j.cancel ? '<button type="button" class="ws-btn aj-cancel" data-aj-cancel="' + esc(j.id) + '"' + (busy ? " disabled" : "") + ">" +
         esc(tw(busy ? "ajobs.cancelling" : "ajobs.cancel")) + "</button>" : "") +
@@ -217,6 +263,16 @@
           '</button><button type="button" class="ws-btn aj-cancel" data-aj-delete="' + esc(j.id) + '">' + ic("trash-2") +
           esc(tw("ajobs.archive_delete")) + "</button></div></li>";
       }).join("") + "</ul>" : "") + "</section>";
+  }
+
+  // Owner 02/12/2026: finished jobs fold away like the archive, so the tab opens on what is still going. Choosing the
+  // Done status lists them as before.
+  function doneHtml(part, n, ui) {
+    var open = !!ui.doneOpen;
+    return '<section class="aj-sec aj-done-sec"><div class="aj-arch-head"><button type="button" class="aj-arch-toggle aj-done-toggle" aria-expanded="' +
+      (open ? "true" : "false") + '">' + ic(open ? "chevron-down" : "chevron-right") + esc(tw(BUCKET_KEY.done)) +
+      ' <span class="aj-n">' + esc(n) + "</span></button></div>" +
+      (open ? '<ul class="aj-list">' + part.map(function (j) { return jobHtml(j, ui); }).join("") + "</ul>" : "") + "</section>";
   }
 
   function chipHtml(attr, key, label, n, on, extra) {
@@ -274,9 +330,9 @@
     ui = ui || {};
     // 0.191.0: Javis Core takes no jobs of its own (no agent file, no team seat), so it gets no Assign button.
     if (ui.noAssign) return "";
-    if (!ui.assignOpen) {
-      return '<button type="button" class="ws-btn primary aj-assign-open">' + ic("plus") + esc(tw("ajobs.assign")) + "</button>";
-    }
+    // 2026-11-30 (owner): no "Assign a job" button, jobs are given in the chat. The form still opens from a card's
+    // "Verify this" (data-aj-verify).
+    if (!ui.assignOpen) return "";
     if (ui.step === "confirm") return confirmHtml(ui, data);
     var verify = ui.kind === "verify";
     var kindRow = ui.verifyFor ? "" : '<div class="aj-kind" role="group" aria-label="' + esc(tw("ajobs.kind_label")) + '">' +
@@ -388,46 +444,51 @@
         var part = jobs.filter(function (j) { return j.bucket === b; });
         if (!part.length) return "";
         var n = (data.counts && data.counts[b] != null) ? data.counts[b] : part.length;
+        if (b === "done") return doneHtml(part, n, ui);
         return '<section class="aj-sec"><h4 class="aj-sec-h">' + esc(tw(BUCKET_KEY[b])) + ' <span class="aj-n">' + esc(n) +
           '</span></h4><ul class="aj-list">' + part.map(function (j) { return jobHtml(j, ui); }).join("") + "</ul></section>";
       }).join("");
     }
     body += archiveHtml(data.archived || [], ui);
-    var more = data.next ? '<button type="button" class="ws-btn aj-more"' + (ui.loadingMore ? " disabled" : "") + ">" +
+    // Later pages hold finished jobs (they sort last): no "See more" under a folded Done.
+    var folded = !ui.filter && !ui.doneOpen && jobs.some(function (j) { return j.bucket === "done"; });
+    var more = data.next && !folded ? '<button type="button" class="ws-btn aj-more"' + (ui.loadingMore ? " disabled" : "") + ">" +
       esc(tw(ui.loadingMore ? "ajobs.loading" : "ajobs.more")) + "</button>" : "";
     var foot = '<div class="aj-foot">' + esc(tw(data.board === "off" ? "ajobs.foot_off" : "ajobs.foot", { n: data.max_workers || 2 })) +
       "</div>";
     return '<div class="aj">' + head + toolbarHtml(data, ui) + errs + body + more + foot + "</div>";
   }
 
-  // Huy hiệu việc trên thẻ trợ lý (trang Cộng sự): Đang làm và Cần bạn, tách khỏi công tắc Auto.
+  // Huy hiệu việc trên thẻ trợ lý (trang Cộng sự), tách khỏi công tắc Auto. 0.175.0: nói bằng CHỮ ("Cần bạn 1"); biểu
+  // tượng bàn tay cũ đứng cạnh dấu ghim nên bị đọc thành "ghim bàn tay". 2026-12-03: chỉ còn "Cần bạn n". Việc đang chạy
+  // đã có vòng xanh xoay quanh ảnh (statusOf), nên chữ "Đang làm n" chỉ lặp lại điều mắt đã thấy.
   function badgeHtml(c) {
-    if (!c || (!c.running && !c.needs_you)) return "";
-    var label = tw("ajobs.badge_aria", { running: c.running || 0, needs: c.needs_you || 0 });
-    // 0.175.0: nói bằng CHỮ ("Cần bạn 1", "Đang làm 2"). Biểu tượng bàn tay cũ đứng cạnh dấu ghim nên chủ repo đọc thành
-    // "ghim bàn tay" và không biết nó nghĩa là gì.
+    if (!c || !c.needs_you) return "";
+    var label = tw("ajobs.dot_need", { n: c.needs_you });
     return '<span class="ws-jb" role="img" aria-label="' + esc(label) + '" title="' + esc(label) + '">' +
-      (c.needs_you ? '<span class="ws-jb-need">' + esc(tw("ajobs.chip_needs", { n: c.needs_you })) + "</span>" : "") +
-      (c.running ? '<span class="ws-jb-run">' + esc(tw("ajobs.chip_running", { n: c.running })) + "</span>" : "") + "</span>";
+      '<span class="ws-jb-need">' + esc(tw("ajobs.chip_needs", { n: c.needs_you })) + "</span></span>";
   }
 
-  // 0.191.1 (owner, 16/10/2026: "4 trạng thái xanh nước biển, vàng cam, xanh lá và đỏ ... giống như bên claude"): the dot on
-  // an assistant's avatar. One state, the most urgent first: red needs you (blocked, to review, or failed in the last day),
-  // blue working, orange waiting in line, green finished in the last day. Nothing at all: no dot.
-  function statusOf(c) {
-    if (!c) return "";
-    if (c.needs_you || c.failed) return "need";
-    if (c.running) return "run";
-    if (c.waiting) return "wait";
-    if (c.done) return "done";
+  // 0.191.1: one state per assistant, the most urgent first, drawn as a ring around the avatar (2026-12-02). 2026-12-03:
+  // the ring tells which CHAT is busy, not which background job: red needs you (blocked, to review, or failed in the last
+  // day), blue a chat turn of this assistant running now (`chatting`), green it answered and the owner has not read it
+  // yet (`unread`, the count on the avatar). A job running, waiting or done in the background lights nothing.
+  function statusOf(c, unread) {
+    if (c && (c.needs_you || c.failed)) return "need";
+    if (c && c.chatting) return "run";
+    if (unread > 0) return "done";
     return "";
   }
-  function statusText(c) {
-    var st = statusOf(c);
-    if (!st) return "";
-    var n = st === "need" ? (c.needs_you || 0) + (c.failed || 0) : st === "run" ? c.running : st === "wait" ? c.waiting : c.done;
-    var key = { need: "ajobs.dot_need", run: "ajobs.dot_run", wait: "ajobs.dot_wait", done: "ajobs.dot_done" }[st];
-    return tw(key, { n: n || 0 });
+  function statusText(c, unread) {
+    var st = statusOf(c, unread);
+    if (st === "need") return tw("ajobs.dot_need", { n: (c.needs_you || 0) + (c.failed || 0) });
+    if (st === "run") return tw("ajobs.dot_chat");
+    if (st === "done") return tw("ajobs.dot_replied");
+    return "";
+  }
+
+  function readDoneOpen() {
+    try { return typeof localStorage !== "undefined" && localStorage.getItem(DONE_OPEN_KEY) === "1"; } catch (e) { return false; }
   }
 
   function newNonce() {
@@ -447,7 +508,7 @@
     var st = { data: null, nonce: "",
       ui: { filter: "", source: "", assignOpen: false, step: "edit", kind: "task", draft: "", criteria: "", target: "chat",
         link: "", verifier: "", verifyFor: null, targets: null, name: opts.name, cancelling: {}, busy: {}, canVerify: true,
-        agents: [], noAssign: !!opts.noAssign } };
+        agents: [], noAssign: !!opts.noAssign, doneOpen: readDoneOpen() } };
     var alive = true, seq = 0, timer = null, poll = null;
     function q(s) { return encodeURIComponent(s); }
     function others() {
@@ -559,7 +620,8 @@
       jsonPost("/goals/" + q(r0.goal_id) + "/commands?brain=" + q(opts.brain()), { command: "resume", expected_revision: r0.revision })
         .then(function (res) {
           delete st.ui.busy[j.id];
-          st.ui.note = res.ok ? tw("ajobs.resumed_note", { title: titleText(j) }) : tw("ajobs.action_err", { e: (res.j && res.j.error) || "" });
+          var ok = r0.label === "retry" ? "ajobs.retried_note" : "ajobs.resumed_note";
+          st.ui.note = res.ok ? tw(ok, { title: titleText(j) }) : tw("ajobs.action_err", { e: (res.j && res.j.error) || "" });
           changed(); load(true);
         }, function () { delete st.ui.busy[j.id]; st.ui.note = tw("ajobs.net_err"); draw(); });
     }
@@ -623,6 +685,10 @@
       if (open.kind === "team" && opts.openTeam) opts.openTeam(open.team_id, open.task_id);
       else if (open.kind === "workflow") { if (opts.openWorkflow) opts.openWorkflow(open.slug, open.session_id || ""); }
       else if (open.kind === "chat" && open.session_id && opts.openChat) opts.openChat(open.session_id);
+      // A reminder or loop lives on the Tasks page, where it is switched on, off, edited or run now.
+      else if (open.kind === "tasks") {
+        if (typeof window !== "undefined" && window.JavisNav && window.JavisNav.go) window.JavisNav.go("tasks");
+      }
       else if (opts.openWork) opts.openWork(open.task_id);
     }
     function onInput(e) {
@@ -662,6 +728,11 @@
       if (d.ajArchive) { markJobs([d.ajArchive], "archived"); return; }
       if (d.ajUnarchive) { markJobs([d.ajUnarchive], ""); return; }
       if (d.ajDelete) { markJobs([d.ajDelete], "deleted"); return; }
+      if (t.classList.contains("aj-done-toggle")) {
+        st.ui.doneOpen = !st.ui.doneOpen;
+        try { localStorage.setItem(DONE_OPEN_KEY, st.ui.doneOpen ? "1" : "0"); } catch (e) { /* private window */ }
+        draw(); return;
+      }
       if (t.classList.contains("aj-arch-toggle")) { st.ui.archOpen = !st.ui.archOpen; draw(); return; }
       if (t.classList.contains("aj-arch-clear")) {
         var all = ((st.data && st.data.archived) || []).map(function (x) { return x.id; });
@@ -672,6 +743,10 @@
       }
       if (d.ajCancel) { var jc = byId(d.ajCancel); if (jc) cancelJob(jc); return; }
       if (d.ajResume) { var jr = byId(d.ajResume); if (jr) resumeJob(jr); return; }
+      if (d.ajFix === "models") {
+        if (typeof window !== "undefined" && window.JavisNav && window.JavisNav.go) window.JavisNav.go("models");
+        return;
+      }
       if (d.ajPrio) { var jp = byId(d.ajPrio); if (jp) prioJob(jp); return; }
       if (d.ajVerify) { var jv = byId(d.ajVerify); if (jv) openForm(jv); return; }
       if (d.ajLink) { var jl = byId(d.ajLink); if (jl && jl.link) openTarget(jl.link.open); return; }
@@ -735,7 +810,7 @@
   }
 
   var api = { html: html, liveHtml: liveHtml, jobHtml: jobHtml, toolbarHtml: toolbarHtml, assignHtml: assignHtml,
-    confirmHtml: confirmHtml, titleText: titleText, outcomeText: outcomeText, resultText: resultText, badgeHtml: badgeHtml, archiveHtml: archiveHtml, statusOf: statusOf, statusText: statusText, nextText: nextText, reasonText: reasonText, relTime: relTime, mount: mount, loadCounts: loadCounts,
+    confirmHtml: confirmHtml, titleText: titleText, outcomeText: outcomeText, resultText: resultText, badgeHtml: badgeHtml, archiveHtml: archiveHtml, doneHtml: doneHtml, whenText: whenText, repeatText: repeatText, statusOf: statusOf, statusText: statusText, nextText: nextText, reasonText: reasonText, relTime: relTime, mount: mount, loadCounts: loadCounts,
     RELOAD_MS: RELOAD_MS, setStrings: function (o) { STR = o || {}; } };
   if (typeof window !== "undefined") window.JavisAgentJobs = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -35,7 +36,10 @@ from pathlib import Path
 import httpx
 
 PROVIDER = "muse"
+# The gateway's default model. An agent or the Models page may name another one the gateway serves (#1945: an agent on
+# `muse-wonder-1.0` was silently sent as `muse-1`), so every request carries the model it was asked for.
 MODEL = "muse-1"
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
 DEFAULT_BASE = "http://127.0.0.1:8080"
 # A Muse turn that browses the web runs long; the gateway's own cap is 1200 seconds.
 TURN_TIMEOUT_S = 600
@@ -56,12 +60,51 @@ def _say(vi: str, en: str) -> str:
         return vi
 
 
+def model_name(model) -> str:
+    """The model to ask the gateway for: the one requested, else the default. A value that is not a plain model id
+    falls back too, so a stray string never reaches the gateway as a model name."""
+    name = str(model or "").strip()
+    return name if _MODEL_RE.match(name) else MODEL
+
+
 # ---------------------------------------------------------------- settings
 def gateway_config_path() -> Path:
-    """The gateway's own config.json (it holds admin_key). Same folder the gateway picks: %APPDATA% on Windows,
-    $XDG_CONFIG_HOME or ~/.config elsewhere; MUSE_GATEWAY_CONFIG overrides."""
-    root = os.getenv("APPDATA") or os.getenv("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(os.getenv("MUSE_GATEWAY_CONFIG") or Path(root) / "MuseGateway" / "config.json")
+    """The gateway's own config.json (admin_key, host, port). The same folder the gateway picks (Go's os.UserConfigDir):
+    %APPDATA% on Windows, ~/Library/Application Support on macOS, $XDG_CONFIG_HOME or ~/.config elsewhere. Before
+    2026-12-02 a Mac was looked up under ~/.config, where the gateway never writes (issue 1960). MUSE_GATEWAY_CONFIG
+    names the file, MUSE_DATA_DIR the gateway's data folder (the gateway reads the same variable)."""
+    if os.getenv("MUSE_GATEWAY_CONFIG"):
+        return Path(os.getenv("MUSE_GATEWAY_CONFIG"))
+    if os.getenv("MUSE_DATA_DIR"):
+        return Path(os.getenv("MUSE_DATA_DIR")) / "config.json"
+    if sys.platform == "win32":
+        root = os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        root = str(Path.home() / "Library" / "Application Support")
+    else:
+        root = os.getenv("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(root) / "MuseGateway" / "config.json"
+
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+
+
+def _config_base() -> str:
+    """The address the gateway on this machine listens on, from its config.json: `muse serve --port 8090` saves the new
+    port there, so a gateway moved off a busy 8080 is found without typing its address (issue 1960). "" when unknown."""
+    try:
+        c = json.loads(gateway_config_path().read_text(encoding="utf-8"))
+        port = int(c.get("port") or 0)
+        host = str(c.get("host") or "").strip()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+    if not 0 < port < 65536:
+        return ""
+    if host in ("", "0.0.0.0", "::"):
+        host = "127.0.0.1"   # listening everywhere: this machine reaches it on loopback (the gateway's own LocalURL)
+    if not _HOST_RE.match(host):
+        return ""
+    return f"http://{host}:{port}"
 
 
 def clean_base(url: str) -> str:
@@ -78,9 +121,10 @@ def clean_base(url: str) -> str:
 
 
 def base(mcfg: dict) -> str:
-    """Gateway address: saved on the Models page, else MUSE_GATEWAY_URL, else 127.0.0.1:8080."""
+    """Gateway address: saved on the Models page, else MUSE_GATEWAY_URL, else the address in the gateway's config.json
+    on this machine, else 127.0.0.1:8080."""
     return (str((mcfg or {}).get("muse_base") or "").strip() or os.getenv("MUSE_GATEWAY_URL", "").strip()
-            or DEFAULT_BASE).rstrip("/")
+            or _config_base() or DEFAULT_BASE).rstrip("/")
 
 
 def chat_url(mcfg: dict) -> str:
@@ -158,6 +202,48 @@ def _request(mcfg: dict, method: str, path: str, body=None, timeout: float = 90)
     except ValueError:
         raise GatewayError(_say(f"Địa chỉ {base(mcfg)} không phải Muse Gateway.",
                                 f"{base(mcfg)} is not a Muse Gateway."))
+
+
+MAX_TYPED_MODELS = 10
+
+
+def parse_models(raw) -> tuple:
+    """Model names the owner typed on the Muse card (comma or line separated, or a list): (clean list, rejected).
+    The gateway may serve models it does not list on /v1/models (muse-wonder-1.0, #1945), so the card takes them."""
+    items = raw if isinstance(raw, (list, tuple)) else re.split(r"[,\n]", str(raw or ""))
+    out, bad = [], []
+    for x in items:
+        name = str(x or "").strip()
+        if not name:
+            continue
+        if not _MODEL_RE.match(name):
+            bad.append(name[:60])
+        elif name not in out:
+            if len(out) >= MAX_TYPED_MODELS:
+                bad.append(name[:60])   # over the cap: refused out loud, never dropped silently
+            else:
+                out.append(name)
+    return out, bad
+
+
+def valid_model_name(name: str) -> bool:
+    return bool(_MODEL_RE.match(str(name or "")))
+
+
+def typed_models(mcfg: dict) -> list:
+    return parse_models((mcfg or {}).get("muse_models") or [])[0]
+
+
+def models(mcfg: dict) -> list:
+    """Model ids the gateway lists on /v1/models, default first, then the names the owner typed on the card. Only the
+    default and the typed names when the list cannot be read."""
+    try:
+        data = (_request(mcfg, "GET", "/v1/models", timeout=20) or {}).get("data") or []
+    except GatewayError:
+        data = []
+    ids = [str(x.get("id")) for x in data if isinstance(x, dict) and _MODEL_RE.match(str(x.get("id") or ""))]
+    listed = [MODEL] + sorted(set(ids) - {MODEL})
+    return listed + [x for x in typed_models(mcfg) if x not in listed]
 
 
 def _q(aid: str) -> str:
@@ -373,6 +459,26 @@ def gateway_messages(messages, tools=None, choice=None) -> list:
     return out
 
 
+def _trailing_json(text: str):
+    """(raw JSON, text before it) when the reply ENDS with a bare JSON object or list (Muse sometimes drops the
+    <tool_calls> block). Only a value that closes the reply counts, and parse_tool_calls still keeps only offered
+    tools, so JSON quoted in the middle of an answer is never read as a call."""
+    stripped = text.rstrip()
+    if not stripped.endswith(("}", "]")):
+        return None
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(stripped):
+        if ch not in "[{":
+            continue
+        try:
+            _, end = decoder.raw_decode(stripped, i)
+        except ValueError:
+            continue
+        if end == len(stripped):
+            return stripped[i:], stripped[:i]
+    return None
+
+
 def parse_tool_calls(text: str, names) -> tuple:
     """(text before the calls, [{"name", "arguments"}]) from a Muse reply. Only calls to tools in `names` count, so a
     JSON sample in an ordinary answer is never taken for a call."""
@@ -385,9 +491,13 @@ def parse_tool_calls(text: str, names) -> tuple:
             raw = inner.group(1)
     else:
         m = _FENCE_RE.search(text)
-        if not m:
-            return text, []
-        raw, before = m.group(1), text[:m.start()]
+        if m:
+            raw, before = m.group(1), text[:m.start()]
+        else:
+            bare = _trailing_json(text)
+            if bare is None:
+                return text, []
+            raw, before = bare
     try:
         data = json.loads(raw)
     except ValueError:
@@ -402,15 +512,16 @@ def parse_tool_calls(text: str, names) -> tuple:
         name = str(c.get("name") or fn.get("name") or "")
         if not name or name not in names:
             continue
-        args = c.get("arguments", c.get("args", c.get("parameters", fn.get("arguments"))))
+        args = c.get("arguments", c.get("args", c.get("parameters", fn.get("arguments", fn.get("parameters")))))
         calls.append({"name": name, "arguments": _args(args)})
     if not calls:
         return text, []
     return before.strip(), calls
 
 
-def openai_reply(data: dict, names) -> dict:
-    """The gateway's chat answer as an OpenAI chat completion, with `tool_calls` when Muse asked for tools."""
+def openai_reply(data: dict, names, model: str = "") -> dict:
+    """The gateway's chat answer as an OpenAI chat completion, with `tool_calls` when Muse asked for tools. `model` is
+    the model the request asked for; the gateway's own answer wins when it names one."""
     choice = ((data or {}).get("choices") or [{}])[0] or {}
     msg = choice.get("message") or {}
     text = _text(msg.get("content"))
@@ -421,7 +532,8 @@ def openai_reply(data: dict, names) -> dict:
         out["tool_calls"] = [{"id": "call_" + uuid.uuid4().hex[:16], "type": "function",
                               "function": {"name": c["name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
                              for c in calls]
-    return {"id": (data or {}).get("id") or "chatcmpl-muse", "object": "chat.completion", "model": MODEL,
+    used = str((data or {}).get("model") or "") or model_name(model)
+    return {"id": (data or {}).get("id") or "chatcmpl-muse", "object": "chat.completion", "model": used,
             "choices": [{"index": 0, "message": out,
                          "finish_reason": "tool_calls" if calls else (choice.get("finish_reason") or "stop")}],
             "usage": (data or {}).get("usage") or {}}
@@ -440,7 +552,8 @@ class ToolTextTransport(httpx.AsyncBaseTransport):
         except ValueError:
             body = {}
         tools = body.get("tools") or []
-        payload = {"model": MODEL, "stream": False, "store": False, "timeout": int(self.timeout),
+        model = model_name(body.get("model"))
+        payload = {"model": model, "stream": False, "store": False, "timeout": int(self.timeout),
                    "messages": gateway_messages(body.get("messages") or [], tools, body.get("tool_choice"))}
         headers = {"Authorization": request.headers.get("Authorization", ""), "Content-Type": "application/json"}
         async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout + 30, connect=15)) as client:
@@ -455,4 +568,4 @@ class ToolTextTransport(httpx.AsyncBaseTransport):
             return httpx.Response(502, json={"error": {"message": _say("Muse Gateway trả về thứ không phải JSON.",
                                                                        "Muse Gateway did not answer in JSON.")}},
                                   request=request)
-        return httpx.Response(200, json=openai_reply(data, tool_names(tools)), request=request)
+        return httpx.Response(200, json=openai_reply(data, tool_names(tools), model), request=request)

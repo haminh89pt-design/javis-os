@@ -134,6 +134,12 @@ a.ib-post:hover .ib-post-go { color: var(--accent); }
   overflow-wrap: anywhere; }
 .ib-post-go { flex: none; display: grid; place-items: center; width: 44px; height: 44px; color: var(--text3); }
 .ib-post-go svg { width: 18px; height: 18px; }
+/* The ad a chat was opened from (2026-11-29): the same card, with a comment button beside the link. */
+.ib-ad { gap: 4px; padding-right: 4px; }
+.ib-ad .ib-post-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ib-post-a { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+button.ib-post-go { border: 0; background: none; border-radius: 10px; cursor: pointer; font: inherit; padding: 0; }
+.ib-ad .ib-post-go:hover, a.ib-post-a:hover ~ a.ib-post-go { color: var(--accent); }
 .ib-hmode .ib-mode-l, .ib-hmode .ib-l-long { display: none; }
 .ib-hmode .ib-l-short { display: inline; }
 .ib-hmode .ib-mode { border: 0; background: var(--surface-2); border-radius: 10px; padding: 3px; gap: 2px; }
@@ -232,6 +238,8 @@ a.ib-post:hover .ib-post-go { color: var(--accent); }
 .ib-v5 .ib-kh .ib-rename:hover { color: var(--text); border-color: var(--border); }
 .ib-v5 .ib-kh small, .ib-v5 .ib-hint { font-size: 12.5px; }
 .ib-v5 .ib-notebox, .ib-v5 .ib-fld select { font-size: 14px; }
+/* Phone and email boxes: the panel's 14px on a computer; a phone keeps 16px (no zoom when the box takes the focus). */
+@media (min-width: 901px) { .ib-v5 .ib-ct-in, .ib-v5 .ib-at { font-size: 14px; } }
 .ib-v5 .ht-info .ht-tag, .ib-v5 .ht-info .ht-tag-add { font-size: 13px; }
 /* Block / Leave group / Delete at the foot of Info: the row menu's rows at the panel's own type scale. */
 .ib-v5 .ib-sec.ib-acts { padding: 6px; gap: 2px; }      /* 6 + the row's 8 = the 14px left edge of every other section */
@@ -443,12 +451,48 @@ a.ib-post:hover .ib-post-go { color: var(--accent); }
 .st-acc-n { font-size: 12.5px; color: var(--text3); }
 .st-accs .st-legend .st-lg.hu { background: var(--ib-owner); margin-left: 8px; }
 
-/* ---- comment thread: reply publicly or message the commenter privately (0.446.0) ---- */
-.ht-priv { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ht-priv-o { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 999px;
-  border: 1px solid var(--border); background: var(--bg2); color: var(--text2); font-size: 14px; cursor: pointer; }
-.ht-priv-o.on { border-color: var(--accent-line); background: var(--accent-wash-2); color: var(--text); font-weight: 600; }
-.ht-priv-tag { color: var(--text2); font-weight: 600; }
+/* ---- comment thread (2026-11-30): Reply and Message privately under each comment, what the composer is aimed at
+   above it, and the line an older private message left in the thread. The buttons always show (no hover-only
+   controls), in one row under the bubble like the other message actions. ---- */
+.ht-cmt-acts { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 2px 0; }
+.ht-cmt-act { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--bg2); color: var(--text2); font: inherit; font-size: 13px; cursor: pointer; }
+.ht-cmt-act:hover { color: var(--text); border-color: var(--accent-line); }
+.ht-cmt-act svg { width: 15px; height: 15px; flex: none; }
+.ht-cmt-target { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 12px;
+  background: var(--surface-2); color: var(--text2); font-size: 14px; }
+.ht-cmt-target.priv { background: var(--ib-owner-wash); }
+.ht-cmt-target > svg, .ht-cmt-target .kenh-logo { width: 16px; height: 16px; flex: none; }
+.ht-cmt-tt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ht-cmt-tt b { color: var(--text); }
+.ht-cmt-tt i { color: var(--text3); }
+.ht-cmt-x { flex: none; width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.ht-reply-tag { color: var(--text2); font-weight: 600; }
+.ht-priv-old { max-width: 90%; }
+.ht-priv-open { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 12px; border-radius: 999px;
+  border: 1px dashed var(--border); background: none; color: var(--text3); font: inherit; font-size: 13px; cursor: pointer; }
+.ht-priv-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ht-priv-open b { color: var(--accent-ink); font-weight: 600; flex: none; }
+/* "Message privately" with no private chat yet (2026-11-30, privateViewHtml): the chat pane is the private chat with
+   that person, the comment it answers on top, then the empty chat saying nothing was sent privately yet. */
+.ht-priv-from { align-self: center; display: flex; align-items: center; gap: 8px; max-width: 100%; box-sizing: border-box;
+  padding: 8px 14px; border-radius: 12px; background: var(--surface-2); color: var(--text2); font-size: 14px; }
+.ht-priv-from svg, .ht-priv-from .kenh-logo { width: 16px; height: 16px; flex: none; }
+.ht-priv-from span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ht-priv-from i { color: var(--text3); }
+.ht-priv-empty { margin: auto 0; }
+.ht-priv-empty span { max-width: 420px; line-height: 1.5; }
+.ht-priv-empty svg { width: 30px; height: 30px; opacity: 1; }
+.ht-priv-head .info-i { flex: none; }
+/* Its back arrow leads to the comment thread, so it shows on every width (the chat head's arrow is a phone's only). */
+.ib-v5 .ht-priv-head .ht-back { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 40px;
+  height: 40px; padding: 0; border: 0; background: none; }
+@media (max-width: 900px) {
+  .ht-priv-from { font-size: 16px; }
+  .ht-cmt-act { min-height: 36px; font-size: 15px; padding: 4px 12px; }
+  .ht-cmt-target, .ht-priv-open { font-size: 15px; }
+  .ht-cmt-x { width: 40px; height: 40px; }
+}
 
 /* ---- row menu: Delete in the danger colour; the profile popup (0.447.0) ---- */
 .ht-rm-it.danger, .ht-rm-it.danger .ht-rm-ic { color: var(--danger-ink, #b3261e); }
@@ -461,3 +505,15 @@ a.ib-post:hover .ib-post-go { color: var(--accent); }
 .ht-prof-row { display: inline-flex; align-items: center; gap: 6px; color: var(--text2); }
 .ht-prof-open { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .ht-prof-note { color: var(--text3); font-size: 13.5px; line-height: 1.5; }
+
+/* ---- "Bàn với Agent" tab (2026-11-30): the computer's compact sizes, as the messages and lists of this page. Phones
+   keep the 16px of inbox-v5.css. ---- */
+@media (min-width: 901px) {
+  .ib-v5 .ib-ptab { font-size: 14px; min-height: 32px; }
+  .ag-tt b { font-size: 15px; }
+  .ag-tt small, .ag-ctx, .ag-who b, .ag-card-h, .ag-scope span, .ag-saved, .ag-err, .ag-working, .ag-qc,
+  .ag-acts .s-btn, .ag-acts .s-btn-ghost, .ag-scope legend { font-size: 14px; }
+  .ag-text, .ag-bub, .ag-q, .ag-edit { font-size: 15px; }
+  .ag-sent, .ag-stopped, .ag-mfile { font-size: 14px; }
+  .ag-m time, .ag-working small, .ag-scope small, .ag-foot { font-size: 12.5px; }
+}

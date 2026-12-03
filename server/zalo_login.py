@@ -30,7 +30,7 @@ _sessions = {}        # sid -> {state, qr, label, conn_id, error, proc, home, ts
 
 _SUCCESS_EVENTS = {"login", "login_success", "success", "ready", "logged_in", "authenticated"}
 _ERROR_EVENTS = {"error", "failed", "login_error"}   # CLI in {"event":"login_error","message":...} khi QR hỏng
-_CLI_PACKAGE = "https://codeload.github.com/blogminhquy/javis-zalo/tar.gz/refs/tags/v1.14.0"  # trùng zalo_cli.CLI_PACKAGE và catalog
+_CLI_PACKAGE = "https://git.javisos.com/javis-zalo/archive/v1.15.0.tar.gz"  # trùng zalo_cli.CLI_PACKAGE và catalog
 
 
 def _sweep():
@@ -240,6 +240,10 @@ def start(label=None):
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        # Own process group (0.680.0), so `cancel` and the QR timeout take npx AND the node CLI under it through
+        # `winproc.kill_tree`. Before, only npx died and the CLI kept running with the fresh session folder.
+        kwargs["start_new_session"] = True
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8",

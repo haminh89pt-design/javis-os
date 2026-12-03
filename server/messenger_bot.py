@@ -282,11 +282,54 @@ def participant_name(conversations: dict, psid: str) -> str:
     return ""
 
 
-def referral_note(ref: dict) -> str:
+def is_ad_referral(ref: dict) -> bool:
+    """A click-to-Messenger ad, as opposed to an m.me link or the website chat box."""
+    ref = ref if isinstance(ref, dict) else {}
+    return str(ref.get("source") or "").upper() == "ADS" or bool(ref.get("ad_id"))
+
+
+def ad_post_id(ref: dict, page_id: str = "") -> str:
+    """The Page post behind a click-to-Messenger ad, as Graph reads it (`<page id>_<post id>`), or "".
+    Meta sends `ads_context_data.post_id` sometimes bare, sometimes already prefixed with the Page id."""
+    ctx = (ref if isinstance(ref, dict) else {}).get("ads_context_data") or {}
+    pid = str(ctx.get("post_id") or "").strip()
+    if not re.fullmatch(r"\d+(?:_\d+)?", pid):
+        return ""
+    if "_" in pid or not str(page_id or "").isdigit():
+        return pid
+    return f"{page_id}_{pid}"
+
+
+def ad_card_of(ref: dict, post: dict = None, page_id: str = "") -> dict:
+    """The ad a customer tapped to open the chat (2026-11-29, as Pancake shows it): {ad_id, title, id, url, text, image,
+    ref, at}, missing parts left out, or {} when `ref` is not an ad.
+
+    `title` is the ad's name in Ads Manager (often a generic "Quảng cáo Lượt tương tác mới"), which says nothing about
+    the product; the post (`post`, a `post_card_of` answer) carries the words and picture the customer saw. When the post
+    could not be read, the picture Meta sent with the referral and a link built from the post id stand in for it."""
+    if not is_ad_referral(ref):
+        return {}
+    ctx = ref.get("ads_context_data") or {}
+    post = post if isinstance(post, dict) else {}
+    pid = str(post.get("id") or "") or ad_post_id(ref, page_id)
+    url = str(post.get("url") or "") or (f"https://www.facebook.com/{pid}" if pid else "")
+    image = str(post.get("image") or "") or str(ctx.get("photo_url") or "")
+    card = {"ad_id": str(ref.get("ad_id") or ""), "title": re.sub(r"\s+", " ", str(ctx.get("ad_title") or "")).strip()[:200],
+            "id": pid, "url": url if url.startswith("https://") else "", "text": str(post.get("text") or ""),
+            "image": image if image.startswith("https://") else "", "ref": str(ref.get("ref") or "").strip()[:100]}
+    card = {k: v for k, v in card.items() if v}
+    if not card:
+        return {}
+    card["at"] = time.time()
+    return card
+
+
+def referral_note(ref: dict, card: dict = None) -> str:
     """Where the person came from, in one line for the model, or "" (2026-11-20).
 
-    `source` ADS: a click-to-Messenger ad (`ads_context_data.ad_title`); SHORTLINK: an m.me link, whose `ref` the
-    shop chose (e.g. "sale-11"); CUSTOMER_CHAT_PLUGIN: the chat box on a website."""
+    `source` ADS: a click-to-Messenger ad (`ads_context_data.ad_title`, plus the words of the ad's post from `card`,
+    see `ad_card_of`); SHORTLINK: an m.me link, whose `ref` the shop chose (e.g. "sale-11"); CUSTOMER_CHAT_PLUGIN:
+    the chat box on a website."""
     ref = ref if isinstance(ref, dict) else {}
     if not ref:
         return ""
@@ -294,12 +337,15 @@ def referral_note(ref: dict) -> str:
     ctx = ref.get("ads_context_data") or {}
     title = str(ctx.get("ad_title") or "").strip()
     tag = str(ref.get("ref") or "").strip()
-    if src == "ADS" or ref.get("ad_id"):
+    if is_ad_referral(ref):
         what = localefmt.chu("[Khách nhắn tới từ quảng cáo", "[The customer came from an ad")
         what += f": {title}" if title else ""
         what += f" (ref {tag})" if tag else ""
         if ctx.get("product_id"):
             what += localefmt.chu(f", sản phẩm {ctx['product_id']}", f", product {ctx['product_id']}")
+        post = str((card or {}).get("text") or "").strip()
+        if post:
+            what += localefmt.chu(f'. Nội dung bài quảng cáo: "{post[:300]}"', f'. The ad post says: "{post[:300]}"')
         return what + "]"
     if src == "CUSTOMER_CHAT_PLUGIN":
         return localefmt.chu("[Khách nhắn từ khung chat trên website", "[The customer wrote from the chat box on the website") + \
@@ -379,14 +425,38 @@ def comment_event(value: dict, page_id: str):
             "permalink": str((v.get("post") or {}).get("permalink_url") or "")}
 
 
-def comment_note(post: str = "", instagram: bool = False) -> str:
-    """What the model is told before answering a comment: it is public. Model prompt, so Vietnamese only."""
+def comment_note(post: str = "", instagram: bool = False, private_reply: bool = False) -> str:
+    """What the model is told before answering a comment: it is public, and whether it may message the person privately.
+
+    2026-11-30: a bot could tell a commenter it had sent them details on Messenger, although it had no way to send a
+    private message: the customer waits for nothing and the owner cannot tell whether anything went out. Without
+    `private_reply` the note forbids that claim. With it (the Page allows its bot private replies, see
+    `bot_private_reply`), the note says how to send one, and the claim is allowed only alongside it. Model prompt:
+    English, one version for every language (docs/quy-uoc-dev.md)."""
     post = str(post or "").strip()
-    return ("[Đây là BÌNH LUẬN CÔNG KHAI dưới một bài viết " + ("Instagram" if instagram else "của Fanpage")
-            + (f' (bài viết: "{post[:300]}")' if post else "")
-            + ". Câu trả lời của bạn hiện công khai ngay dưới bình luận này, ai cũng đọc được: trả lời ngắn gọn, "
-              "lịch sự, không nêu số điện thoại, địa chỉ hay thông tin riêng của khách; cần trao đổi riêng thì mời "
-              "khách nhắn tin cho " + ("tài khoản Instagram" if instagram else "Page") + ".]")
+    where = "the Instagram account" if instagram else "the Page"
+    if private_reply:
+        import bot_private_reply
+        private = " " + bot_private_reply.prompt_note(instagram)
+    else:
+        private = (" You cannot send them a private message from here, so never say you have messaged, inboxed or "
+                   "sent them anything privately.")
+    return ("[This is a PUBLIC COMMENT under " + ("an Instagram post" if instagram else "a post of the Facebook Page")
+            + (f' (post: "{post[:300]}")' if post else "")
+            + ". Your answer appears publicly right under this comment, for anyone to read: keep it short and polite, "
+              "and never write the customer's phone number, address or other private details. To talk privately, invite "
+              f"the customer to message {where}." + private + "]")
+
+
+def private_reply_note(name: str = "", instagram: bool = False) -> str:
+    """What the model is told before writing the private message to a commenter (Meta's Private Reply, 2026-11-30):
+    the opposite of `comment_note`, so it does not answer like a public comment. Model prompt, so Vietnamese only."""
+    who = " ".join(str(name or "").split())[:60] or "người bình luận"
+    return ("[Đây là TIN NHẮN RIÊNG từ " + ("tài khoản Instagram" if instagram else "Page") + " gửi qua "
+            + ("tin nhắn Instagram" if instagram else "Messenger") + f" tới {who}, người vừa bình luận dưới bài viết "
+            "(bình luận ở dưới). Chỉ người đó đọc được, không phải trả lời công khai: viết như tin mở đầu cuộc trò "
+            "chuyện riêng, nhắc tới bình luận của họ, đưa thông tin họ cần; đừng mời họ nhắn tin cho Page vì đây "
+            "chính là tin nhắn đó.]")
 
 
 def post_id_of_comment(comment_id: str, page_id: str) -> str:
@@ -425,6 +495,47 @@ def comment_mode(account_id: str) -> str:
     except Exception:
         m = ""
     return m if m in COMMENT_MODES else COMMENT_MODE_DEFAULT
+
+
+def private_reply_on(account_id: str) -> bool:
+    """Whether a Messenger account lets its bot send a commenter one private message (`bot_private_reply`).
+    Off unless the owner turned it on for this Page."""
+    try:
+        import channel_accounts
+        m = (channel_accounts.get_account(str(account_id or "")) or {}).get("meta") or {}
+    except Exception:
+        m = {}
+    return str(m.get("private_reply") or "").strip().lower() == "on"
+
+
+def record_private_reply(account_id: str, chat: str, comment_id: str, text: str, sent: dict,
+                         instagram: bool = False, name: str = "") -> int:
+    """Record a bot's private reply to a comment in the inbox; return the private chat's conversation id (0 if none).
+
+    Same records as the owner's "Message privately" (routes/conversations.py): the message in the private chat it
+    opens (an Instagram one carries the `ig:` id its answer will come with), and `private_sent` / `private_dm` on the
+    comment. The private chat keeps the bot's mode, so the bot answers when the person writes back."""
+    import conversations
+    comment = conversations.tin_theo_id(CHANNEL, account_id, chat, comment_id)
+    thread = conversations.chi_tiet(int(comment.get("conversation_id") or 0)) if comment else None
+    thread = thread or {}
+    psid = str((sent or {}).get("recipient_id") or "")
+    dm_id = 0
+    if psid:
+        if instagram:
+            psid = "ig:" + psid
+        d = conversations.ghi_su_kien({
+            "channel": CHANNEL, "account_id": account_id, "account_name": thread.get("account_name") or "",
+            "bot_id": thread.get("bot_id") or "", "sender_type": "ai", "sender_name": thread.get("account_name") or "",
+            "message_type": "text", "text": text, "external_chat_id": psid, "chat_type": "private",
+            "chat_title": str(comment.get("sender_name") or name or thread.get("customer_name") or ""),
+            "external_message_id": str((sent or {}).get("message_id") or ""),
+            "metadata": {"from_comment": comment_id, "from_comment_text": str(comment.get("text") or "")[:300],
+                         "from_comment_chat": int(thread.get("id") or 0) or None}}, dem_chua_doc=False)
+        dm_id = int((d or {}).get("conversation_id") or 0)
+    if comment.get("id"):
+        conversations.set_message_meta(int(comment["id"]), {"private_sent": True, "private_dm": dm_id or None})
+    return dm_id
 
 
 def instagram_of(account_id: str) -> dict:
@@ -537,6 +648,9 @@ class MessengerBot(HangLuot):
         self.last_error = ""
         self.bot_id = self.page_id
         self.bot_username = ""
+        # Issue #1968: the bot's public answer under a Facebook comment names the commenter (@[PSID]). Meta renders the
+        # tag only when the app has Page Mentioning; a Page where it was refused or came out as raw text stops trying.
+        self.mention_ok = True
         self.loi_danh_tinh = ""
         self.doc_moi_tin_nhom = False
         self.last_inbound = 0.0
@@ -544,13 +658,14 @@ class MessengerBot(HangLuot):
         self._seen_order = deque()
         self._names: dict = {}
         self._name_retry: dict = {}     # PSID -> time before which a failed name lookup is not tried again
+        self._avatars: dict = {}        # PSID -> profile picture link from the User Profile API (customer_avatar.py)
         self._posts: dict = {}
         self._client = None
         self.account_id = ""
         self.feed_on = False
         self.ig_id = ""
         self.ig_username = ""
-        self._referrals: dict = {}      # sender id -> referral note waiting for their first message
+        self._referrals: dict = {}      # sender id -> referral (the raw webhook dict) waiting for their first message
         self.delivery = DeliveryWatch()
         self.delivery_warning = ""
         self._subscribe_note = ""
@@ -623,12 +738,13 @@ class MessengerBot(HangLuot):
             return False
 
     def _remember_referral(self, ev):
+        """Keep the raw referral: the ad's post is read when the person's message arrives, not in the webhook."""
         sender = str((ev.get("sender") or {}).get("id") or "")
-        note = referral_note(ev.get("referral") or {})
-        if sender and note:
+        ref = ev.get("referral") or {}
+        if sender and isinstance(ref, dict) and referral_note(ref):
             if len(self._referrals) > MAX_REFERRALS:
                 self._referrals.clear()
-            self._referrals[sender] = note
+            self._referrals[sender] = ref
 
     # ---- HTTP -------------------------------------------------------------------------
     def _params(self):
@@ -662,7 +778,15 @@ class MessengerBot(HangLuot):
                                             e.get("error_subcode"))}
         return {"ok": False, "error": _explain_error(613)}
 
-    async def _send_one(self, client, to, text):
+    async def _comment_mention_check(self, client, comment_id, text) -> None:
+        """A tagged reply Meta posted without turning `@[id]` into the name (no Page Mentioning): put the plain text back
+        and stop tagging on this Page. Read failures change nothing: the reply is already out."""
+        d, _why = await self._graph_read(client, str(comment_id), {"fields": "message,message_tags"})
+        if d and not d.get("message_tags") and "@[" in str(d.get("message") or ""):
+            self.mention_ok = False
+            await self._post_json(client, str(comment_id), {"message": text})
+
+    async def _send_one(self, client, to, text, mention=""):
         if str(to).startswith(IG_COMMENT_PREFIX):
             # Instagram takes a reply only under a top-level comment, which is what the thread id is.
             d = await self._post_json(client, f"{raw_chat_id(to)}/replies", {"message": text})
@@ -674,7 +798,16 @@ class MessengerBot(HangLuot):
                     f"tick Instagram and grant instagram_manage_comments ({d.get('code')})")
             return d
         if is_comment_chat(to):
-            d = await self._post_json(client, f"{str(to)[len(COMMENT_PREFIX):]}/comments", {"message": text})
+            path = f"{str(to)[len(COMMENT_PREFIX):]}/comments"
+            tag = (f"@[{mention}] " if mention and str(mention).isdigit() and self.mention_ok
+                   and not str(text).lstrip().startswith("@[") else "")
+            d = await self._post_json(client, path, {"message": tag + text})
+            if tag and d.get("ok") and d.get("id"):
+                await self._comment_mention_check(client, d["id"], text)
+            elif tag and not d.get("ok") and not d.get("net_error"):
+                # Meta refused the tagged reply: the answer still goes out, plain, and the Page stops tagging.
+                self.mention_ok = False
+                d = await self._post_json(client, path, {"message": text})
             if not d.get("ok") and str(d.get("code")) in ("10", "200"):
                 d["error"] = localefmt.chu(
                     "app chưa có quyền trả lời bình luận. Đăng nhập Facebook lại ở thẻ Messenger và cấp quyền "
@@ -693,7 +826,7 @@ class MessengerBot(HangLuot):
             self._note_sent(raw_chat_id(to))
         return d
 
-    async def _send(self, client, chat, text, reply_markup=None):
+    async def _send(self, client, chat, text, reply_markup=None, mention=""):
         if not str(text or "").strip() and self.giau_trang_thai:
             return
         text = text or localefmt.chu("(không có nội dung)", "(no content)")
@@ -701,26 +834,48 @@ class MessengerBot(HangLuot):
         # short pause between them. Each part goes through `_send_one`, which remembers it as the bot's own echo. A
         # comment thread stays one reply (the turn already joined it; this is the second lock).
         sends = bot_split.outgoing(text, bot_split.splits(CHANNEL, chat)) if self.giau_trang_thai else [text]
+        first = True
         for i, part in enumerate(sends):
             if i:
                 await asyncio.sleep(bot_split.PART_PAUSE_S)
             for chunk in _chunks(md_to_plain(part), MAX_COMMENT if is_comment_chat(chat) else MAX_MSG):
-                d = await self._send_one(client, chat, chunk)
+                # Only the first piece of a comment answer names the commenter (issue #1968).
+                d = await self._send_one(client, chat, chunk, mention=mention if first else "")
+                first = False
                 if not d.get("ok"):
                     self.last_error = d.get("error", "")
                     print(f"[messenger send] {d.get('error')}", file=sys.stderr)
                     return
 
-    async def send_text(self, chat, text):
+    async def send_text(self, chat, text, reply_comment=None):
+        """`reply_comment` ({"id", "name"}, 2026-11-30): the owner pressed Reply on one comment of a comment thread.
+        Facebook: the answer goes under that comment (a reply to a reply still lands in the same thread), and under the
+        thread's top comment when Graph refuses it. Instagram only answers under the top comment, so the answer starts
+        with the person's @username, which Instagram turns into a mention."""
         text = md_to_plain(str(text or "").strip())
         if not text:
             return False, "empty message"
         if not (self.token and self.page_id):
             return False, localefmt.chu("thiếu Page id hoặc Page access token Messenger",
                                         "missing the Messenger Page id or Page access token")
+        target = str((reply_comment or {}).get("id") or "") if is_comment_chat(chat) else ""
+        if target and str(chat).startswith(IG_COMMENT_PREFIX):
+            name = str((reply_comment or {}).get("name") or "").strip().lstrip("@")
+            if name and " " not in name and not text.startswith("@"):
+                text = f"@{name} {text}"
+            target = ""
+        if target == raw_chat_id(chat):
+            target = ""
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
             for chunk in _chunks(text, MAX_COMMENT if is_comment_chat(chat) else MAX_MSG):
-                d = await self._send_one(client, chat, chunk)
+                d = {}
+                if target:
+                    d = await self._post_json(client, f"{target}/comments", {"message": chunk})
+                    if not d.get("ok"):
+                        print(f"[messenger] reply under comment {target} refused ({d.get('code')}), "
+                              "answering under the thread", file=sys.stderr)
+                if not d.get("ok"):
+                    d = await self._send_one(client, chat, chunk)
                 if not d.get("ok"):
                     return False, d.get("error", "")
         return True, ""
@@ -864,15 +1019,19 @@ class MessengerBot(HangLuot):
         now = time.time()
         if self._name_retry.get(psid, 0) > now:
             return ""
-        fields = "name,username" if instagram else "first_name,last_name,name"
+        # `profile_pic` (2026-11-30): the picture a bot may look at once to address the person right (customer_avatar.py).
+        fields = "name,username,profile_pic" if instagram else "first_name,last_name,name,profile_pic"
         d, err = await self._graph_read(client, psid, {"fields": fields})
         name = profile_name(d)
+        pic = str((d or {}).get("profile_pic") or "")
+        if pic.startswith("https://"):
+            self._avatars[psid] = pic
         conv_err = ""
         if not name and not instagram and self.page_id:
             c, conv_err = await self._graph_read(client, f"{self.page_id}/conversations",
                                                  {"user_id": psid, "fields": "participants"})
             name = participant_name(c, psid)
-        for cache in (self._names, self._name_retry):
+        for cache in (self._names, self._name_retry, self._avatars):
             if len(cache) > MAX_NAMES:
                 cache.clear()
         if name:
@@ -959,16 +1118,30 @@ class MessengerBot(HangLuot):
         return localefmt.chu(f"[Người dùng gửi file qua Messenger, đã tải về: {dest}]",
                              f"[The user sent a file on Messenger, downloaded to: {dest}]")
 
+    async def _referral_note(self, client, ref, found=None) -> str:
+        """The line about where the person came from. A click-to-Messenger ad also gets its card (`ad_card_of`) in
+        `found["ad"]`; a dedicated bot then leaves the line out of the message: the inbox shows the card at the top of
+        the chat and the bot reads the ad on every turn (`chatbot_runtime.ad_context`). The owner's own Messenger
+        channel has neither, so it keeps the line, with the ad's words in it."""
+        if not isinstance(ref, dict) or not ref:
+            return ""
+        card = await self._ad_card(client, ref) if is_ad_referral(ref) else {}
+        if card and found is not None:
+            found["ad"] = card
+            if self.account_id:
+                return ""
+        return referral_note(ref, card)
+
     async def _event_text(self, client, ev, chat, found=None) -> str:
         pb = ev.get("postback")
         if pb:
-            note = referral_note(pb.get("referral") or {})
+            note = await self._referral_note(client, pb.get("referral") or {}, found)
             words = str(pb.get("title") or pb.get("payload") or "").strip()
             return "\n".join(x for x in (note, words) if x).strip()
         msg = ev.get("message") or {}
         qr = (msg.get("quick_reply") or {}).get("payload")
         parts = []
-        note = referral_note(msg.get("referral") or {})
+        note = await self._referral_note(client, msg.get("referral") or {}, found)
         if note:
             parts.append(note)
         story = (msg.get("reply_to") or {}).get("story") or {}
@@ -1012,6 +1185,8 @@ class MessengerBot(HangLuot):
         meta = {
             "platform": "messenger", "chat_id": chat, "chat_type": "private", "chat_title": "",
             "user_name": name, "username": name, "user_id": chat,
+            # The profile picture link the User Profile API gave with the name (customer_avatar.py), "" when none.
+            "user_avatar": self._avatars.get(sender, ""),
             "message_id": mid, "bot_username": self.bot_username,
             "mentioned": False, "reply_to_bot": bool(msg.get("reply_to")),
             # When the message reached Javis, before any download: `chatbot_runtime.staff_yielding` tells the Page's
@@ -1030,9 +1205,15 @@ class MessengerBot(HangLuot):
             return
         if found.get("video_url"):
             meta["video_url"] = found["video_url"]
-        waiting = self._referrals.pop(sender, "")
-        if waiting and waiting not in text:
-            text = waiting + "\n" + text
+        waiting = self._referrals.pop(sender, None)
+        if waiting and not found.get("ad"):
+            note = await self._referral_note(client, waiting, found)
+            if note and note not in text:
+                text = note + "\n" + text
+        if found.get("ad"):
+            # Kept on the conversation: the inbox draws it at the top of the chat, the bot reads it on every turn.
+            meta["ad"] = found["ad"]
+            meta["conversation_metadata"] = {"ad": found["ad"]}
         await self._action(client, chat, "mark_seen")
         await self._dispatch(client, chat, text, meta)
 
@@ -1110,6 +1291,26 @@ class MessengerBot(HangLuot):
             "platform": "messenger", "ts": time.time(), "customer_name": name})
 
     # ---- Page comments (0.434.0) -------------------------------------------------------
+    async def _comment_author(self, client, com) -> str:
+        """The name of whoever wrote a Facebook comment, read from Graph when the webhook left it out. Cached per
+        person like Messenger names; "" when Graph refuses (the thread then keeps its post name)."""
+        who = str(com.get("from_id") or "")
+        if who and self._names.get("c" + who):
+            return self._names["c" + who]
+        d, why = await self._graph_read(client, str(com.get("comment_id") or ""), {"fields": "from{id,name}"})
+        frm = d.get("from") if isinstance(d.get("from"), dict) else {}
+        name = str(frm.get("name") or "").strip()
+        if not com.get("from_id") and frm.get("id"):
+            com["from_id"] = str(frm["id"])
+            who = com["from_id"]
+        if name and who and str(who) != str(self.page_id):
+            if len(self._names) > MAX_NAMES:
+                self._names.clear()
+            self._names["c" + who] = name
+        elif why:
+            print(f"[messenger] comment author not readable: {why}", file=sys.stderr)
+        return name if str(who) != str(self.page_id) else ""
+
     async def _safe_comment(self, com):
         try:
             await self._on_comment(com)
@@ -1136,8 +1337,7 @@ class MessengerBot(HangLuot):
             hit = self._posts.get(pid) if pid else None
             if hit and time.time() - float(hit.get("at") or 0) < POST_CARD_TTL:
                 return dict(hit)
-            d, _ = await self._graph_read(client, pid, {"fields": POST_FIELDS}) if pid else ({}, "")
-            card = post_card_of(d)
+            card = await self._fb_post(client, pid)
             card["id"] = card.get("id") or pid
             if not card.get("url"):
                 card["url"] = str(permalink or "")
@@ -1153,6 +1353,56 @@ class MessengerBot(HangLuot):
                 self._posts.clear()
             self._posts[card["id"]] = dict(card)
         return card
+
+    async def _fb_post(self, client, pid: str) -> dict:
+        """One Facebook Page post as a `post_card_of` card, {} when there is no id or Graph refuses it."""
+        if not pid:
+            return {}
+        d, why = await self._graph_read(client, pid, {"fields": POST_FIELDS})
+        if why:
+            print(f"[messenger] post {pid} not readable: {why}", file=sys.stderr)
+        return post_card_of(d)
+
+    async def _ad_card(self, client, ref) -> dict:
+        """`ad_card_of` with the ad's post read from Graph (cached with the comment cards, many customers tap one ad).
+        A post Graph refuses (an app without pages_read_engagement) still leaves a card from what the referral carries."""
+        try:
+            pid = ad_post_id(ref, self.page_id)
+            post = {}
+            hit = self._posts.get(pid) if pid else None
+            if hit and time.time() - float(hit.get("at") or 0) < POST_CARD_TTL:
+                post = dict(hit)
+            elif pid:
+                post = await self._fb_post(client, pid)
+                if post:
+                    post["id"] = post.get("id") or pid
+                    post["at"] = time.time()
+                    if len(self._posts) > MAX_POSTS:
+                        self._posts.clear()
+                    self._posts[pid] = dict(post)
+            return ad_card_of(ref, post, self.page_id)
+        except Exception as e:  # noqa: BLE001 - the ad card never costs the customer's message
+            print(f"[messenger ad card] {type(e).__name__}: {e}", file=sys.stderr)
+            return ad_card_of(ref, {}, self.page_id)
+
+    async def ad_card(self, card: dict) -> dict:
+        """A stored ad card read again from its post (the picture link expires after a few days): the inbox calls it
+        when the chat is opened. {} when the post cannot be read: the stored card stays as it is."""
+        card = card if isinstance(card, dict) else {}
+        pid = str(card.get("id") or "")
+        if not pid:
+            return {}
+        client = self._client
+        if client is not None:
+            post = await self._fb_post(client, pid)
+        else:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as c:
+                post = await self._fb_post(c, pid)
+        if not post:
+            return {}
+        ref = {"source": "ADS", "ad_id": card.get("ad_id") or "", "ref": card.get("ref") or "",
+               "ads_context_data": {"ad_title": card.get("title") or "", "photo_url": card.get("image") or ""}}
+        return ad_card_of(ref, dict(post, id=post.get("id") or pid), self.page_id)
 
     async def post_card(self, chat, post_id="", permalink="") -> dict:
         """`_post_card` for a caller outside the webhook (the inbox, for threads recorded before cards existed)."""
@@ -1186,8 +1436,13 @@ class MessengerBot(HangLuot):
         text = "\n".join(x for x in parts if x).strip()
         if not text:
             return
+        if not com.get("from_name") and not ig:
+            # 2026-11-30: a comment thread is named after its customer. Some feed changes come without `from`; the
+            # Page token can still read who wrote the comment.
+            com["from_name"] = await self._comment_author(client, com)
         card = await self._post_card(client, chat, com.get("post_id", ""), com.get("permalink", ""))
         post = str(card.get("text") or "")
+        private_ok = mode == "reply" and private_reply_on(self.account_id)
         short = (post[:60] + "...") if len(post) > 60 else post
         title = (localefmt.chu("Bình luận Instagram", "Instagram comment") if ig
                  else localefmt.chu("Bình luận", "Comment")) + (f": {short}" if short else "")
@@ -1198,8 +1453,11 @@ class MessengerBot(HangLuot):
             "bot_username": self.bot_username, "mentioned": False, "reply_to_bot": False,
             "comment": True, "comment_id": com["comment_id"], "post_id": com.get("post_id", ""),
             # For the model only, never the inbox (see `ghi_chu_dau` in chatbot_runtime).
-            "ghi_chu_dau": comment_note(post, ig),
+            "ghi_chu_dau": comment_note(post, ig, private_ok),
         }
+        if private_ok:
+            # Lets the runtime pass the bot's `[PRIVATE_REPLY: ...]` on to `_handle_turn` (bot_private_reply).
+            meta["private_reply_allowed"] = True
         if card:
             # Kept on the conversation (not the message): the inbox draws it as the card at the top of the thread.
             meta["conversation_metadata"] = {"post": card}
@@ -1240,27 +1498,72 @@ class MessengerBot(HangLuot):
                 from telegram_bot import CAU_LOI_NGUOI_THAT
                 reply = (CAU_LOI_NGUOI_THAT if self.giau_trang_thai else f"⚠ {type(e).__name__}: {e}")
             silent = False
+            private_text = ""
             if isinstance(reply, dict):
                 files = reply.get("files") or []
                 silent = bool(reply.get("im_lang"))
+                private_text = str(reply.get("private_reply") or "").strip()
                 reply = reply.get("text") or ""
+            if private_text and not (meta or {}).get("private_reply_allowed"):
+                private_text = ""
             if silent and not str(reply or "").strip() and not files:
+                if private_text:
+                    await self._send_private_reply(chat, meta, private_text)
                 return
             if not self.giau_trang_thai:
                 reply = with_trace(reply, tools, time.monotonic() - t0)
             if str(reply or "").strip() or not files:
-                await self._send(client, chat, reply)
+                await self._send(client, chat, reply, mention=self._commenter(chat, meta))
             for f in files:
                 fpath, fcap = (f.get("path"), f.get("caption", "")) if isinstance(f, dict) else (f, "")
                 ok, err = await self.send_file(fpath, fcap, chat=chat)
                 if not ok and not self.giau_trang_thai:
                     await self._send(client, chat, f"⚠ {Path(str(fpath)).name}: {err}")
+            if private_text:
+                await self._send_private_reply(chat, meta, private_text)
         finally:
             keep.cancel()
             try:
                 await self._action(client, chat, "typing_off")
             except Exception:
                 pass
+
+    @staticmethod
+    def _commenter(chat, meta) -> str:
+        """The PSID to name in a public answer under a Facebook comment (issue #1968), "" anywhere else. Instagram keeps
+        its own @username rule (send_text); a private chat needs no tag."""
+        if not is_comment_chat(chat) or str(chat).startswith(IG_COMMENT_PREFIX):
+            return ""
+        who = str((meta or {}).get("user_id") or "")
+        return who if who.isdigit() else ""
+
+    async def _send_private_reply(self, chat, meta, text) -> dict:
+        """The bot's one private message to a commenter (`bot_private_reply`), sent after its public answer.
+
+        Recorded like the owner's "Message privately" (routes/conversations.py): in the private chat it opens, which
+        the person's answer then joins, and as a mark on the comment so its "Message privately" button opens that
+        chat. Unlike the owner's, that chat stays with the bot. Meta's 10900 means this comment already got its
+        private message: skipped quietly. Never raises."""
+        meta = meta or {}
+        cid = str(meta.get("comment_id") or "")
+        if not cid or not is_comment_chat(chat):
+            return {"ok": False, "error": "not_comment"}
+        try:
+            r = await self.private_reply(cid, text)
+        except Exception as e:      # noqa: BLE001
+            r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if not r.get("ok"):
+            if str(r.get("code") or "") != "10900":
+                print(f"[messenger private reply] {cid}: {r.get('error') or r.get('code')}", file=sys.stderr)
+            return r
+        if self.account_id:
+            try:
+                await asyncio.to_thread(record_private_reply, self.account_id, chat, cid, text, r,
+                                        bool(meta.get("instagram")) or chat.startswith(IG_COMMENT_PREFIX),
+                                        str(meta.get("user_name") or ""))
+            except Exception as e:      # noqa: BLE001
+                print(f"[messenger private reply record] {type(e).__name__}: {e}", file=sys.stderr)
+        return r
 
     # ---- Lifecycle --------------------------------------------------------------------
     async def _watch(self):

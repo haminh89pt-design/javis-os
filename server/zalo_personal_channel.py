@@ -68,6 +68,9 @@ THU_TEN_LAI = 600       # giây nhớ "đã làm mới bảng vì cuộc chat n�
 ALIAS_TTL = 900         # seconds between two reads of the account's friend aliases (a CLI run, see `_alias_turn`)
 ALIAS_RETRY = 1800      # seconds before trying again after a failed read
 ALIAS_FIRST = 60        # seconds after an account's first read before its first alias read (javis-zalo is starting)
+MISSING_NAME_INTERVAL = 60
+MISSING_NAME_RETRY = 900
+MISSING_NAME_BATCH = 5
 ALIAS_PAGE = 100        # aliases per page (`friend alias-list -c`)
 ALIAS_MAX_PAGES = 20
 MAX_TEN = 2000
@@ -110,6 +113,9 @@ def bat(conn_id: str, on: bool) -> dict:
         zp = ht["zalo_personal"] = {}
     zp[cid] = bool(on)
     cfgmod.write_settings(cfg)
+    name_task = _TT.get(cid, {}).get("missing_name_task")
+    if name_task is not None and not name_task.done():
+        name_task.get_loop().call_soon_threadsafe(name_task.cancel)
     if on:
         # Bật là bắt đầu từ BÂY GIỜ: bỏ cursor cũ để không kéo lại bộ đệm cũ của một lần bật trước.
         _TT.pop(cid, None)
@@ -165,7 +171,11 @@ async def _goi(conn: dict, tool: str, args: dict) -> Any:
     spec = mcp_client._conn_spec(conn)
     raw = await mcp_client.pool.call_tool(spec, tool, args or {})
     if isinstance(raw, str) and raw.startswith("ERROR:"):
-        raise RuntimeError(raw[6:].strip()[:300])
+        # javis-zalo prints why it exited LAST, after a long "[mcp] Config loaded: {...}" line. Cutting the first
+        # 300 characters kept the config line and threw the reason away, so the bot card read "...(non-fatal): No"
+        # instead of "Not logged in" (2026-11-29). Drop the config line and keep the tail when it is long.
+        msg = _DONG_CAU_HINH.sub("", raw[6:].strip()).strip()
+        raise RuntimeError(msg if len(msg) <= 1200 else msg[:300] + " ... " + msg[-900:])
     return _json_cua(raw)
 
 
@@ -1062,6 +1072,42 @@ def _start_alias_turn(conn: dict, tt: dict, now: Optional[float] = None) -> None
     tt["alias_task"] = asyncio.create_task(_alias_turn(conn, tt, now))
 
 
+async def _sync_missing_names(conn: dict, state: dict, now: float) -> None:
+    """Ask Zalo for private-chat names missing from the inbox, including chats opened by the owner."""
+    import conversation_actions
+
+    account_id = str(conn["id"])
+    retries = {uid: until for uid, until in state.get("missing_name_retries", {}).items() if until > now}
+    state["missing_name_retries"] = retries
+    try:
+        candidates = await asyncio.to_thread(conversations.nameless_customers, KENH, account_id,
+                                              MISSING_NAME_BATCH, private_only=True, exclude=tuple(retries))
+        for uid in candidates:
+            retries[uid] = now + MISSING_NAME_RETRY
+            try:
+                result = await conversation_actions.profile({
+                    "channel": KENH, "channel_account_id": f"{KENH}:{account_id}",
+                    "external_chat_id": uid, "chat_type": "private",
+                })
+                name = str(result.get("name") or "").strip()
+                if result.get("ok") and name and name not in (uid, "?"):
+                    await asyncio.to_thread(conversations.set_customer_name, KENH, account_id, uid, name)
+                    retries.pop(uid, None)
+            except Exception as error:  # noqa: BLE001 - one unavailable profile must not block the other chats
+                print(f"[zalo-personal {conn.get('label')}] profile: {type(error).__name__}", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - retry on the next pass
+        print(f"[zalo-personal {conn.get('label')}] missing names: {type(error).__name__}", file=sys.stderr)
+
+
+def _start_missing_name_turn(conn: dict, state: dict, now: float) -> None:
+    if now < state.get("missing_name_due", 0):
+        return
+    state["missing_name_due"] = now + MISSING_NAME_INTERVAL
+    task = state.get("missing_name_task")
+    if task is None or task.done():
+        state["missing_name_task"] = asyncio.create_task(_sync_missing_names(conn, state, now))
+
+
 async def _lam_moi_ten_neu_thieu(conn: dict, tt: dict, tin: list, ten: dict) -> dict:
     """Có tin từ cuộc chat CHƯA CÓ trong bảng tên thì làm mới bảng ngay, dù tin đã có threadType.
 
@@ -1253,7 +1299,7 @@ _LOI_ZALO = (
      "Zalo closed Javis's session because this account was just opened somewhere else: Zalo Web in a "
      "browser (chat.zalo.me) or another Javis machine signed in to the same account. An account keeps only "
      "one such session. Close the other one; Javis reconnects by itself in about 2 minutes."),
-    (re.compile(r"auto-login failed|re-login retry failed|re-login failed", re.I),
+    (re.compile(r"auto-login failed|re-login retry failed|re-login failed|not logged in", re.I),
      "Phiên đăng nhập Zalo của tài khoản này đã hết hạn hoặc bị đăng xuất. Vào trang Kết nối, đăng nhập "
      "lại Zalo bằng mã QR.",
      "This account's Zalo sign-in has expired or was signed out. Go to the Connections page and sign in "
@@ -1323,6 +1369,7 @@ async def _vong() -> None:
                         # for 1.19 s on the owner's VPS (/health/loop: _parse_lines < watch_history < _history_turn).
                         await asyncio.to_thread(_history_turn, conn, tt)
                         _start_alias_turn(conn, tt)
+                        _start_missing_name_turn(conn, tt, time.time())
                     _soi_tranh_phien(conn)
                     # Hạn sớm hơn một nhịp chút ít: vòng ngủ đúng một nhịp thì lần thức sau chắc chắn đã tới hạn.
                     # A wake-up that arrived during this read: read again on the next pass, no wait. The interval
@@ -1404,10 +1451,12 @@ def _loop_wait(conns: List[dict], on_ids: set, now: Optional[float] = None) -> O
             waits.append(float(NHIP_NHANH))
         elif any(k[0] == cid for k in _CHO_CHU) or tt.get("history_pending"):
             waits.append(float(NHIP))
-        elif tt.get("alias_due"):
+        else:
             # Names changed on Zalo (aliases, group names) come back even while nobody writes (2026-11-27).
             # Never before the account's own next turn (`doc_toi`): a due beat must not spin the loop until then.
-            waits.append(max(1.0, max(float(tt["alias_due"]), float(tt.get("doc_toi") or 0)) - now))
+            for key in ("alias_due", "missing_name_due"):
+                if tt.get(key):
+                    waits.append(max(1.0, max(float(tt[key]), float(tt.get("doc_toi") or 0)) - now))
     return min(waits) if waits else None
 
 
@@ -1464,6 +1513,7 @@ async def _idle_turn(conn: dict, tt: dict, now: float) -> None:
         xa_cho_chu(cid, now)
         if tt.get("history_pending"):
             await asyncio.to_thread(_history_turn, conn, tt)
+        _start_missing_name_turn(conn, tt, now)
         if now >= float(tt.get("alias_due") or 0) and tt.get("alias_due"):
             await _nap_ten(conn, tt)        # group names, on the same quiet beat (TEN_TTL keeps it to one call)
         _start_alias_turn(conn, tt, now)
@@ -1611,6 +1661,10 @@ def stop() -> None:
     if _task and not _task.done():
         _task.cancel()
     _task = None
+    for state in _TT.values():
+        task = state.pop("missing_name_task", None)
+        if task is not None:
+            task.cancel()
     try:
         import zalo_friend_intake
         zalo_friend_intake.cancel_all()
@@ -2070,8 +2124,43 @@ def _bot_reaction_echo(conn_id: str, thread: str, reaction) -> Optional[str]:
     return None
 
 
-def _la_vong_anh(conn_id: str, thread: str) -> bool:
-    """One remembered image echo for this chat, used up. False when the bot sent none lately."""
+def forget_sent_images(conn_id: str, thread: str, count: int = 1) -> None:
+    """The `count` images `ghi_da_gui_anh` just remembered did not go out: drop those records again.
+
+    A record matches any image of this account in the chat (an image has no text to compare), so one left behind by a
+    failed send took the next own image within ECHO_TTL for its echo, and that image never reached the inbox (field
+    report 2026-12-02: a bill photo an agent sent with `zalo_send_image` was missing from the chat). Like
+    `forget_link_echo`, called only when the send surely failed: a send that may have reached Zalo keeps its record."""
+    khoa = (str(conn_id), str(thread))
+    ds = list(_DA_GUI_ANH.get(khoa, []))
+    if count > 0:
+        del ds[-count:]
+    if ds:
+        _DA_GUI_ANH[khoa] = ds
+    else:
+        _DA_GUI_ANH.pop(khoa, None)
+
+
+def _image_caption(ev: dict) -> str:
+    """The words sent WITH this image, "" for a bare one. javis-zalo gives a bare photo its own link as text, and
+    `chuan_hoa_tin` puts a bracketed placeholder where there is no text at all."""
+    text = str((ev or {}).get("text") or "").strip()
+    if not text or text == str(((ev or {}).get("metadata") or {}).get("image_url") or "").strip():
+        return ""
+    if re.fullmatch(r"https?://\S+", text) or (text.startswith("[") and text.endswith("]") and "\n" not in text):
+        return ""
+    return text
+
+
+def _la_vong_anh(conn_id: str, thread: str, ev: Optional[dict] = None) -> bool:
+    """One remembered image echo for this chat, used up. False when the bot sent none lately.
+
+    Never for an image that carries a caption: what remembers an image here (the bot's own images, the inbox's
+    `send_file`) sends it bare and its words as a separate message, so a captioned image of this account was sent by
+    something else (a Zalo tool, the owner's phone). Swallowed as an echo, it vanished from the inbox, since no inbox
+    row was ever written for it (field report 2026-12-02)."""
+    if ev is not None and _image_caption(ev):
+        return False
     khoa = (str(conn_id), str(thread))
     now = time.time()
     ds = [x for x in _DA_GUI_ANH.get(khoa, []) if now - x < ECHO_TTL]
@@ -2178,7 +2267,7 @@ def _own_echo(conn_id: str, ev: dict, msg: Any = None, blind: bool = True) -> bo
     thread = ev["external_chat_id"]
     if _la_tieng_vong(conn_id, thread, ev["text"]):
         _is_link_echo(conn_id, thread, ev, msg, blind=False)    # its card record too
-    elif not ((ev.get("message_type") == "image" and _la_vong_anh(conn_id, thread))
+    elif not ((ev.get("message_type") == "image" and _la_vong_anh(conn_id, thread, ev))
               or _is_link_echo(conn_id, thread, ev, msg, blind=blind)):
         return False
     attach_echo_id(conn_id, ev)
