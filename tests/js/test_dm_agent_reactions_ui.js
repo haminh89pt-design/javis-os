@@ -128,8 +128,10 @@ check("the cache fingerprint sees the assistant's emoji", /m\.agent_reactions \?
   const said = fn("Dạ em cảm ơn anh.\nJAVIS_REACT: love\nJAVIS_LESSON: x\n<!-- JAVIS_REACT: wow -->\nHết <!-- JAVIS_AS");
   check("voice: no marker read aloud", !/JAVIS|love|wow/.test(said) && /cảm ơn anh/.test(said) && /Hết/.test(said), said);
 }
-check("index.html: new cache versions", /chat-reactions\.js\?v=8/.test(indexHtml) && /app\.js\?v=167/.test(indexHtml)
-  && /style\.css\?v=186/.test(indexHtml) && /voice\.js\?v=30/.test(indexHtml));
+// Local: this install's own bumps run ahead of upstream, so a version at or above upstream's passes.
+const atLeast = (name, n) => { const i = indexHtml.indexOf(name + "?v="); return i >= 0 && parseInt(indexHtml.slice(i + name.length + 3), 10) >= n; };
+check("index.html: new cache versions", atLeast("chat-reactions.js", 8) && atLeast("app.js", 167)
+  && atLeast("style.css", 186) && atLeast("voice.js", 30));
 
 console.log(fails ? `\n${fails} FAIL` : "\nOK");
 process.exit(fails ? 1 : 0);
