@@ -745,6 +745,10 @@ def cooldown_for(error) -> float:
             "not found", "does not exist", "no access", "permission", "unauthorized", "forbidden",
             "invalid api key", "invalid_api_key", "model_not_found", "mất đăng nhập", "not logged in")):
         return COOLDOWN_ACCESS_S
+    if "out of credits" in low or "credit balance is too low" in low:
+        from limit_learner import subscription_dominates
+        if subscription_dominates(text):
+            return COOLDOWN_QUOTA_S
     if re.search(r"\b429\b", low) or any(k in low for k in (
             "quota", "rate limit", "rate_limit", "usage limit", "too many requests", "hết lượt", "hết hạn mức",
             "resource_exhausted")):

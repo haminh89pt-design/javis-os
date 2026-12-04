@@ -607,10 +607,14 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
             print(f"[codex warm] turn/start on the warm process failed ({e}), opening a new one", file=sys.stderr)
             turn_id = ""
         except BaseException:
-            # Stop or a dropped socket right here: the process may have taken the turn with nobody listening.
-            warm_pool.POOL.release(slot, keep=False)
+            # The warm process may have accepted turn/start before the caller stopped waiting.
+            try:
+                await asyncio.to_thread(cc._kill_tree, proc, grace_s=0)
+            finally:
+                warm_pool.POOL.release(slot, keep=False)
             raise
         if not turn_id:
+            await asyncio.to_thread(cc._kill_tree, proc, grace_s=0)
             warm_pool.POOL.release(slot, keep=False)
             slot = None
             proc = rpc = None
@@ -633,18 +637,10 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
             raise Fallback(f"spawn: {type(e).__name__}: {e}")
         rpc = _Rpc(proc, loop)
         rpc.keep_reading = bool(warm_key)
-        if not warm_key:
-            # One process per turn, as before 0.382.0: its group is recorded now. A warm-capable turn records it only
-            # when it hands the process back (end of this function), else the warm process itself would read as work
-            # left running in the background.
-            try:
-                import tien_trinh_nen
-                tien_trinh_nen.ghi_nhom(cli.tag, proc.pid)
-            except Exception:
-                pass
     with cc._PROC_LOCK:
         cc._ACTIVE_PROCS[proc] = cli.tag
     keep = False
+    done = False
     try:
         if not turn_id:
             deadline = time.monotonic() + START_TIMEOUT_S
@@ -692,7 +688,6 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
         error_msg = ""
         sandbox_broken = False
         steering: Dict[int, list] = {}   # steer request id -> inbox items, put back if Codex refuses
-        done = False
         status = ""
         ran_command = False
         settle_until = 0.0
@@ -872,7 +867,7 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
             print(f"[codex steer] fallback to exec ({' | '.join(rpc.stderr[-2:])[:200]})", file=sys.stderr)
         with cc._PROC_LOCK:
             cc._ACTIVE_PROCS.pop(proc, None)
-        if lane is not None:
+        if done and lane is not None:
             lane.detach()
         handled = False
         if keep:
@@ -894,15 +889,28 @@ async def run(cli, prompt: str) -> AsyncIterator[dict]:
             warm_pool.POOL.forget(warm_key)
             slot = None
         if not handled:
-            if warm_key:
-                try:
-                    import tien_trinh_nen
-                    tien_trinh_nen.ghi_nhom(cli.tag, proc.pid)
-                except Exception:
-                    pass
-            _close_proc(proc)
-            if lane is not None:
-                lane.close()
+            try:
+                if done:
+                    try:
+                        import tien_trinh_nen
+                        tien_trinh_nen.ghi_nhom(cli.tag, proc.pid)
+                    except Exception:
+                        pass
+                    _close_proc(proc)
+                else:
+                    if started and thread_id and turn_id:
+                        try:
+                            rpc.send("turn/interrupt", {"threadId": thread_id, "turnId": turn_id})
+                        except Exception:
+                            pass
+                    await asyncio.to_thread(cc._kill_tree, proc, grace_s=0)
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
+            finally:
+                if lane is not None:
+                    lane.close()
 
 
 def _recipe(cli, args: List[str], acct_home, thread_id: str):

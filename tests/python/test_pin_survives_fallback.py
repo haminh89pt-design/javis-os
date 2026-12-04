@@ -140,6 +140,7 @@ with tempfile.TemporaryDirectory() as td:
     row = store.get_session(sid2)
     check("first turn back on the main card stamps the main model",
           r[0] == "anthropic-cli" and (row["pinned_provider"], row["pinned_model"]) == ("anthropic-cli", "opus"), row)
+    store.close()
 
 # ---- 5. Wiring ----
 src = (SERVER / "main.py").read_text(encoding="utf-8")

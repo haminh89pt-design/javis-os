@@ -46,5 +46,35 @@
     "path": "exports/tthc-cong-an-xa-chi-dam/SPEC-tro-ly-hoi-dap.md",
     "nhan": "SPEC: Trợ lý hỏi đáp TTHC (chỉ trả lời theo dữ liệu của web)",
     "tao_luc": 1795330468.3924575
+  },
+  "RwHv-nfAmMkFzOMPTJxDHkdz": {
+    "brain": "D:\\donvihanhchinh",
+    "path": "docs/spec-quy-trinh-5-buoc.md",
+    "nhan": "Spec: Quy trình phát hành 5 bước",
+    "tao_luc": 1795423397.4047518
+  },
+  "g9p2Q_sA6yE_NIjiGwWUINU0": {
+    "loai": "hoi_thoai",
+    "session_id": "753280b3e3764e968b6e46c4eeb17d38",
+    "brain": "C:\\Users\\PC\\JavisOS\\brains\\Appmobile",
+    "path": "",
+    "nhan": "",
+    "moc": [
+      1795712483.7588952,
+      10378
+    ],
+    "tao_luc": 1795712697.0080173
+  },
+  "X9hDCHtW5L-dJPM8reuQZhO-": {
+    "loai": "hoi_thoai",
+    "session_id": "5f3fa845926543929ae38678d459d34c",
+    "brain": "C:\\Users\\PC\\JavisOS\\brains\\Appmobile",
+    "path": "",
+    "nhan": "",
+    "moc": [
+      1796129422.054653,
+      12380
+    ],
+    "tao_luc": 1796129631.4778643
   }
 }

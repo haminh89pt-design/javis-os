@@ -12,6 +12,7 @@ Owner, 05/11/2026, with a customer's screenshots:
 """
 from _paths import ROOT, SERVER  # noqa: F401
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -33,10 +34,14 @@ def check(name, cond, extra=""):
 
 def fake_agy(help_text: str) -> str:
     d = Path(tempfile.mkdtemp(prefix="javis-fakeagy-"))
-    p = d / "agy"
+    p = d / ("agy.py" if os.name == "nt" else "agy")
     p.write_text("#!/usr/bin/env python3\nimport sys\n"
                  f"if '--help' in sys.argv:\n    sys.stdout.write({help_text!r}); sys.exit(0)\n"
                  f"open({str(d / 'ran.txt')!r}, 'w').write(' '.join(sys.argv[1:]))\n")
+    if os.name == "nt":
+        cmd = d / "agy.cmd"
+        cmd.write_text(f'@echo off\n"{sys.executable}" "%~dp0agy.py" %*\n', encoding="utf-8")
+        return str(cmd)
     p.chmod(0o755)
     return str(p)
 

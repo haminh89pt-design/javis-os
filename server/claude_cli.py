@@ -2364,8 +2364,12 @@ class CodexCLI:
                     finally:
                         await agen.aclose()   # Stop or an abandoned turn: close app-server now, not at GC
                     return
-        async for ev in self._query_exec(prompt):
-            yield ev
+        agen = self._query_exec(prompt)
+        try:
+            async for ev in agen:
+                yield ev
+        finally:
+            await agen.aclose()
 
     async def _query_exec(self, prompt: str) -> AsyncIterator[dict]:
         if not self.cli_path:
@@ -2384,7 +2388,18 @@ class CodexCLI:
         SENTINEL = object()
         exit_info = {"rc": None}   # the process's exit code, read when the stream ends (25/11/2026)
 
+        proc_lock = threading.Lock()
+        cancelled = threading.Event()
+        process = None
+
+        def kill_abandoned_process():
+            # Wait for an in-flight Popen so a retry cannot start before the old tree is killed.
+            with proc_lock:
+                if process is not None and process.poll() is None:
+                    _kill_tree(process, grace_s=0)
+
         def reader_thread():
+            nonlocal process
             proc = None
             tinfo = {"timed_out": False}
             last = {"t": time.time()}
@@ -2401,12 +2416,18 @@ class CodexCLI:
                            "tool_call", "local_shell_call", "web_search_call")
             try:
                 creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                proc = subprocess.Popen(
-                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    cwd=self.cwd, text=True, encoding="utf-8", errors="replace", bufsize=1,
-                    creationflags=creationflags, start_new_session=(os.name != "nt"),
-                    env=_mark_env(codex_env(getattr(self, "codex_home", None)), self.tag),
-                )
+                with proc_lock:
+                    if cancelled.is_set():
+                        return
+                    proc = subprocess.Popen(
+                        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        cwd=self.cwd, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                        creationflags=creationflags, start_new_session=(os.name != "nt"),
+                        env=_mark_env(codex_env(getattr(self, "codex_home", None)), self.tag),
+                    )
+                    process = proc
+                    if cancelled.is_set():
+                        return
                 with _PROC_LOCK:
                     _ACTIVE_PROCS[proc] = self.tag
                 # Nhớ pid (= mã nhóm tiến trình) theo tag lượt: hết lượt mà nhóm còn sống là Codex
@@ -2519,136 +2540,141 @@ class CodexCLI:
         import text_breaks
         shown = text_breaks.Joiner()
         ended = False   # the turn ended (finished or failed): it has an outcome
-        while True:
-            item = await queue.get()
-            if item is SENTINEL:
-                if not ended and (exit_info["rc"] or 0) >= 0:
-                    # 25/11/2026: Codex went away without ending the turn and without an error (exit 0 before the
-                    # end event). Say so instead of leaving an empty bubble.
-                    yield {"type": "error", "content": localefmt.chu(
-                        "Codex dừng giữa chừng, chưa trả lời và không báo lỗi. Thử gửi lại; vẫn vậy thì đổi model "
-                        "khác (model này có thể chưa dùng được với gói ChatGPT đang đăng nhập).",
-                        "Codex stopped before answering and reported no error. Send again; if it repeats, pick "
-                        "another model (this one may not be available on the ChatGPT plan signed in).")}
-                break
-            if isinstance(item, dict) and "__error__" in item:
-                ended = True
-                # Lỗi chỉ có trên stderr (Codex thoát trước khi phát sự kiện JSON nào) vẫn có thể là mất
-                # rollout: gắn cờ để caller dựng lại ngữ cảnh từ lịch sử, như nhánh sự kiện JSON ở dưới.
-                yield {"type": "error", "content": item["__error__"],
-                       "resume_failed": resume_requested and _looks_like_codex_resume_error(item["__error__"])}
-                continue
-            # Soi trên DÒNG THÔ: output của lệnh nằm rải trong nhiều khuôn item khác nhau tuỳ
-            # bản CLI, còn dấu vết của bwrap thì luôn đi qua đây nguyên văn.
-            if not sandbox_hong and isinstance(item, str) and _SANDBOX_HONG.search(item):
-                sandbox_hong = True
-                print(f"[codex sandbox] rào riêng của Codex không khởi động được "
-                      f"(sandbox={self.sandbox or 'bypass'}) - xem _NOTE_SANDBOX_HONG",
-                      file=sys.stderr)
-            try:
-                ev = json.loads(item)
-            except json.JSONDecodeError:
-                continue
-            t = ev.get("type")
-            if t == "thread.started":
-                thread_id = ev.get("thread_id") or ""
-                if thread_id:
-                    self.session_id = thread_id
-                    # Phát ngay để caller lưu trước cả khi lượt bị ngắt giữa chừng.
-                    yield {"type": "session", "session_id": thread_id}
-            elif t in ("item.started", "item.updated", "item.completed") \
-                    and (ev.get("item") or {}).get("type") == "todo_list":
-                # Codex's plan for this turn (update_plan). Each update carries the whole list; the chat draws it as a
-                # checklist (turn_plan.py). It used to fall through every branch and be dropped.
-                it = ev.get("item") or {}
-                yield {"type": "tool_call", "name": "todo_list", "item": it}
-            elif t == "item.started":
-                # Codex báo lúc một bước BẮT ĐẦU (đo 08/10, Codex 0.160: lệnh `ping` 5 giây có
-                # item.started ở giây 8,8, item.completed ở giây 14). Trước 0.86.1 Javis chỉ nghe
-                # item.completed, nên suốt lúc một lệnh dài chạy, khung chat im hẳn và người dùng
-                # tưởng treo (khách báo 08/10). Phát `progress` để trang hiện ngay bước đang chạy;
-                # nơi nào không biết loại này thì bỏ qua, `tool_call` lúc xong vẫn y như cũ.
-                it = ev.get("item") or {}
-                itype = it.get("type")
-                if itype in _CODEX_TOOL_ITEMS:
-                    codex_mark_step(messages)
-                    yield {"type": "progress", "name": _codex_tool_name(it), "item": it,
-                           "id": str(it.get("id") or "")}
-            elif t == "item.completed":
-                it = ev.get("item") or {}
-                itype = it.get("type")
-                if itype in ("context_compaction", "contextCompaction"):
-                    # Codex summarised the thread: earlier tool results may be gone (tool_result_reuse).
-                    import tool_result_reuse
-                    tool_result_reuse.forget_current_turn()
-                if itype == "agent_message":
-                    # Bóc dấu trích dẫn nội bộ của OpenAI TRƯỚC khi text đi bất cứ đâu. Nếu
-                    # để lọt, ba ký tự vô hình đó hiện thành ô vuông giữa câu trả lời, VÀ đi
-                    # thẳng vào lịch sử hội thoại - lượt sau model đọc lại rồi tưởng
-                    # "turn4view0" là một nguồn có thật để trích dẫn tiếp.
-                    txt = engine.strip_provider_markers(it.get("text") or "")
-                    if txt.strip():
-                        # Shown live as before; the answer (`final`) leaves lead-ins out (codex_answer_text).
-                        messages.append({"text": txt, "phase": it.get("phase")})
-                        shown.tool()   # a new message: a new paragraph after earlier text
-                        yield {"type": "text", "content": shown.text(txt)}
-                elif itype in _CODEX_TOOL_ITEMS:
-                    codex_mark_step(messages)
-                    # Câu lệnh đi kèm trong `item` để tool_label.chi_tiet rút ra khi cần.
-                    name = _codex_tool_name(it)
-                    # Kèm `item` THÔ. Codex không có trường file_path chuẩn hoá như Claude:
-                    # đường dẫn nằm rải trong changes[]/arguments/command tuỳ loại item, và
-                    # khuôn còn đổi theo bản CLI. Caller tự moi (channel_context
-                    # .candidate_paths_from_tool) thay vì tầng này đoán một khuôn cố định.
-                    yield {"type": "tool_call", "name": name, "item": it, "id": str(it.get("id") or "")}
-                elif itype == "error" and la_thong_bao_ket_noi_lai(it.get("message")):
-                    # Cùng loại tin với nhánh `error` ở dưới, chỉ khác khuôn (bản CLI in cảnh báo
-                    # dạng item). Không đẩy lên thành bước tool.
-                    msg = str(it.get("message") or "")
+        try:
+            while True:
+                item = await queue.get()
+                if item is SENTINEL:
+                    if not ended and (exit_info["rc"] or 0) >= 0:
+                        # 25/11/2026: Codex went away without ending the turn and without an error (exit 0 before the
+                        # end event). Say so instead of leaving an empty bubble.
+                        yield {"type": "error", "content": localefmt.chu(
+                            "Codex dừng giữa chừng, chưa trả lời và không báo lỗi. Thử gửi lại; vẫn vậy thì đổi model "
+                            "khác (model này có thể chưa dùng được với gói ChatGPT đang đăng nhập).",
+                            "Codex stopped before answering and reported no error. Send again; if it repeats, pick "
+                            "another model (this one may not be available on the ChatGPT plan signed in).")}
+                    break
+                if isinstance(item, dict) and "__error__" in item:
+                    ended = True
+                    # Lỗi chỉ có trên stderr (Codex thoát trước khi phát sự kiện JSON nào) vẫn có thể là mất
+                    # rollout: gắn cờ để caller dựng lại ngữ cảnh từ lịch sử, như nhánh sự kiện JSON ở dưới.
+                    yield {"type": "error", "content": item["__error__"],
+                           "resume_failed": resume_requested and _looks_like_codex_resume_error(item["__error__"])}
+                    continue
+                # Soi trên DÒNG THÔ: output của lệnh nằm rải trong nhiều khuôn item khác nhau tuỳ
+                # bản CLI, còn dấu vết của bwrap thì luôn đi qua đây nguyên văn.
+                if not sandbox_hong and isinstance(item, str) and _SANDBOX_HONG.search(item):
+                    sandbox_hong = True
+                    print(f"[codex sandbox] rào riêng của Codex không khởi động được "
+                          f"(sandbox={self.sandbox or 'bypass'}) - xem _NOTE_SANDBOX_HONG",
+                          file=sys.stderr)
+                try:
+                    ev = json.loads(item)
+                except json.JSONDecodeError:
+                    continue
+                t = ev.get("type")
+                if t == "thread.started":
+                    thread_id = ev.get("thread_id") or ""
+                    if thread_id:
+                        self.session_id = thread_id
+                        # Phát ngay để caller lưu trước cả khi lượt bị ngắt giữa chừng.
+                        yield {"type": "session", "session_id": thread_id}
+                elif t in ("item.started", "item.updated", "item.completed") \
+                        and (ev.get("item") or {}).get("type") == "todo_list":
+                    # Codex's plan for this turn (update_plan). Each update carries the whole list; the chat draws it as a
+                    # checklist (turn_plan.py). It used to fall through every branch and be dropped.
+                    it = ev.get("item") or {}
+                    yield {"type": "tool_call", "name": "todo_list", "item": it}
+                elif t == "item.started":
+                    # Codex báo lúc một bước BẮT ĐẦU (đo 08/10, Codex 0.160: lệnh `ping` 5 giây có
+                    # item.started ở giây 8,8, item.completed ở giây 14). Trước 0.86.1 Javis chỉ nghe
+                    # item.completed, nên suốt lúc một lệnh dài chạy, khung chat im hẳn và người dùng
+                    # tưởng treo (khách báo 08/10). Phát `progress` để trang hiện ngay bước đang chạy;
+                    # nơi nào không biết loại này thì bỏ qua, `tool_call` lúc xong vẫn y như cũ.
+                    it = ev.get("item") or {}
+                    itype = it.get("type")
+                    if itype in _CODEX_TOOL_ITEMS:
+                        codex_mark_step(messages)
+                        yield {"type": "progress", "name": _codex_tool_name(it), "item": it,
+                               "id": str(it.get("id") or "")}
+                elif t == "item.completed":
+                    it = ev.get("item") or {}
+                    itype = it.get("type")
+                    if itype in ("context_compaction", "contextCompaction"):
+                        # Codex summarised the thread: earlier tool results may be gone (tool_result_reuse).
+                        import tool_result_reuse
+                        tool_result_reuse.forget_current_turn()
+                    if itype == "agent_message":
+                        # Bóc dấu trích dẫn nội bộ của OpenAI TRƯỚC khi text đi bất cứ đâu. Nếu
+                        # để lọt, ba ký tự vô hình đó hiện thành ô vuông giữa câu trả lời, VÀ đi
+                        # thẳng vào lịch sử hội thoại - lượt sau model đọc lại rồi tưởng
+                        # "turn4view0" là một nguồn có thật để trích dẫn tiếp.
+                        txt = engine.strip_provider_markers(it.get("text") or "")
+                        if txt.strip():
+                            # Shown live as before; the answer (`final`) leaves lead-ins out (codex_answer_text).
+                            messages.append({"text": txt, "phase": it.get("phase")})
+                            shown.tool()   # a new message: a new paragraph after earlier text
+                            yield {"type": "text", "content": shown.text(txt)}
+                    elif itype in _CODEX_TOOL_ITEMS:
+                        codex_mark_step(messages)
+                        # Câu lệnh đi kèm trong `item` để tool_label.chi_tiet rút ra khi cần.
+                        name = _codex_tool_name(it)
+                        # Kèm `item` THÔ. Codex không có trường file_path chuẩn hoá như Claude:
+                        # đường dẫn nằm rải trong changes[]/arguments/command tuỳ loại item, và
+                        # khuôn còn đổi theo bản CLI. Caller tự moi (channel_context
+                        # .candidate_paths_from_tool) thay vì tầng này đoán một khuôn cố định.
+                        yield {"type": "tool_call", "name": name, "item": it, "id": str(it.get("id") or "")}
+                    elif itype == "error" and la_thong_bao_ket_noi_lai(it.get("message")):
+                        # Cùng loại tin với nhánh `error` ở dưới, chỉ khác khuôn (bản CLI in cảnh báo
+                        # dạng item). Không đẩy lên thành bước tool.
+                        msg = str(it.get("message") or "")
+                        if "websocket" in msg.lower():
+                            ghi_codex_ws_hong(msg)
+                        yield {"type": "retry", "content": msg}
+                    elif itype:
+                        if itype == "file_change":
+                            codex_mark_step(messages)
+                        # Item lạ (vd bản vá file) - KHÔNG dựng thành "đang gọi tool" để khỏi ồn,
+                        # nhưng vẫn đẩy payload lên cho caller moi đường dẫn file vừa ghi.
+                        yield {"type": "item", "item": it}
+                elif t == "turn.completed":
+                    ended = True
+                    u = ev.get("usage") or {}
+                    final_text = codex_answer_text(messages)
+                    # Dán lời giải thích vào chính bản báo cáo. Không dán thì thứ tới tay chủ là
+                    # một bài dài model tự kể lại nỗi bối rối của nó, và không ai đọc ra được là
+                    # phải đi sửa ở tầng container.
+                    if sandbox_hong:
+                        final_text = ((final_text + "\n\n" if final_text else "")
+                                      + localefmt.chu(_NOTE_SANDBOX_HONG, _NOTE_SANDBOX_HONG_EN))
+                    # Ảnh Codex vẽ bằng skill imagegen riêng nằm ở ~/.codex/generated_images, ngoài
+                    # brain: chép về attachments/ và nhúng lại để khung chat, Telegram hiện được.
+                    # Làm ở đây thì mọi đường gọi Codex (chat, Telegram, workflow, việc nền) cùng có.
+                    try:
+                        import anh_codex
+                        final_text, _ = anh_codex.dua_anh_ve_brain(
+                            final_text, self.session_id or "", t_bat_dau,
+                            self.vault_root or self.cwd)
+                    except Exception as e:
+                        print(f"[anh codex] {type(e).__name__}: {e}", file=sys.stderr)
+                    yield {"type": "final", "content": final_text, "session_id": self.session_id,
+                           # Codex đã tính cached_input_tokens trong input_tokens.
+                           "tokens_in": u.get("input_tokens") or 0,
+                           "tokens_cache_read": u.get("cached_input_tokens") or 0,
+                           "tokens_out": u.get("output_tokens") or 0}
+                elif t in ("error", "stream.error") and la_thong_bao_ket_noi_lai(ev.get("message")):
+                    # "Reconnecting... 2/5 (...)": Codex đang tự thử lại, lượt CHƯA hỏng. Đẩy lên thành
+                    # lỗi là người dùng thấy năm bong bóng đỏ cho một lượt rồi vẫn có câu trả lời.
+                    # WebSocket hỏng thì nhớ lại để lượt sau đi thẳng HTTPS (codex_transport).
+                    msg = str(ev.get("message") or "")
                     if "websocket" in msg.lower():
                         ghi_codex_ws_hong(msg)
                     yield {"type": "retry", "content": msg}
-                elif itype:
-                    if itype == "file_change":
-                        codex_mark_step(messages)
-                    # Item lạ (vd bản vá file) - KHÔNG dựng thành "đang gọi tool" để khỏi ồn,
-                    # nhưng vẫn đẩy payload lên cho caller moi đường dẫn file vừa ghi.
-                    yield {"type": "item", "item": it}
-            elif t == "turn.completed":
-                ended = True
-                u = ev.get("usage") or {}
-                final_text = codex_answer_text(messages)
-                # Dán lời giải thích vào chính bản báo cáo. Không dán thì thứ tới tay chủ là
-                # một bài dài model tự kể lại nỗi bối rối của nó, và không ai đọc ra được là
-                # phải đi sửa ở tầng container.
-                if sandbox_hong:
-                    final_text = ((final_text + "\n\n" if final_text else "")
-                                  + localefmt.chu(_NOTE_SANDBOX_HONG, _NOTE_SANDBOX_HONG_EN))
-                # Ảnh Codex vẽ bằng skill imagegen riêng nằm ở ~/.codex/generated_images, ngoài
-                # brain: chép về attachments/ và nhúng lại để khung chat, Telegram hiện được.
-                # Làm ở đây thì mọi đường gọi Codex (chat, Telegram, workflow, việc nền) cùng có.
-                try:
-                    import anh_codex
-                    final_text, _ = anh_codex.dua_anh_ve_brain(
-                        final_text, self.session_id or "", t_bat_dau,
-                        self.vault_root or self.cwd)
-                except Exception as e:
-                    print(f"[anh codex] {type(e).__name__}: {e}", file=sys.stderr)
-                yield {"type": "final", "content": final_text, "session_id": self.session_id,
-                       # Codex đã tính cached_input_tokens trong input_tokens.
-                       "tokens_in": u.get("input_tokens") or 0,
-                       "tokens_cache_read": u.get("cached_input_tokens") or 0,
-                       "tokens_out": u.get("output_tokens") or 0}
-            elif t in ("error", "stream.error") and la_thong_bao_ket_noi_lai(ev.get("message")):
-                # "Reconnecting... 2/5 (...)": Codex đang tự thử lại, lượt CHƯA hỏng. Đẩy lên thành
-                # lỗi là người dùng thấy năm bong bóng đỏ cho một lượt rồi vẫn có câu trả lời.
-                # WebSocket hỏng thì nhớ lại để lượt sau đi thẳng HTTPS (codex_transport).
-                msg = str(ev.get("message") or "")
-                if "websocket" in msg.lower():
-                    ghi_codex_ws_hong(msg)
-                yield {"type": "retry", "content": msg}
-            elif t in ("error", "turn.failed", "thread.error", "stream.error"):
-                ended = True
-                msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)[:200]
-                yield {"type": "error", "content": "Codex: " + str(msg),
-                       "resume_failed": resume_requested and _looks_like_codex_resume_error(str(msg))}
+                elif t in ("error", "turn.failed", "thread.error", "stream.error"):
+                    ended = True
+                    msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)[:200]
+                    yield {"type": "error", "content": "Codex: " + str(msg),
+                           "resume_failed": resume_requested and _looks_like_codex_resume_error(str(msg))}
+        finally:
+            if not ended:
+                cancelled.set()
+                await asyncio.to_thread(kill_abandoned_process)

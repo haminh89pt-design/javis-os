@@ -312,6 +312,9 @@ _SUB_PATTERNS: tuple[tuple[str, str, str, re.Pattern], ...] = (
     # (field report 0.270, code 25). Same reason as above for the empty engine.
     ("sub_limit", "", "",
      re.compile(r"you'?ve\s+hit\s+your\s+limit\b", re.I)),
+    ("sub_credits", "", "",
+     re.compile(r"(?:your\s+)?(?:workspace|account|organization|org|plan)\s+is\s+out\s+of\s+credits\b"
+                r"|credit\s+balance\s+is\s+too\s+low\b|insufficient[_\s]+quota\b", re.I)),
     # "You're out of extra usage · resets 3pm (Asia/Saigon)": Claude Code once the plan's paid
     # extra usage is spent too. Unmatched, a Kanban job read it as its report and went to Done
     # (field report 30/10/2026). No engine named in the text, so the caller's hint decides.

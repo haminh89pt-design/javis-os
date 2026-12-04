@@ -3,6 +3,7 @@ free mạnh nhất (ca thật: Codex hết quota ChatGPT làm nhắc hẹn chế
 Chạy:  python tests/run.py aux_fallback    (KHÔNG mạng)."""
 from _paths import ROOT, SERVER  # noqa: E402,F401  - nạp server/ vào sys.path (xem tests/python/_paths.py)
 import os, sys, tempfile, asyncio
+from unittest.mock import patch
 os.environ["JAVIS_STATE_DIR"] = tempfile.mkdtemp(prefix="javis-auxfb-test-")
 
 _fails = []
@@ -11,6 +12,7 @@ def check(name, cond):
     if not cond:
         _fails.append(name)
 
+import antigravity_cli  # noqa: E402
 import aux_engine  # noqa: E402
 
 
@@ -179,12 +181,13 @@ S_BOTH_GEMINI = {"model": {"gemini_api_key": "g-key",
 out = aux_engine.swap(FakeEngine(), settings=S_BOTH_GEMINI)
 check("main trùng provider phụ → chuỗi chỉ [Gemini, Claude], không nhân đôi",
       type(out).__name__ == "_FallbackChain" and len(out._all()) == 2)
-# main = provider không có builder nền (antigravity-cli) → bỏ qua êm, không nổ.
+# A disconnected main provider must not add a link. Keep this fixture independent of the host's CLI.
 S_MAIN_AGY = {"model": {"auxiliary": {}, "main": {"provider": "antigravity-cli", "model": "x"}}}
 base_agy = FakeEngine()
-check("main không có builder nền → giữ nguyên engine Claude",
-      aux_engine.swap(base_agy, spec={"provider": "anthropic-cli", "model": ""},
-                      settings=S_MAIN_AGY) is base_agy)
+with patch.object(antigravity_cli, "find_antigravity_cli", return_value=None):
+    check("main chưa kết nối → giữ nguyên engine Claude",
+          aux_engine.swap(base_agy, spec={"provider": "anthropic-cli", "model": ""},
+                          settings=S_MAIN_AGY) is base_agy)
 
 # --- final_loi_dang_nhap: nhận đúng mẫu, không nghi oan ---
 check("bắt câu Not logged in", aux_engine.final_loi_dang_nhap("Not logged in · Please run /login"))

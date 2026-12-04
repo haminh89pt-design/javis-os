@@ -4883,6 +4883,24 @@ def _reasoning_cua_agent(brain: str, slug: str) -> str:
     return r if r in engine.REASONING_LEVELS else ""
 
 
+def _fallback_cua_agent(brain: str, slug: str) -> dict:
+    """Read the explicitly selected fallback route for a bot's agent."""
+    slug = (slug or "").strip()
+    if not slug:
+        return {}
+    try:
+        meta, _ = _read_md(_agents_dir(brain or "brain") / f"{slug}.md")
+    except Exception:  # Agent removed or renamed.
+        return {}
+    provider = str(meta.get("fallback_provider") or "").strip()
+    model = str(meta.get("fallback_model") or "").strip()
+    if provider not in AGENT_PROVIDERS or not model:
+        return {}
+    reasoning = str(meta.get("fallback_reasoning") or "").strip().lower()
+    return {"provider": provider, "model": model,
+            "reasoning": reasoning if reasoning in engine.REASONING_LEVELS else ""}
+
+
 def _ear_brain_provider(cfg, row=None, agent=None) -> str:
     """The vendor whose ear hears a sentence (voice_ear.order puts that vendor's ear first), 2026-11-08.
 
@@ -4928,6 +4946,20 @@ def _chat_provider_bot(mcfg, bot):
         return _chat_provider(mcfg)
     return _chat_provider_for_session(mcfg, {"pinned_provider": g["provider"],
                                              "pinned_model": g["model"]})
+
+
+def _bot_dedicated_fallback_route(mcfg, fallback, failed_prov, tried=()):
+    provider = fallback["provider"]
+    if provider == failed_prov or provider in tried or not _route_ready(mcfg, provider):
+        return {}
+    if provider not in _routing_connected_ids({"model": mcfg}):
+        return {}
+    model = fallback["model"]
+    route = _chat_provider_for_session(mcfg, {"pinned_provider": provider, "pinned_model": model})
+    if route[0] != provider or route[3] != model:
+        return {}
+    return {"route": route, "reasoning": fallback["reasoning"],
+            "tried": [*tried, failed_prov], "dedicated": True}
 
 
 def _chat_provider_kenh(mcfg, channel, chat_key=""):
@@ -29253,6 +29285,8 @@ def _tg_quota_out(out: str, prov: str, kind: str, api_key: str, mcfg, account: s
     that ran out rests, as on the web chat, so the next route and the next turns skip it."""
     hint = _NHA_SANG_ENGINE.get(prov, "")
     noi, lim = _subscription_limit_event(out or "", hint) if hint else ("", None)
+    if getattr(lim, "source", "") == "sub_credits" and not limit_learner.subscription_dominates(out):
+        return False
     quota = bool(noi) or aux_engine.cooldown_for(out or "") == aux_engine.COOLDOWN_QUOTA_S
     if not quota:
         return False
@@ -29271,6 +29305,13 @@ def _tg_signin_out(out: str, prov: str, account: str = None) -> bool:
         return False
     _note_signin_lost(prov, account=account)
     return True
+
+
+def _tg_timeout_out(out: str) -> bool:
+    error = out.strip().lower()
+    return len(error) <= 300 and any(marker in error for marker in (
+        "không phản hồi sau", "did not respond after waiting", "timed out", "timeout",
+    ))
 
 
 def _tg_signin_answer(out, prov: str, bot=None, acted: bool = False):
@@ -29447,29 +29488,36 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
             mcfg=mcfg, prov=prov, kind=kind, api_key=api_key, api_model=api_model,
             store=store, conv_sid=conv_sid, channel=channel, bot=bot, agent=agent)
         out = _tg_signin_answer(out, prov, bot=bot, acted=_hop_acted[0])
-        # 0.354.0 (spec 6.4): out of quota before any tool ran -> the same message again on the next route, with
-        # one progress line saying why. A customer bot hops on quota only when the owner switched that on for it
-        # (issue #1996, `quota_fallback`): same bot record, so its Agent and access level go along; a tool call already
-        # made (`_hop_acted`) still stops the hop, so nothing runs twice.
-        # 2026-11-12: a plan that lost its SIGN-IN hops too, and here a customer bot hops as well: its agent's model
-        # cannot answer anyone until the owner signs in again, and `_chat_provider_bot` sends the bot's next turns to
-        # the main route anyway once the card is marked. The customer never sees the routing line.
+        # A bot's explicit fallback gets the same turn context. Once any tool starts, never re-run the turn.
+        bot_agent = (bot or {}).get("agent") or {}
+        dedicated = _fallback_cua_agent(bot_agent.get("brain") or "brain", bot_agent.get("slug") or "")
+        quota_fallback = not bot or chatbot_store.quota_fallback_on(bot)
         _tried = []
         while isinstance(out, str) and not _hop_acted[0] and len(_tried) < REROUTE_MAX_HOPS:
             _acc = _tg_turn_account(sess, prov)
-            if (not bot or chatbot_store.quota_fallback_on(bot)) and _tg_quota_out(out, prov, kind, api_key, mcfg,
-                                                                                  account=_acc):
+            if (quota_fallback or dedicated) and _tg_quota_out(out, prov, kind, api_key, mcfg, account=_acc):
                 _why = "quota"
             elif _tg_signin_out(out, prov, account=_acc):
                 _why = "signin"
+            elif dedicated and _tg_timeout_out(out):
+                _why = "timeout"
             else:
                 break
-            _nxt = _chat_next_route(mcfg, prov, api_key if kind == "api" else "", _tried,
-                                    failed_account=_acc, reason=_why)
+            _nxt = _bot_dedicated_fallback_route(mcfg, dedicated, prov, _tried) if dedicated else {}
+            if not _nxt and _why != "timeout" and (quota_fallback or _why == "signin"):
+                _nxt = _chat_next_route(mcfg, prov, api_key if kind == "api" else "", _tried,
+                                        failed_account=_acc, reason=_why)
             if not _nxt:
                 break
             _tried = _nxt["tried"]
+            previous_provider = prov
             prov, kind, api_key, api_model = _nxt["route"]
+            if dedicated:
+                _CONTEXT_RUNTIME.record_runtime_event(
+                    runtime_trace, "bot.fallback_route",
+                    {"from": previous_provider, "to": prov, "model": api_model, "reason": _why,
+                     "dedicated": bool(_nxt.get("dedicated"))})
+            route_options = {"reasoning_override": _nxt["reasoning"]} if _nxt.get("reasoning") else {}
             _tg_ngat_mach(sess, tru=("codex" if prov == "openai-oauth" else prov if prov in ("grok-cli", "antigravity-cli")
                                      else prov if ((kind == "api" and api_key) or kind == "oauth") else "cli"))
             _CONTEXT_RUNTIME.set_route(runtime_trace, prov, api_model or mcfg.get("claude_model") or "mặc định")
@@ -29481,7 +29529,7 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
             out = await _tg_answer_engine(
                 text, meta, _hop_progress, chat_id=chat_id, sess=sess, brain=brain, mcfg=mcfg,
                 prov=prov, kind=kind, api_key=api_key, api_model=api_model,
-                store=store, conv_sid=conv_sid, channel=channel, bot=bot, agent=agent)
+                store=store, conv_sid=conv_sid, channel=channel, bot=bot, agent=agent, **route_options)
             out = _tg_signin_answer(out, prov, bot=bot, acted=_hop_acted[0])
         if not bot and isinstance(out, str) and _signin_lost_text(prov, out):
             # No route took the turn: the owner reads what happened and what to do, as on the web chat, not the CLI's
@@ -30821,12 +30869,13 @@ def _bot_turn_reasoning(mcfg, prov, bot=None, agent=None) -> str:
 
 async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                             prov, kind, api_key, api_model, store=None, conv_sid="",
-                            channel="telegram", bot=None, agent=None):
+                            channel="telegram", bot=None, agent=None, reasoning_override=""):
     """Lõi 4 nhánh engine của một lượt Telegram. Trả dict khi có câu trả lời thật,
     trả CHUỖI khi là thông báo lỗi (vỏ `_tg_answer` dựa vào đó để biết lượt nào đáng lưu)."""
     sess["last"] = text
     sess["sent"] = set()    # lượt mới → reset dedupe (endpoint /telegram/send-file add vào đây)
-    reasoning = _bot_turn_reasoning(mcfg, prov, bot, agent)
+    pinned_effort = reasoning_override in engine.REASONING_LEVELS
+    reasoning = reasoning_override if pinned_effort else _bot_turn_reasoning(mcfg, prov, bot, agent)
     # The bolt is the owner's: customer chatbots answering strangers never inherit it.
     fast_mode.use(mcfg.get("fast") is True and not bot)
     runtime_trace = context_runtime.current_trace()
@@ -31509,6 +31558,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                 provider="codex", model=actual_model,
             )
             _co_tieng = False
+            seen_tool_ids = set()
             try:
                 async for ev in _consume_engine_stream(ccli.query(prompt),
                                                        first_timeout_s=_treo_s, idle_timeout_s=_idle_s,
@@ -31528,11 +31578,14 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                                     {"engine": "codex", "ms": _do["first_ms"], "warm": bool(_do["warm"])})
                             except Exception:  # noqa: BLE001
                                 pass
-                    if et == "tool_call":
-                        _do["tools"] += 1
-                    if et in ("tool_call", "item"):
-                        if et == "tool_call":
+                    if et == "tool_call" or (et == "progress" and ev.get("name")):
+                        tool_id = ev.get("id")
+                        if not tool_id or tool_id not in seen_tool_ids:
+                            if tool_id:
+                                seen_tool_ids.add(tool_id)
+                            _do["tools"] += 1
                             await _p(f"⚙ Đang gọi: {ev.get('name', '')}")
+                    if et in ("tool_call", "item"):
                         # Codex KHÔNG phát file_path có cấu trúc như Claude nên phải moi từ payload,
                         # nếu không thì file nó ghi ra chỉ được gửi kèm khi tình cờ được nhắc tên.
                         # 'item' = item lạ (vd bản vá file) - không in ra nhưng vẫn moi đường dẫn.
@@ -31617,7 +31670,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _resume_hong = await _nuot_codex(
             _hien_tai if thread_cu else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max),
             bo_qua_loi_resume=bool(thread_cu))
-        if thread_cu and _resume_hong and not out:
+        if thread_cu and _resume_hong and not out and not _do["tools"]:
             # Rollout local có thể bị dọn/mất sau nâng cấp máy. Trước đây Telegram bỏ luôn lượt
             # và mất sạch ngữ cảnh; dashboard thì dựng lại. Giờ Telegram cũng có kho phiên nên
             # dựng lại được y hệt: thread mới từ transcript đã lưu, các lượt sau resume nó.
@@ -31788,7 +31841,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _cli_prompt = _gio_luot_noi_mach(cli, _cli_do_sau(cli, reasoning, _text_engine))
         _cli_fast(cli)
         _claude_warm_key = str(conv_sid or f"telegram-{chat_id}")
-        _eff_giu = _tg_claude_keep_warm_effort(cli, _claude_warm_key)
+        _eff_giu = None if pinned_effort else _tg_claude_keep_warm_effort(cli, _claude_warm_key)
         if _eff_giu:
             _tg_mark_timing(meta, effort=_eff_giu[1])
             try:
