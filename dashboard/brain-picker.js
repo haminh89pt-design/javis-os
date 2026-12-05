@@ -87,6 +87,8 @@
     var out = [];
     Array.prototype.forEach.call(sel.options, function (o) {
       var grp = o.parentNode && o.parentNode.tagName === "OPTGROUP" ? o.parentNode.label : "";
+      // app.js names the outside-folder group before the language file loads, so it can still hold the raw key.
+      if (grp && o.parentNode.dataset.customGroup) grp = t("app.external_folder", null, "External folders");
       var name = o.dataset.brainLabel || o.textContent.replace(/\s+·\s+[\d.,]+\+?\s*$/, "").trim();
       out.push({ value: o.value, label: name, notes: o.dataset.notes || "", group: grp,
                  brainName: o.dataset.brainName || "", brainPath: o.dataset.brainPath || "",
