@@ -1409,12 +1409,14 @@
       var bao = function (k, loi) { if (msg) { msg.textContent = k; msg.classList.toggle("loi", !!loi); } };
       if (!A || !A.uploadImage) { bao(t("settings.pet_image_fail", "Could not upload the picture."), true); return; }
       if (nut) nut.disabled = true;
-      bao(t("ws.avatar_uploading", "Uploading..."), false);
-      A.uploadImage(f).then(function (ten) {
+      bao("", false);
+      A.uploadImage(f, function () { bao(t("ws.avatar_uploading", "Uploading..."), false); }).then(function (ten) {
         if (!anhHopLe(ten)) throw new Error("");
         doi({ image: ten });
       }).catch(function (err) {
         if (nut) nut.disabled = false;
+        // Cancel in the frame: nothing to say.
+        if (A.isCancel && A.isCancel(err)) { bao("", false); return; }
         var m = err && err.message;
         bao(m && m !== "decode" && m !== "encode" ? m : t("settings.pet_image_fail", "Could not upload the picture."), true);
       });
@@ -1459,16 +1461,16 @@
   // correct. This only follows changes made after load: upload, remove, or flip the switch. The browser caches
   // icons stubbornly and some ignore a changed href, so the old <link> tags are replaced, as branding.js does.
   function faviconHref() { return cfg.image && cfg.favicon ? "/pet-icon?v=" + cfg.image.split(".")[0] : ""; }
-  function datFavicon(href) {
+  function datFavicon(href, apple) {
     try {
       var head = document.head;
       if (!head || !head.querySelectorAll) return;
       var cu = head.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
       Array.prototype.forEach.call(cu, function (l) { if (l.parentNode) l.parentNode.removeChild(l); });
-      ["icon", "apple-touch-icon"].forEach(function (rel) {
+      [["icon", href], ["apple-touch-icon", apple || href]].forEach(function (cap) {
         var l = document.createElement("link");
-        l.setAttribute("rel", rel);
-        l.setAttribute("href", href);
+        l.setAttribute("rel", cap[0]);
+        l.setAttribute("href", cap[1]);
         head.appendChild(l);
       });
     } catch (e) { /* the tab icon is decoration: never break the pet over it */ }
@@ -1479,8 +1481,8 @@
       var cu = (hien && hien.getAttribute("href")) || "";
       var muon = faviconHref();
       if (muon) { if (cu !== muon) datFavicon(muon); return; }
-      // Back to the logo only when the tab still shows a mascot picture; otherwise leave the logo link alone.
-      if (cu.indexOf("/pet-icon") === 0) datFavicon("/brand-logo?v=" + Date.now());
+      // Back to the default icons only when the tab still shows a mascot picture; otherwise leave the links alone.
+      if (cu.indexOf("/pet-icon") === 0) { var t = Date.now(); datFavicon("/brand-icon?v=" + t, "/brand-logo?v=" + t); }
     } catch (e) {}
   }
 

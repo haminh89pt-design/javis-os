@@ -219,6 +219,7 @@ import chatbot_log       # nhật ký hội thoại khách + thống kê câu bo
 import chatbot_runtime   # bộ giám sát Bot chuyên trách (mỗi bot một poller Telegram)
 import agent_avatar
 import avatar_upload   # ảnh đại diện tự tải lên của trợ lý và nhóm (0.176.0)
+import chat_delete_files   # the files sent in a chat are deleted with it (2026-12-05)
 import agent_tags   # tag của agent (0.100.0): nhiều tag, nhóm cũ thành một tag
 import cli_autoinstall   # trạng thái agy/grok do container Docker tự cài (0.85.1)
 import agent_assets      # tài liệu & link gắn vào MỘT trợ lý (lưu trong frontmatter agent)
@@ -358,6 +359,8 @@ _AUTH_PUBLIC_EXACT = ("/", "/favicon.ico", "/health", "/auth/status", "/auth/log
                       "/brand-logo", "/brand-theme.css", "/tls-check",
                       # /pet-icon: the mascot picture as the tab icon, shown on the login screen too.
                       "/pet-icon",
+                      # /brand-icon: the default tab icon (star on a black disc), shown on the login screen too.
+                      "/brand-icon",
                       # /domain/auto, /domain/whoami (0.302.0): the login page opened by IP asks whether a
                       # verified https link exists; neither reveals anything beyond that link and a random id.
                       "/domain/auto", "/domain/whoami",
@@ -1865,13 +1868,13 @@ async def root():
     # một bản cập nhật xong người dùng vẫn thấy logo cũ cho tới khi tự bấm Ctrl+Shift+R.
     # Con số `?v=` trong index.html trước đây gõ tay, và đúng như mọi con số gõ tay khác,
     # nó đứng yên ở 5 qua hàng chục bản.
-    html = html.replace("/brand-logo?v=5", "/brand-logo?v=" + ver).replace(
+    html = html.replace("/brand-logo?v=5", "/brand-logo?v=" + ver).replace("/brand-icon?v=5", "/brand-icon?v=" + ver).replace(
         'src="/brand-logo"', 'src="/brand-logo?v=' + ver + '"')
     # The mascot's own picture as the tab icon (dashboard.pet.image + favicon): set it in the page itself, so the
     # tab shows it from the first paint and on the login screen too, not only after pet.js has run.
     pet_icon = _pet_icon_file()
     if pet_icon is not None:
-        html = re.sub(r'(<link rel="(?:icon|apple-touch-icon)" href=")/brand-logo\?v=[\w.]+',
+        html = re.sub(r'(<link rel="(?:icon|apple-touch-icon)" href=")/brand-(?:logo|icon)\?v=[\w.]+',
                       lambda m: m.group(1) + "/pet-icon?v=" + pet_icon.stem, html)
     # Nhúng phiên bản + vân tay vào chính trang. index.html luôn tải mới (no-store) nên khối
     # này LUÔN đúng, kể cả khi mọi file JS quanh nó đã cũ - đó chính là điểm tựa để
@@ -8433,10 +8436,14 @@ async def connect_api_map_refresh(request: Request):
 @app.post("/connect/test")
 async def connect_test(request: Request):
     data = await request.json()
-    res = await mcp_hub.validate_connection(data.get("id"))
+    cid = (data.get("id") or "").strip()
+    res = await mcp_hub.validate_connection(cid)
     # Cập nhật luôn đèn sức khoẻ: không thì test xanh mà chip vẫn đỏ tới vòng quét sau (600s).
+    # A key the real call just turned down stays red: pinging again would only list tools, which some servers do for
+    # anyone (Google Maps), and paint the chip green next to the red Test result.
     try:
-        await connect_health.check_by_id((data.get("id") or "").strip())
+        if not await connect_health.note_key_check(cid, res):
+            await connect_health.check_by_id(cid)
     except Exception as e:
         print(f"[connect test] health: {type(e).__name__}: {e}", file=sys.stderr)
     return res
@@ -8453,7 +8460,16 @@ async def connect_health_all():
 async def connect_health_check(request: Request):
     """Ép check ngay một connection (nút test/refresh trên chip tài khoản)."""
     data = await request.json()
-    rec = await connect_health.check_by_id((data.get("id") or "").strip())
+    cid = (data.get("id") or "").strip()
+    # A person asked (Save and check after a new key, a check after editing): when the card declares a real call
+    # (`validate`), make it. The ping alone lists tools, which some servers do with any key (Google Maps), so a wrong
+    # new key would close the dialog as a success. The 600 s sweep stays on the ping and costs nothing.
+    con = mcp_catalog.get((mcp_store.get_connection(cid) or {}).get("connector_id")) or {}
+    if (con.get("validate") or {}).get("tool"):
+        failed = await connect_health.note_key_check(cid, await mcp_hub.validate_connection(cid))
+        if failed:
+            return {**failed, "ok": False}
+    rec = await connect_health.check_by_id(cid)
     return {"ok": rec.get("ok", False), **rec}
 
 
@@ -21250,6 +21266,8 @@ async def service_worker():
 # ============================================
 _LOGO_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 _DEFAULT_LOGO = DASHBOARD_PATH / "logo.png"
+# Default tab icon (tools/gen_tab_icon.py): the star on a black disc. Only the TAB uses it; the logo stays the star.
+_DEFAULT_TAB_ICON = DASHBOARD_PATH / "tab-icon.png"
 _MAX_LOGO_BYTES = 5 * 1024 * 1024   # 5MB
 
 
@@ -21323,6 +21341,25 @@ async def brand_logo():
     return FileResponse(str(p), headers={"Cache-Control": "public, max-age=60"})
 
 
+def _tab_icon_file():
+    """What the browser tab shows: the mascot picture when the owner chose it, else an uploaded logo, else the
+    default tab icon (falls back to the default logo if that file is missing from an odd install)."""
+    p = _pet_icon_file() or _current_logo_file()
+    if p is not None:
+        return p
+    return _DEFAULT_TAB_ICON if _DEFAULT_TAB_ICON.exists() else _DEFAULT_LOGO
+
+
+@app.get("/brand-icon")
+async def brand_icon():
+    """Tab icon (<link rel="icon">). Public like /brand-logo: the login screen shows it before any session."""
+    p = _tab_icon_file()
+    if not p.exists():
+        return JSONResponse({"error": "no icon"}, status_code=404)
+    return FileResponse(str(p), media_type=_ICON_MEDIA.get(p.suffix.lower(), "image/png"),
+                        headers={"Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff"})
+
+
 _ICON_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".gif": "image/gif"}
 
@@ -21359,10 +21396,9 @@ async def robots_txt():
 
 @app.get("/favicon.ico")
 async def favicon_ico():
-    """Favicon = logo hiện tại. Trình duyệt LUÔN tự gọi /favicon.ico và cache rất lì;
-    trước đây route này trả 404 nên tab giữ icon cũ. Trả thẳng ảnh logo cho khớp app.
-    The mascot picture wins when the owner made it the tab icon (see _pet_icon_file)."""
-    p = _pet_icon_file() or _current_logo_file() or _DEFAULT_LOGO
+    """Favicon = the same icon as the tab (/brand-icon). Browsers ALWAYS request /favicon.ico and cache it hard;
+    it used to 404, so tabs kept a stale icon. The mascot picture or an uploaded logo wins (see _tab_icon_file)."""
+    p = _tab_icon_file()
     if not p.exists():
         return JSONResponse({"error": "no favicon"}, status_code=404)
     media = _ICON_MEDIA.get(p.suffix.lower(), "image/png")
@@ -21374,7 +21410,7 @@ async def favicon_ico():
 # qua POST /agents (avatar_image), vào nhóm qua PATCH /teams/{id} (avatar_image).
 # ============================================
 @app.post("/avatars/upload")
-async def avatar_upload_post(file: UploadFile = File(...)):
+async def avatar_upload_post(file: UploadFile = File(...), full: _Optional[UploadFile] = File(None)):
     data = await file.read(avatar_upload.MAX_BYTES + 1)
     try:
         name = await asyncio.to_thread(avatar_upload.luu, data)
@@ -21383,7 +21419,22 @@ async def avatar_upload_post(file: UploadFile = File(...)):
                "avatar_empty": localefmt.chu("File rỗng.", "The file is empty.")}.get(
             str(exc), localefmt.chu("Chỉ nhận ảnh PNG, JPG, WEBP hoặc GIF.", "Only PNG, JPG, WEBP or GIF images are accepted."))
         return JSONResponse({"ok": False, "code": str(exc), "error": msg}, status_code=400)
-    return {"ok": True, "image": name, "url": "/avatars/" + name}
+    # `full`: the whole picture for the zoom view (agent-avatar.js). Optional and never fails the upload.
+    kept = False
+    if full is not None:
+        big = await full.read(avatar_upload.FULL_MAX_BYTES + 1)
+        kept = await asyncio.to_thread(avatar_upload.save_full, name, big)
+    return {"ok": True, "image": name, "url": "/avatars/" + name, "full": kept}
+
+
+@app.get("/avatars/full/{name}")
+async def avatar_full_get(name: str):
+    """The large copy of an avatar for the zoom view; 404 when the avatar has none (uploaded before 2026-12-05)."""
+    p = avatar_upload.full_path(name)
+    if p is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(str(p), headers={"Cache-Control": "private, max-age=31536000, immutable",
+                                         "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/avatars/{name}")
@@ -26814,7 +26865,10 @@ def sessions_rename(session_id: str, title: str = Form(...)):
 
 @app.post("/sessions/{session_id}/delete")
 async def sessions_delete(session_id: str):
-    get_store().delete(session_id)
+    store = get_store()
+    # 2026-12-05: the files sent in this chat go with it (chat_delete_files). Read them while the messages still exist.
+    own_files = await asyncio.to_thread(_chat_files_before_delete, store, session_id)
+    store.delete(session_id)
     warm_pool.POOL.forget(session_id)   # 0.382.0: its warm engine process and prewarm recipe go with it
     # 0.256.0: terminal của engine API giữ tiến trình nền, thư mục và biến môi trường theo phiên,
     # kho mốc khôi phục giữ ref theo phiên. Phiên mất thì dọn theo, kẻo dev server chạy mãi.
@@ -26839,7 +26893,35 @@ async def sessions_delete(session_id: str):
             _ADAPTIVE_CONTEXT.state.delete(session_id)
         except Exception:
             pass
-    return {"ok": True}
+    gone = await asyncio.to_thread(chat_delete_files.remove_unused, store, own_files, STAGING, _pending_work_texts)
+    if gone.get("files"):
+        print(f"[chat delete] {session_id}: removed {gone['files']} sent files, {gone['bytes'] // 1024} KB", file=sys.stderr)
+    return {"ok": True, "files_removed": gone.get("files", 0)}
+
+
+def _chat_files_before_delete(store, session_id: str) -> dict:
+    """{name: (path, mtime)} of the staged files a chat's messages point at, read before the chat is deleted. {} on any
+    error: the files then stay for the staging sweep, never fail the delete."""
+    try:
+        return chat_delete_files.files_of(store.message_texts(session_id), STAGING)
+    except Exception as e:  # noqa: BLE001
+        print(f"[chat delete] reading the sent files failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return {}
+
+
+def _pending_work_texts() -> list:
+    """Texts of background work that may still use a file sent in a chat: Kanban tasks not finished, and every brain's
+    reminders and loops. Raises when one cannot be read, so the chat delete keeps every file rather than guess."""
+    out = list(tasks_feature.store.open_task_texts())
+    for brain in _background_brains():
+        javis = Path(brain) / "Javis"
+        reminders = javis / "reminders.json"
+        if reminders.is_file():
+            out.append(reminders.read_text(encoding="utf-8", errors="replace"))
+        loops = javis / "loops"
+        if loops.is_dir():
+            out.extend(f.read_text(encoding="utf-8", errors="replace") for f in sorted(loops.glob("*.md")) if f.is_file())
+    return out
 
 
 @app.post("/sessions/{session_id}/pin")

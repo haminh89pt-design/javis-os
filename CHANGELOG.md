@@ -6,6 +6,37 @@ Lịch sử phiên bản Javis OS. Bản mới nhất ở trên cùng. Xem ngay 
 
 Định dạng: mỗi phiên bản là một khối `## [x.y.z] - ngày`, bên dưới nhóm thay đổi theo `### Thêm mới / Sửa lỗi / Cải thiện / Bảo mật`.
 
+## [0.703.0] - 2026-12-06
+### Cải thiện
+- **Icon trên tab trình duyệt nay là ngôi sao Javis đặt giữa nền tròn đen.** Nhìn rõ hơn ở cỡ 16px, trên cả tab sáng lẫn tab tối. Logo trong app và icon màn hình chính giữ nguyên; đã tải logo riêng hoặc dùng ảnh linh vật làm icon tab thì vẫn theo ảnh đó.
+
+## [0.702.0] - 2026-12-06
+### Thêm mới
+- **Thẻ Google Maps trong kho Kết nối**, chạy qua máy chủ MCP chính chủ của Google (Maps Grounding Lite). Javis tìm được quán, cửa hàng, đối thủ quanh một khu vực kèm link Maps, tính đường và thời gian đi lại, xem thời tiết và chất lượng không khí.
+- Chỉ cần dán một API key Google Cloud, project phải bật thanh toán và bật Maps Grounding Lite API. Mọi công cụ Maps đều chỉ đọc nên dùng được ngay ở mức Chỉ đọc. Lúc kết nối hay bấm Test kết nối, Javis tra thử một địa chỉ thật, nên key sai báo đỏ ngay chứ không xanh giả.
+### Sửa lỗi
+- **Đổi key xong bấm Lưu và kiểm tra không còn báo thành công với key sai** ở những thẻ có bước gọi thử (Google Maps, Google Ads, Analytics, Gmail, Botcake...). Trước đây bước đó chỉ hỏi danh sách công cụ, mà có máy chủ trả danh sách cho cả key sai.
+- **Đèn trạng thái không còn tự xanh lại** ngay sau khi Test kết nối vừa báo key sai, và vòng kiểm tra 10 phút giữ màu đỏ tới khi key được sửa.
+- Lỗi key của Google giờ nói rõ bệnh (key sai, đã xoá, hay key bị giới hạn mà thiếu API) thay vì một chuỗi JSON thô.
+
+## [0.701.0] - 2026-12-06
+### Cải thiện
+- Xoá một hội thoại giờ xoá luôn các file đã gửi trong đó (ảnh, PDF, file dán vào khung chat) khỏi máy chủ, thay vì để chúng nằm lại tới lượt dọn định kỳ 3 ngày sau.
+- File đã lưu vào brain, file chọn từ brain để gửi kèm, file gắn vào project hay nhóm, file mà một hội thoại khác hay một việc nền chưa xong (việc Kanban, lời nhắc, vòng lặp) còn nhắc tới thì vẫn giữ. Lưu trữ một hội thoại vẫn giữ nguyên mọi thứ.
+
+## [0.700.0] - 2026-12-06
+### Thêm mới
+- **Chọn khung khi tải ảnh đại diện.** Chọn ảnh xong, một khung hiện ra để kéo dời ảnh và phóng to, thu nhỏ (thanh trượt, nút - và +, con lăn chuột, chụm hai ngón). Phần trong vòng tròn là ảnh đại diện. Áp dụng cho trợ lý, Team và linh vật.
+- **Bấm vào ảnh đại diện để xem ảnh gốc.** Ở phần cài đặt trợ lý và Team, bấm vào ảnh tự tải lên là mở cả tấm ảnh, không bị cắt, phóng to và tải về được. Javis giữ bản lớn tối đa 2048px, đã bỏ thông tin vị trí chụp. Ảnh tải lên từ trước chỉ còn bản nhỏ: tải lại một lần để xem được ảnh gốc.
+
+## [0.699.0] - 2026-12-05
+### Thêm mới
+- **Ngoại lệ theo cuộc chat chọn được cả nhóm.** Ô tìm có hai tab Người và Nhóm. Nhóm được cho mức quyền riêng như một người, và nâng mức một nhóm thì bot trả lời được trong nhóm đó (vẫn theo cách lên tiếng trong nhóm).
+- **Nâng mức cho nhóm có câu hỏi riêng.** Form nói rõ mọi thành viên trong nhóm, kể cả người vào sau, đều dùng được mức đó. Nhóm không có ô Giây chờ.
+### Sửa lỗi
+- **Tắt bot trong một cuộc chat đã nâng mức giờ giữ được.** Trước đây bấm tắt ở Hộp thư báo lỗi vì ngoại lệ tự cho bot vào lại.
+- **Nhóm Telegram lên siêu nhóm vẫn giữ quyết định của chủ.** Telegram đổi số hiệu nhóm khi nâng cấp. Trước đây nhóm đã tắt bot có thể bật lại, giờ trạng thái tắt và ngoại lệ của nhóm đi theo số hiệu mới.
+
 ## [0.698.1] - 2026-12-05
 ### Sửa lỗi
 - **Thẻ việc trong khung chat giữ đúng dấu tick.** Trước đây tick xong, sang trang khác rồi quay lại thì thẻ hiện như chưa làm, dù việc đã được lưu là xong. Giờ thẻ đọc trạng thái thật từ Nhiệm vụ, kể cả việc tick trên trang Nhiệm vụ.

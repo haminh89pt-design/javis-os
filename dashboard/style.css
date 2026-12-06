@@ -3176,6 +3176,8 @@ body.jv-lb-open { overflow: hidden; }        /* khoá cuộn nền để lăn ch
 /* 0.358.0: a gallery of every picture in the chat. Counter "2 / 4" in the bar, round arrows on the sides (a swipe does
    the same on a phone), the first and last picture dim the arrow that leads nowhere. */
 .jv-lb-dem { color: #fff; font-size: 16px; font-variant-numeric: tabular-nums; flex: none; opacity: .9; }
+/* One line under the bar (JavisLightbox.open opts.note), e.g. why an old avatar opens small. */
+.jv-lb-note { color: #fff; font-size: 15px; line-height: 1.45; text-align: center; padding: 0 16px 10px; flex: none; opacity: .9; }
 .jv-lb-di { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; display: inline-flex; align-items: center;
   justify-content: center; width: 48px; height: 48px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(0, 0, 0, 0.45); color: #fff; cursor: pointer; font-size: 20px; }
@@ -4318,6 +4320,15 @@ div.cb-quyen > svg { flex: none; margin-top: 2px; }
   justify-content: center; gap: 6px; font-size: 16px; }
 .cb-nl-find { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); overflow: hidden; }
 .cb-form .cb-nl-find[hidden], .cb-form .cb-nl-list[hidden], .cb-form button.cb-nl-open[hidden] { display: none; }
+/* Person / Group tabs on top of the search (2026-12-05): one row, each half a 44px target with 16px text. */
+.cb-nl-tabs { display: flex; gap: 4px; padding: 6px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.cb-form button.cb-nl-tab { flex: 1 1 0; min-width: 0; min-height: 44px; display: inline-flex; align-items: center;
+  justify-content: center; gap: 6px; border: 1px solid transparent; border-radius: 8px; background: none;
+  color: var(--text2); font: 500 16px var(--font); cursor: pointer; }
+.cb-form button.cb-nl-tab:hover { color: var(--text); }
+.cb-form button.cb-nl-tab.on { background: var(--bg2); color: var(--accent); border-color: var(--border);
+  font-weight: 600; }
+.cb-nl-row.is-group .cb-nl-who small { color: var(--text2); }
 .cb-nl-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--surface-3);
   border-bottom: 1px solid var(--border); }
 .cb-nl-bar > svg { flex: none; color: var(--text3); }
