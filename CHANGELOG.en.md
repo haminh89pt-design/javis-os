@@ -8,6 +8,24 @@ English entries start at 0.66.0. Every earlier release is described in the Vietn
 
 Format: each release is a `## [x.y.z] - date` block, with changes grouped under `### Added / Fixed / Improved / Security`.
 
+## [0.704.1] - 2026-12-06
+### Fixed
+- **An effort ChatGPT, Claude or another AI sets through Javis Gate now really changes and stays.** The effort used to count for one message only, so the chat's Effort chip kept showing the old level, the next message went back to it, and the AI asking again saw the old level too. It is now pinned on that conversation, like the model: the chip shows the new level, later messages keep it, and you can change it back on the chip. The AI can send `default` to make the chat follow its settings again. Other chats and the shared settings do not change.
+
+## [0.704.0] - 2026-12-06
+### Improved
+- **Self-learning runs only while you chat.** No timer starts a batch 15 minutes after you leave any more. When you write again after a pause, Javis learns the earlier conversation; chatting without a pause it learns every 2 hours; "remember this" is learned at once. With nobody writing, Javis calls no model to learn, even running all night on a VPS. This holds for every model, not only Claude. The queue is saved to disk, so pressing Update loses nothing that was waiting.
+- **Customer chats with a chatbot are not learned.** Self-learning reads only your own messages; customers stay with the chatbot's customer profiles. **Learn now** never picks a customer's chat either.
+
+## [0.703.2] - 2026-12-06
+### Fixed
+- **Search boxes are no longer taken for a sign-in box.** Chrome, on phones above all, showed "Use saved password?" when you tapped a search box, and accepting it filled the Javis password into API key and token boxes too. Javis's sign-in boxes now sit in a form of their own and key or token boxes are masked text, so the browser offers the password only on the sign-in and change-password screens. Nothing looks different.
+
+## [0.703.1] - 2026-12-06
+### Improved
+- **The Claude plan warning is up to date.** A Javis user has had their Claude account locked after leaving background work running on a VPS on the plan, so the Models page, the README and Javis's own answers no longer say no case is known.
+- **It also says what to do.** If locked, appeal on claude.ai and tell the developer; asked about it, Javis also suggests changing the main model for now. For worry-free background work, use an API key.
+
 ## [0.703.0] - 2026-12-06
 ### Improved
 - **The browser tab icon is now the Javis star centred on a black disc.** It reads clearly at 16px on both light and dark tab strips. The in-app logo and the home-screen icon stay the same; an uploaded logo or the mascot picture as tab icon still takes over.
