@@ -1569,7 +1569,7 @@ class TelegramBot(HangLuot):
         return {"photo": rep.get("photo") or [], "document": doc if la_anh_file else None,
                 "chat": msg.get("chat") or {}, "message_id": rep.get("message_id")}
 
-    def _tep_cua_tin_duoc_tra_loi(self, msg):
+    def _file_of_replied_message(self, msg):
         """Return synthetic message for non-image document/voice in reply_to_message when calling the bot."""
         rep = msg.get("reply_to_message") or {}
         doc = rep.get("document") or {}
@@ -1789,7 +1789,7 @@ class TelegramBot(HangLuot):
         except Exception as e:
             return _with_cap(f"[Người dùng gửi {kind} qua Telegram nhưng tải về lỗi: {type(e).__name__}]")
 
-    def _ghi_luc_nhan(self, msg):
+    def _record_receipt(self, msg):
         """Note when a message reached the bot, for the [tg timing] line of its turn."""
         mid = msg.get("message_id")
         if mid is None:
@@ -1840,7 +1840,7 @@ class TelegramBot(HangLuot):
         # Owner, 12/11/2026: "slow" can be Telegram delivering late, the turn waiting in line, the engine, or the
         # reply going out. One stderr line per turn splits the wait into those parts.
         self._ensure_v2_state()
-        nhan = self.__dict__.get("_luc_nhan", {}).pop((meta or {}).get("message_id"), None)
+        received = self.__dict__.get("_luc_nhan", {}).pop((meta or {}).get("message_id"), None)
         if meta is None:
             meta = {}   # G0: the engine writes its timing note (engine/model/effort) into this dict
         mid = meta.get("message_id") if isinstance(meta, dict) else None
@@ -1879,7 +1879,7 @@ class TelegramBot(HangLuot):
         if quiet_status:
             giu = asyncio.create_task(self._giu_typing(client, chat, thread))
         else:
-            async def _mo_dau():
+            async def _open_status():
                 await self._typing(client, chat, thread)
                 if _delay > 0:
                     rem = _delay
@@ -1896,16 +1896,16 @@ class TelegramBot(HangLuot):
                     self._send_status(client, chat, "🤔 Javis đang xử lý…", thread, quote), timeout=5)
                 do["status_sent"] = time.monotonic()
                 return mid_s
-            status_task = asyncio.create_task(_mo_dau())
+            status_task = asyncio.create_task(_open_status())
 
-        def _mid_ngay():
+        def _mid_immediate():
             """The status message id if it is already out, else None (that progress edit is skipped)."""
             if status_task is not None and status_task.done() and not status_task.cancelled() \
                     and status_task.exception() is None:
                 return status_task.result()
             return None
 
-        async def _mid_cho():
+        async def _await_mid():
             """The status message id if status send started (never waits after a fast turn finishes)."""
             if status_task is None:
                 return None
@@ -1952,10 +1952,10 @@ class TelegramBot(HangLuot):
                 _close_active_tool(now)
             if now - _last[0] < 2.5:      # throttle ~2.5s → không spam / dính rate-limit Telegram
                 return
-            mid_now = _mid_ngay()
+            mid_now = _mid_immediate()
             if not mid_now:
                 await asyncio.sleep(0)
-                mid_now = _mid_ngay()
+                mid_now = _mid_immediate()
             if not mid_now:
                 return              # status message not out yet: skip this edit, the next one lands
             _last[0] = now
@@ -1969,8 +1969,8 @@ class TelegramBot(HangLuot):
             else:
                 _use_human = (self._resolve_trace_mode() != "all") or (self._status_delay_s() > 0)
                 if _use_human:
-                    ten_hien = ten_tool(txt, human=True)
-                    _body = f"{ten_hien}…" if ten_hien else (raw_txt or "Đang xử lý…")
+                    display_name = ten_tool(txt, human=True)
+                    _body = f"{display_name}…" if display_name else (raw_txt or "Đang xử lý…")
                 else:
                     _body = f"⚙ {ten}…" if ten else (raw_txt or "Đang xử lý…")
                 if len(tools) >= 2:
@@ -1988,7 +1988,7 @@ class TelegramBot(HangLuot):
                         meta["has_attachments"] = True
                     text = (await ingest_fn()) or ""
                     if not text:
-                        await self._edit_status(client, chat, await _mid_cho(), "⚠ Không đọc được tệp đính kèm.",
+                        await self._edit_status(client, chat, await _await_mid(), "⚠ Không đọc được tệp đính kèm.",
                                                 reply_markup=_clear_kb if _has_stop_btn[0] else None)
                         return
                     cmd_fn = getattr(self, "command_fn", None)
@@ -1998,7 +1998,7 @@ class TelegramBot(HangLuot):
                         arg = head[1].strip() if len(head) > 1 else ""
                         res = await cmd_fn(cmd, arg, chat, meta)
                         if res and "reply" in res:
-                            await self._edit_status(client, chat, await _mid_cho(),
+                            await self._edit_status(client, chat, await _await_mid(),
                                                      self._dong_vet(tools, time.monotonic() - t0),
                                                      reply_markup=_clear_kb if _has_stop_btn[0] else None)
                             await self._send(client, chat, res["reply"], res.get("reply_markup"),
@@ -2024,7 +2024,7 @@ class TelegramBot(HangLuot):
             except asyncio.CancelledError:
                 _turn_done[0] = True
                 # /stop: if status bubble was already sent, update it so it doesn't stay stuck on "Đang xử lý".
-                _stop_mid = await _mid_cho()
+                _stop_mid = await _await_mid()
                 if _stop_mid is not None:
                     await self._edit_status(client, chat, _stop_mid, "⏹ Đã dừng.",
                                             reply_markup=_clear_kb if _has_stop_btn[0] else None)
@@ -2055,15 +2055,15 @@ class TelegramBot(HangLuot):
                 if reply_markup is None:
                     reply_markup = _retry_markup(reply)
 
-            _mid_fin = await _mid_cho()
+            _mid_fin = await _await_mid()
             _trace_lvl = self._resolve_trace_mode()
             _elapsed_fin = time.monotonic() - t0
             if _trace_lvl == "off":
-                _dong_fin = localefmt.chu("⚠ Lỗi.", "⚠ Failed.") if _is_error_reply else localefmt.chu("✓ Xong.", "✓ Done.")
+                _final_line = localefmt.chu("⚠ Lỗi.", "⚠ Failed.") if _is_error_reply else localefmt.chu("✓ Xong.", "✓ Done.")
             elif _trace_lvl == "tools" and not tools:
-                _dong_fin = localefmt.chu("✓ Đã trả lời.", "✓ Answered.")
+                _final_line = localefmt.chu("✓ Đã trả lời.", "✓ Answered.")
             else:
-                _dong_fin = self._dong_vet(tools, _elapsed_fin)
+                _final_line = self._dong_vet(tools, _elapsed_fin)
 
             _chat_type = str((meta or {}).get("chat_type") or "") if isinstance(meta, dict) else ""
             _is_burst = isinstance(meta, dict) and bool(meta.get("_burst"))
@@ -2082,7 +2082,7 @@ class TelegramBot(HangLuot):
             async def _vet_timed():
                 if _mid_fin is None:
                     return
-                await self._edit_status(client, chat, _mid_fin, _dong_fin,
+                await self._edit_status(client, chat, _mid_fin, _final_line,
                                         reply_markup=_clear_kb if _has_stop_btn[0] else None)
                 do["edit_end"] = time.monotonic()
 
@@ -2199,7 +2199,7 @@ class TelegramBot(HangLuot):
                 giu.cancel()
             if status_task is not None and not status_task.done():
                 status_task.cancel()
-            self._in_do_luot(chat, nhan, do, tools, meta)
+            self._print_timing(chat, received, do, tools, meta)
 
     @staticmethod
     def _has_continue_btn(rm):
@@ -2211,7 +2211,7 @@ class TelegramBot(HangLuot):
                     return True
         return False
 
-    def _in_do_luot(self, chat, nhan, do, tools, meta=None):
+    def _print_timing(self, chat, received, do, tools, meta=None):
         """Print the [tg timing] line. Missing parts show as '-' (cancelled turn, failed engine)."""
         def ms(a, b):
             return str(int((do[b] - do[a]) * 1000)) if a in do and b in do else "-"
@@ -2222,21 +2222,21 @@ class TelegramBot(HangLuot):
                 for name, start, end in (("queue_ms", "received", "t0"), ("before_engine_ms", "t0", "engine0"),
                                          ("first_event_ms", "engine0", "first"), ("engine_ms", "engine0", "engine1"),
                                          ("send_ms", "engine1", "sent"), ("total_ms", "t0", "sent")):
-                    start_time = nhan[2] if start == "received" and nhan else do.get(start)
+                    start_time = received[2] if start == "received" and received else do.get(start)
                     if start_time is not None and end in do:
                         metrics[name] = max(0, (do[end] - start_time) * 1000)
-                if nhan and nhan[0]:
-                    metrics["delivery_ms"] = max(0, (nhan[1] - nhan[0]) * 1000)
+                if received and received[0]:
+                    metrics["delivery_ms"] = max(0, (received[1] - received[0]) * 1000)
                 metrics["tools_ms"] = do.get("tools_ms")
                 kind = "transfer" if ((meta or {}).get("_timing") or {}).get("engine") == "transfer" else "turn"
                 telegram_control.timing(chat, kind, **metrics)
-            tre = cho = "-"
-            if nhan:
-                date, wall, mono = nhan
+            delay = queue_wait = "-"
+            if received:
+                date, wall, mono = received
                 if date:
-                    tre = str(max(0, int(wall - date)))
-                cho = str(int((do["t0"] - mono) * 1000))
-            print(f"[tg timing] chat={chat} tg_delivery_s={tre} queue_ms={cho} before_engine_ms={ms('t0', 'engine0')} "
+                    delay = str(max(0, int(wall - date)))
+                queue_wait = str(int((do["t0"] - mono) * 1000))
+            print(f"[tg timing] chat={chat} tg_delivery_s={delay} queue_ms={queue_wait} before_engine_ms={ms('t0', 'engine0')} "
                   f"first_event_ms={ms('engine0', 'first')} engine_ms={ms('engine0', 'engine1')} "
                   f"send_ms={ms('engine1', 'sent')} total_ms={ms('t0', 'sent')} tools={len(tools)} "
                   f"{self._timing_fields(do, meta, ms)}",
@@ -2661,7 +2661,7 @@ class TelegramBot(HangLuot):
         mgid = str(msg.get("media_group_id") or "").strip()
         cap_raw = (msg.get("caption") or "").strip()
         if mgid and not is_edit and not (cap_raw.startswith("/") and cap_raw.split(maxsplit=1)[0][1:].lower() == "stop"):
-            self._ghi_luc_nhan(msg)
+            self._record_receipt(msg)
             self._enqueue_album_msg(client, chat, msg, meta)
             return
         if not text:
@@ -2698,12 +2698,12 @@ class TelegramBot(HangLuot):
         else:
             # Trả lời vào một ẢNH hoặc TỆP rồi gọi bot ("@bot xem giúp ảnh/file này", 0.81.0):
             # tải đúng tệp được trả lời về trong task của lượt.
-            media_rep = self._anh_cua_tin_duoc_tra_loi(msg) or self._tep_cua_tin_duoc_tra_loi(msg)
+            media_rep = self._anh_cua_tin_duoc_tra_loi(msg) or self._file_of_replied_message(msg)
             if media_rep and not (text.startswith("/") and text.split(maxsplit=1)[0][1:].lower() == "stop"):
-                _txt_goc = text
+                _original_text = text
                 _fwd = str(meta.get("forwarded_from") or "").strip()
 
-                async def _nap_anh_rep(_ar=media_rep, _tg=_txt_goc, _f=_fwd, _meta=meta):
+                async def _ingest_reply_media(_ar=media_rep, _tg=_original_text, _f=_fwd, _meta=meta):
                     phu = await self._ingest_attachment(client, _ar) or ""
                     if _ar.get("_video_path") and not _meta.get("video_path"):
                         _meta["video_path"] = _ar["_video_path"]
@@ -2712,12 +2712,12 @@ class TelegramBot(HangLuot):
                         combined = f"[Chuyển tiếp từ {_f}]\n{combined}"
                     return combined
 
-                meta["_ingest_fn"] = _nap_anh_rep
+                meta["_ingest_fn"] = _ingest_reply_media
         if not text:
             return
         if meta.get("forwarded_from") and not meta.get("_ingest_fn") and not text.startswith("/"):
             text = f"[Chuyển tiếp từ {meta['forwarded_from']}]\n{text}"
-        self._ghi_luc_nhan(msg)
+        self._record_receipt(msg)
         if text.startswith("/"):
             head = text.split(maxsplit=1)
             cmd = head[0][1:].lower()

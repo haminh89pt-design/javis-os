@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional
 import conversations
 import localefmt
 
-KENH = "zalo_personal"
+CHANNEL = "zalo_personal"
 HEARTBEAT_EVERY = 60
 ALIVE_MARGIN = 120          # seconds taken off the last heartbeat: the machine was alive a bit before the last write
 FIRST_SCAN_DELAY = 90       # let Zalo replay its backlog into the live buffer first
@@ -253,12 +253,12 @@ def _history_stamps(conn: dict) -> List[float]:
     return out
 
 
-def replay_holes(conn: dict, tu: float, den: float, stamps_fn: Optional[Callable] = None) -> List[dict]:
-    """Outages of `HOLE_MIN` or more overlapping `[tu, den]` that Zalo did not replay: javis-zalo left the gap open, or it
+def replay_holes(conn: dict, window_start: float, window_end: float, stamps_fn: Optional[Callable] = None) -> List[dict]:
+    """Outages of `HOLE_MIN` or more overlapping `[window_start, window_end]` that Zalo did not replay: javis-zalo left the gap open, or it
     marked it recovered while its history holds not one message from inside it. 13/11/2026: the machine was off 00:38 to
     06:42, a bill sent to the test group at 06:35 never reached javis-zalo, the gap still said `recovered: true` and the scan
     found 0 photos without a word. A photo from such a period cannot be read back, so the owner has to be told."""
-    gaps = [g for g in _read_gap_rows(conn) if g["to"] - g["from"] >= HOLE_MIN and g["to"] >= tu and g["from"] <= den]
+    gaps = [g for g in _read_gap_rows(conn) if g["to"] - g["from"] >= HOLE_MIN and g["to"] >= window_start and g["from"] <= window_end]
     if not gaps:
         return []
     stamps = None
@@ -300,21 +300,21 @@ def _stored_alive(conn_id: str) -> float:
         return 0.0
 
 
-def compute_window(conn: dict, den: float, max_hours: int, base: Optional[float] = None) -> Optional[tuple]:
-    """`(tu, den)` in seconds, or None when there is no baseline (G3). `tu` is the earliest of the baseline minus a margin and
+def compute_window(conn: dict, window_end: float, max_hours: int, base: Optional[float] = None) -> Optional[tuple]:
+    """`(window_start, window_end)` in seconds, or None when there is no baseline (G3). `window_start` is the earliest of the baseline minus a margin and
     the start of any gap javis-zalo noted that overlaps it, never older than `max_hours`. `base` is the last moment the bot
     was known to read, captured when the scan was scheduled; without it the stored heartbeat is used (but by scan time the
     read loop has already overwritten that heartbeat, which is why scheduled scans always pass `base`)."""
-    floor = den - max_hours * 3600
+    floor = window_end - max_hours * 3600
     cands: List[float] = []
     alive = float(base) if base else _stored_alive(conn["id"])
     if alive > 0:
         cands.append(alive - ALIVE_MARGIN)
     cands.extend(_read_gap_starts(conn, max(floor, alive - ALIVE_MARGIN) if base else floor))
-    cands = [c for c in cands if c < den]
+    cands = [c for c in cands if c < window_end]
     if not cands:
         return None
-    return max(min(cands), floor), den
+    return max(min(cands), floor), window_end
 
 
 # ============================================================
@@ -322,7 +322,7 @@ def compute_window(conn: dict, den: float, max_hours: int, base: Optional[float]
 # ============================================================
 def _photo_event(conn: dict, row: dict) -> dict:
     return {
-        "channel": KENH, "account_id": conn["id"], "account_name": conn.get("label") or "Zalo", "bot_id": "",
+        "channel": CHANNEL, "account_id": conn["id"], "account_name": conn.get("label") or "Zalo", "bot_id": "",
         "external_chat_id": str(row["external_chat_id"]), "chat_type": "group", "chat_title": str(row.get("chat_title") or ""),
         "sender_type": "customer", "sender_id": str(row.get("sender_id") or ""), "sender_name": str(row.get("sender_name") or ""),
         "message_type": "image", "text": str(row.get("text") or ""), "external_message_id": str(row["external_message_id"]),
@@ -330,7 +330,7 @@ def _photo_event(conn: dict, row: dict) -> dict:
     }
 
 
-def read_history(conn: dict, chats: set, tu: float, den: float) -> List[dict]:
+def read_history(conn: dict, chats: set, window_start: float, window_end: float) -> List[dict]:
     """Photo lines of javis-zalo's history file for these groups inside the window (read only)."""
     path = os.path.join(_home(conn), *HISTORY_FILE)
     out = []
@@ -348,21 +348,21 @@ def read_history(conn: dict, chats: set, tu: float, den: float) -> List[dict]:
                 if str(m.get("threadId") or "") not in chats or str(m.get("threadType") or "").lower() not in ("group", "1"):
                     continue
                 ts = float(m.get("timestamp") or 0) / 1000.0
-                if tu <= ts <= den and m.get("msgId") not in (None, ""):
+                if window_start <= ts <= window_end and m.get("msgId") not in (None, ""):
                     out.append(m)
     except OSError:
         return []
     return out
 
 
-def gather(conn: dict, chats: List[str], tu: float, den: float, *, quick: bool = False,
+def gather(conn: dict, chats: List[str], window_start: float, window_end: float, *, quick: bool = False,
            history_fn: Optional[Callable] = None) -> dict:
     """Route A (the conversation store) + route B (javis-zalo history), merged by message id, route A first (G1).
     Returns {"events": [...oldest first], "no_image": [{...}]} where `no_image` are captioned photos whose picture cannot be
     fetched again (history has the caption but no link)."""
     cid = str(conn["id"])
     by_id: Dict[str, dict] = {}
-    for r in conversations.group_images_between(KENH, cid, chats, tu, den):
+    for r in conversations.group_images_between(CHANNEL, cid, chats, window_start, window_end):
         ev = _photo_event(conn, r)
         if str((ev["metadata"] or {}).get("image_url") or "").startswith("https://"):
             by_id[ev["external_message_id"]] = ev
@@ -370,7 +370,7 @@ def gather(conn: dict, chats: List[str], tu: float, den: float, *, quick: bool =
     if not quick:
         import zalo_personal_channel as zc
         names = {c: {"name": "", "type": "group"} for c in chats}
-        for m in (history_fn or read_history)(conn, set(chats), tu, den):
+        for m in (history_fn or read_history)(conn, set(chats), window_start, window_end):
             mid = str(m["msgId"])
             if mid in by_id:
                 continue
@@ -395,10 +395,10 @@ def _still_on(conn_id: str) -> bool:
     return settings(conn_id) is not None
 
 
-async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float] = None, den: Optional[float] = None,
-                   tu: Optional[float] = None, base: Optional[float] = None, pause: float = PAUSE_BETWEEN,
+async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float] = None, window_end: Optional[float] = None,
+                   window_start: Optional[float] = None, base: Optional[float] = None, pause: float = PAUSE_BETWEEN,
                    history_fn: Optional[Callable] = None, notify: bool = True) -> dict:
-    """Scan once and hand the missed bill photos to the bot. `tu`/`den` override the computed window (used for the one-off
+    """Scan once and hand the missed bill photos to the bot. `window_start`/`window_end` override the computed window (used for the one-off
     replay the owner asks for, still bounded by the same rails except the baseline). Returns the run's statistics."""
     import zalo_personal_channel as zc
     cid = str(conn_id)
@@ -419,18 +419,18 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
         return stats
     _RUNNING.add(cid)
     try:
-        den = float((zc._TT.get(cid) or {}).get("first_read") or now) if den is None else float(den)
-        if tu is None:
-            w = compute_window(conn, den, st["max_hours"], base=base)
+        window_end = float((zc._TT.get(cid) or {}).get("first_read") or now) if window_end is None else float(window_end)
+        if window_start is None:
+            w = compute_window(conn, window_end, st["max_hours"], base=base)
             if w is None:
                 stats["skipped_run"] = "no_baseline"
                 _save_last(cid, stats)
                 return stats
-            tu = w[0]
-        tu = max(float(tu), den - st["max_hours"] * 3600)
-        stats.update(window=[tu, den], groups=len(st["chats"]), skipped_groups=st["skipped_groups"])
+            window_start = w[0]
+        window_start = max(float(window_start), window_end - st["max_hours"] * 3600)
+        stats.update(window=[window_start, window_end], groups=len(st["chats"]), skipped_groups=st["skipped_groups"])
         tb = _tb(cid)
-        got = gather(conn, st["chats"], tu, den, quick=(den - tu) < QUICK_RESTART_S, history_fn=history_fn)
+        got = gather(conn, st["chats"], window_start, window_end, quick=(window_end - window_start) < QUICK_RESTART_S, history_fn=history_fn)
         # A captioned photo with no link is shown once, not again by every later scan over the same hours.
         stats["no_image"] = [x for x in got["no_image"] if (cid, x["msg_id"]) not in _REPORTED]
         _REPORTED.update((cid, x["msg_id"]) for x in stats["no_image"])
@@ -479,7 +479,7 @@ async def run_once(conn_id: str, *, reason: str = "manual", now: Optional[float]
             if i + 1 < len(todo) and pause:
                 await asyncio.sleep(pause)
         try:
-            stats["holes"] = _fresh_holes(cid, replay_holes(conn, tu, den))
+            stats["holes"] = _fresh_holes(cid, replay_holes(conn, window_start, window_end))
         except Exception as e:      # noqa: BLE001 - the warning is extra, never a reason to lose the run
             print(f"[zalo-catchup] holes: {type(e).__name__}: {e}", file=sys.stderr)
         flush(cid, now)
@@ -567,13 +567,13 @@ def send_summary(st: dict, stats: dict) -> bool:
 # ============================================================
 # Scheduling (T5)
 # ============================================================
-async def _after(conn_id: str, delay: float, label: str, den: Optional[float] = None,
+async def _after(conn_id: str, delay: float, label: str, window_end: Optional[float] = None,
                  base: Optional[float] = None) -> None:
     await asyncio.sleep(delay)
     me = asyncio.current_task()
     _LIVE.add(me)
     try:
-        await run_once(conn_id, reason=label, den=den, base=base)
+        await run_once(conn_id, reason=label, window_end=window_end, base=base)
     except Exception as e:      # noqa: BLE001
         print(f"[zalo-catchup] {label}: {type(e).__name__}: {e}", file=sys.stderr)
     finally:
@@ -599,7 +599,7 @@ def on_first_read(conn_id: str, first_read_at: float, delays: tuple = (FIRST_SCA
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False
-    tasks = [loop.create_task(_after(cid, d, f"scan{i + 1}", den=first_read_at, base=base),
+    tasks = [loop.create_task(_after(cid, d, f"scan{i + 1}", window_end=first_read_at, base=base),
                               name=f"zalo-catchup-{cid}-{i + 1}")
              for i, d in enumerate(delays)]
     _JOBS[cid] = {"epoch": first_read_at, "base": base, "tasks": tasks}

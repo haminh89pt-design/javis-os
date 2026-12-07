@@ -267,7 +267,7 @@ def _la_het_gio_luot(loi: str) -> bool:
         "timeout" in l and "turn in progress" in l)
 
 
-def _la_ket_thanh_cong(ev) -> bool:
+def _is_success_result(ev) -> bool:
     """This stream line is agy's final `result` with a success status, i.e. the turn is over.
 
     Shape measured on 1.5.8: {"event":"result","result":{"status":"SUCCESS","response":...}}. Anything

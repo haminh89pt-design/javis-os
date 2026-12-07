@@ -1224,9 +1224,9 @@ class Transport:
                     from datetime import datetime
                     meta["doc_bu"] = True
                     meta["doc_bu_sent_at"] = float(ev.get("created_at") or 0)
-                    dau = ("[Đọc bù sau khi máy bật lại: tin gửi lúc "
+                    catchup_note = ("[Đọc bù sau khi máy bật lại: tin gửi lúc "
                            + datetime.fromtimestamp(float(ev.get("created_at") or 0), localefmt.tz()).strftime("%H:%M %d/%m") + "]")
-                    meta["ghi_chu_dau"] = (str(meta.get("ghi_chu_dau") or "") + chr(10) + dau).strip()
+                    meta["ghi_chu_dau"] = (str(meta.get("ghi_chu_dau") or "") + chr(10) + catchup_note).strip()
                 if nhom and co_anh:
                     zgc.mark_delivered(self.conn_id, meta["message_id"])
                 try:

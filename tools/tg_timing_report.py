@@ -5,7 +5,7 @@
     python tools/tg_timing_report.py --last 50 --markdown     # last 50 turns, as a Markdown table
 
 Two line shapes share the `[tg timing]` prefix and are reported apart, so no turn counts twice:
-  - the BOT line (`chat=...`), one per Telegram turn, written by telegram_bot._in_do_luot. Lines from before
+  - the BOT line (`chat=...`), one per Telegram turn, written by telegram_bot._print_timing. Lines from before
     G0 have no `engine=` field and group under engine '-';
   - the CODEX line (`<sid> engine=codex ... first_output_ms=`), written inside the Codex branch of main.py.
 Chat ids are not printed. Exit code is always 0.

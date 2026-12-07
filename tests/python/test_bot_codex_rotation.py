@@ -34,7 +34,7 @@ class BotRotationTests(unittest.TestCase):
         src = (SERVER / "main.py").read_text(encoding="utf-8")
         self.assertIn("compaction.nen_mach_bot(", src)
         self.assertIn("ccli._bot_last_in = int(ev.get(\"tokens_in\") or 0)", src)
-        self.assertIn("max_chars=_moi_max", src)
+        self.assertIn("max_chars=_fresh_max", src)
 
 
 if __name__ == "__main__":

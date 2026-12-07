@@ -33,7 +33,7 @@ def check(name, cond, them=""):
 
 CAT = ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",
        "gemini-4-hydrogen-xhigh", "gemini-4-argon-medium", "gemini-4-argon-high"]
-f = main._tg_agy_model_theo_muc
+f = main._tg_agy_model_by_level
 
 check("xhigh hạ xuống low", f("gemini-4-hydrogen-xhigh", "low", CAT) == "gemini-4-hydrogen-low")
 check("xhigh hạ xuống medium", f("gemini-4-hydrogen-xhigh", "medium", CAT) == "gemini-4-hydrogen-medium")

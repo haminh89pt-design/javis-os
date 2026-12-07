@@ -41,7 +41,7 @@ _NHAN_LOAI = (
 _GIONG_LENH = re.compile(r"\s|^[/\\~.]")
 
 # Human-readable progress labels shown in mid-turn status bubbles when `human=True` (Stage D1).
-_NHAN_THAN_THIEN = (
+_FRIENDLY_LABELS = (
     (re.compile(r"^(pos_order|.*_order.*|order_.*)$"), ("Đang tra đơn hàng", "Checking orders")),
     (re.compile(r"^(pos_statistics|.*_stats.*|.*_analytics.*)$"), ("Đang xem thống kê", "Checking statistics")),
     (re.compile(r"^(pos_product|.*_product.*)$"), ("Đang tra sản phẩm", "Checking products")),
@@ -87,7 +87,7 @@ def nhan_ngan(ten, human: bool = False) -> str:
     short = matched or (t if len(t) <= MAX_TEN_TOOL else t[:MAX_TEN_TOOL - 1] + "…")
     if human:
         low = short.lower()
-        for rx, (vi_lbl, en_lbl) in _NHAN_THAN_THIEN:
+        for rx, (vi_lbl, en_lbl) in _FRIENDLY_LABELS:
             if rx.match(low):
                 return localefmt.chu(vi_lbl, en_lbl)
     return short

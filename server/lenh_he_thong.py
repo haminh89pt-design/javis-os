@@ -300,38 +300,38 @@ def dinh_dang_viec(view: dict, moi_cot: int = 5) -> str:
     return "\n".join(dong)
 
 
-def dinh_dang_viec_all(views: list, moi_brain: int = 4) -> str:
+def format_tasks_all(views: list, per_brain: int = 4) -> str:
     """Kết quả `all_board_views` của Kanban -> chữ cho Telegram: tổng quan việc trên mọi brain."""
     import brain_label
     views = views or []
     dong = [localefmt.chu("**🌐 Việc nền trên toàn bộ các brain**", "**🌐 Background work across all brains**")]
-    co_viec = False
-    tong_xong = 0
+    has_tasks = False
+    total_done = 0
     for item in views:
         root = str((item or {}).get("brain_root") or "")
         view = (item or {}).get("view") or {}
         ten_brain = brain_label.display(root) if root else "?"
         cot = view.get("columns") or {}
         che_do = str(view.get("orchestration") or "off")
-        tong_xong += int(view.get("completed_24h") or 0)
-        muc_brain = []
+        total_done += int(view.get("completed_24h") or 0)
+        brain_items = []
         for khoa, nhan in _NHAN_COT:
             ds = cot.get(khoa) or []
             if not ds:
                 continue
-            for t in ds[:moi_brain]:
+            for t in ds[:per_brain]:
                 tieu_de = str(t.get("title") or t.get("id") or "?")[:55]
-                muc_brain.append(f"- [{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))}] {tieu_de}")
-        if muc_brain:
-            co_viec = True
+                brain_items.append(f"- [{localefmt.chu(nhan, _NHAN_COT_EN.get(khoa, nhan))}] {tieu_de}")
+        if brain_items:
+            has_tasks = True
             dong.append(f"\n**🧠 {ten_brain}** (tự vận hành: `{che_do}`):")
-            dong.extend(muc_brain[:moi_brain])
-    if not co_viec:
+            dong.extend(brain_items[:per_brain])
+    if not has_tasks:
         dong.append(localefmt.chu("Không có việc nào đang chạy hay chờ trên tất cả các brain.",
                                   "Nothing is running or waiting across all brains."))
-    if tong_xong:
-        dong.append(localefmt.chu(f"\n_Tổng việc xong trong 24 giờ qua: {tong_xong}._",
-                                  f"\n_Total done in the last 24 hours: {tong_xong}._"))
+    if total_done:
+        dong.append(localefmt.chu(f"\n_Tổng việc xong trong 24 giờ qua: {total_done}._",
+                                  f"\n_Total done in the last 24 hours: {total_done}._"))
     return "\n".join(dong)
 
 

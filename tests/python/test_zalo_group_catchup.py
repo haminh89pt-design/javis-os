@@ -164,18 +164,18 @@ async def run(**kw):
     return await zgc.run_once("zalo-1", pause=0, notify=False, history_fn=hist_fn, **kw)
 
 
-st1 = asyncio.run(run(reason="t", now=NOW, den=NOW, tu=NOW - 3600))
+st1 = asyncio.run(run(reason="t", now=NOW, window_end=NOW, window_start=NOW - 3600))
 check("run: oldest first and registered only while the bot runs",
       tb.seen == ["A1", "B1"] and all(tb.registered_while_running), (tb.seen, tb.registered_while_running))
 check("run: consumed afterwards", not zgc.is_registered("zalo-1", "A1") and not zgc._REG)
 check("run: counts", st1["given"] == 2 and st1["found"] == 2 and len(st1["no_image"]) == 1, st1)
 tb.seen.clear()
-st2 = asyncio.run(run(reason="t2", now=NOW, den=NOW, tu=NOW - 3600))
+st2 = asyncio.run(run(reason="t2", now=NOW, window_end=NOW, window_start=NOW - 3600))
 check("run: second run gives nothing again (G4)", tb.seen == [] and st2["given"] == 0 and st2["duplicate"] == 2, st2)
 zgc._DELIVERED.clear()
 zgc._PENDING_FLUSH.clear()
 tb.seen.clear()
-asyncio.run(run(reason="t3", now=NOW, den=NOW, tu=NOW - 3600))
+asyncio.run(run(reason="t3", now=NOW, window_end=NOW, window_start=NOW - 3600))
 check("run: the done book survives a restart of RAM", tb.seen == [], tb.seen)
 
 # ---- G5: cap
@@ -183,7 +183,7 @@ conversations.ghi_trang_thai("zalo_catchup_done:zalo-1", "{}")
 zgc._DELIVERED.clear()
 set_bot(catchup_group_images={"on": True, "group_ids": [G1, G2], "max_hours": 2, "max_per_run": 1})
 tb.seen.clear()
-st3 = asyncio.run(run(reason="cap", now=NOW, den=NOW, tu=NOW - 3600))
+st3 = asyncio.run(run(reason="cap", now=NOW, window_end=NOW, window_start=NOW - 3600))
 check("cap: only max_per_run photos, rest reported", tb.seen == ["A1"] and st3["skipped"].get("over_limit") == 1, st3)
 
 
@@ -201,7 +201,7 @@ class StopTB(FakeTB):
 
 tb2 = StopTB()
 zc._BOTS["zalo-1"] = tb2
-st4 = asyncio.run(run(reason="stop", now=NOW, den=NOW, tu=NOW - 3600))
+st4 = asyncio.run(run(reason="stop", now=NOW, window_end=NOW, window_start=NOW - 3600))
 check("stop: bot switched off midway ends the run",
       tb2.seen == ["A1"] and st4.get("skipped_run") == "stopped_midway", (tb2.seen, st4))
 set_bot()
@@ -211,7 +211,7 @@ zc._BOTS["zalo-1"] = tb
 conversations.ghi_trang_thai("zalo_alive:zalo-1", "0")
 os.remove(STATE)
 tb.seen.clear()
-st5 = asyncio.run(zgc.run_once("zalo-1", reason="nb", now=NOW, den=NOW, pause=0, notify=False))
+st5 = asyncio.run(zgc.run_once("zalo-1", reason="nb", now=NOW, window_end=NOW, pause=0, notify=False))
 check("no baseline: nothing read, recorded", st5.get("skipped_run") == "no_baseline" and not tb.seen, st5)
 
 # ---- G11: summary text
@@ -368,8 +368,8 @@ import chatbot_runtime  # noqa: E402
 chatbot_runtime._deps["notify"] = lambda t: sent_summaries.append(t)
 zc._BOTS["zalo-1"] = tb
 zgc._JOBS.clear()
-asyncio.run(zgc.run_once("zalo-1", reason="dup0", now=NOW, den=NOW, tu=NOW - 3600, pause=0, history_fn=lambda *a: [], notify=False))
-asyncio.run(zgc.run_once("zalo-1", reason="dup", now=NOW, den=NOW, tu=NOW - 3600, pause=0, history_fn=lambda *a: []))
+asyncio.run(zgc.run_once("zalo-1", reason="dup0", now=NOW, window_end=NOW, window_start=NOW - 3600, pause=0, history_fn=lambda *a: [], notify=False))
+asyncio.run(zgc.run_once("zalo-1", reason="dup", now=NOW, window_end=NOW, window_start=NOW - 3600, pause=0, history_fn=lambda *a: []))
 check("summary: a scan that only finds photos the bot already had stays quiet", not sent_summaries, sent_summaries)
 zc._BOTS.pop("zalo-1", None)
 

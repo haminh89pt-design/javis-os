@@ -5041,7 +5041,7 @@ def _model_cua_agent(brain: str, slug: str) -> dict:
             "model": mdl}
 
 
-def _reasoning_cua_agent(brain: str, slug: str) -> str:
+def _agent_reasoning_level(brain: str, slug: str) -> str:
     """The `reasoning` an Agent file sets (one of engine.REASONING_LEVELS), or "" when it sets none."""
     slug = (slug or "").strip()
     if not slug:
@@ -5054,7 +5054,7 @@ def _reasoning_cua_agent(brain: str, slug: str) -> str:
     return r if r in engine.REASONING_LEVELS else ""
 
 
-def _fallback_cua_agent(brain: str, slug: str) -> dict:
+def _agent_fallback(brain: str, slug: str) -> dict:
     """Read the explicitly selected fallback route for a bot's agent."""
     slug = (slug or "").strip()
     if not slug:
@@ -29879,7 +29879,7 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
                                api_model or mcfg.get("claude_model") or "mặc định")
     _trace_token = context_runtime.bind_trace(runtime_trace)
     _luot_token = turn_context.bind(_luot)
-    _khoa_luot_tg = (luot_dang_chay.bat_dau(chat_id, _brain_root(brain), user_text=text)
+    _tg_turn_lock = (luot_dang_chay.bat_dau(chat_id, _brain_root(brain), user_text=text)
                      if ghi_kho and not bot and chat_id != "default" and str(channel or "").lower() in _TRANSFER_ORIGIN_CHANNELS
                      else None)
     try:
@@ -29898,7 +29898,7 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
         out = _tg_signin_answer(out, _tg_signin_card(prov, kind, api_key), bot=bot, acted=_hop_acted[0])
         # A bot's explicit fallback gets the same turn context. Once any tool starts, never re-run the turn.
         bot_agent = (bot or {}).get("agent") or {}
-        dedicated = _fallback_cua_agent(bot_agent.get("brain") or "brain", bot_agent.get("slug") or "")
+        dedicated = _agent_fallback(bot_agent.get("brain") or "brain", bot_agent.get("slug") or "")
         quota_fallback = not bot or chatbot_store.quota_fallback_on(bot)
         _tried = []
         while isinstance(out, str) and not _hop_acted[0] and len(_tried) < REROUTE_MAX_HOPS:
@@ -30024,8 +30024,8 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
         _CONTEXT_RUNTIME.finish(runtime_trace, "FAILED", type(e).__name__)
         raise
     finally:
-        if _khoa_luot_tg:
-            luot_dang_chay.ket_thuc(_khoa_luot_tg)
+        if _tg_turn_lock:
+            luot_dang_chay.ket_thuc(_tg_turn_lock)
         turn_context.reset(_luot_token)
         context_runtime.reset_trace(_trace_token)
 
@@ -30883,7 +30883,7 @@ async def _bot_tra_loi_co_tool(text, *, sess, sysprompt, prov, api_key, api_mode
     return ket
 
 
-_TG_HANH_DONG = re.compile(
+_TG_ACTION = re.compile(
     r"\b(tạo|ghi|sửa|xoá|xóa|gửi|giao|lên lịch|chạy|kiểm tra|phân tích|so sánh|báo cáo|số liệu|doanh thu|"
     r"nhắc|tra cứu|tìm|viết|lưu|cài|đặt|mở|đóng|create|write|edit|delete|send|schedule|run|check|analy[sz]e|"
     r"compare|report|remind|search|find|install|open|fix)\b", re.I)
@@ -30891,10 +30891,10 @@ _TG_HANH_DONG = re.compile(
 
 # The line telegram_bot.py writes for a photo that downloaded fine. Only this exact shape: a file, a video or a failed
 # download keeps the card's effort.
-_TG_ANH_TAI_VE = re.compile(r"^\[Người dùng gửi ảnh qua Telegram, gateway đã tải về: [^\]\n]+\]\s*")
+_TG_IMAGE_PREFIX = re.compile(r"^\[Người dùng gửi ảnh qua Telegram, gateway đã tải về: [^\]\n]+\]\s*")
 
 # Từ khoá báo hiệu câu hỏi cần suy luận sâu / phân tích kiến trúc trên Telegram của chủ.
-_TG_SUY_LUAN_SAU = re.compile(
+_TG_DEEP_REASONING = re.compile(
     r"(lập kế hoạch|tối ưu|kiến trúc|phân tích nguyên nhân|rà soát lỗi|so sánh chi tiết|chiến lược|"
     r"root cause|architecture|deep dive|refactor|audit)", re.I)
 
@@ -30925,19 +30925,19 @@ def _tg_mark_timing(meta, reset=False, **kw):
 _CLAUDE_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
 
 
-_TG_AGY_MUC = ("low", "medium", "high", "xhigh")
+_TG_AGY_LEVEL = ("low", "medium", "high", "xhigh")
 
 
-def _tg_agy_model_theo_muc(model, reasoning, catalog):
+def _tg_agy_model_by_level(model, reasoning, catalog):
     """Antigravity carries effort in the model name (`gemini-4-hydrogen-xhigh`), so adaptive effort
     never reached it: a one-word "ok" still ran xhigh for 1 to 4 minutes (runtime.db, 16/11/2026).
     Swap the suffix down to this turn's adaptive level, only to a variant the catalog lists."""
     ten = str(model or "")
     muc = str(reasoning or "").lower()
-    if "-" not in ten or muc not in _TG_AGY_MUC:
+    if "-" not in ten or muc not in _TG_AGY_LEVEL:
         return ten
     goc, duoi = ten.rsplit("-", 1)
-    if duoi.lower() not in _TG_AGY_MUC or _TG_AGY_MUC.index(muc) >= _TG_AGY_MUC.index(duoi.lower()):
+    if duoi.lower() not in _TG_AGY_LEVEL or _TG_AGY_LEVEL.index(muc) >= _TG_AGY_LEVEL.index(duoi.lower()):
         return ten   # lower only: never above the variant the owner picked
     moi = f"{goc}-{muc}"
     return moi if moi in (catalog or ()) else ten
@@ -31026,9 +31026,9 @@ def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
     has_quote = bool(m.get("reply_to_text") or m.get("reply_to_message_id"))
     is_fwd = bool(m.get("forwarded_from")) or raw.startswith("[Chuyển tiếp từ ")
     t = raw
-    anh = _TG_ANH_TAI_VE.match(t)
-    if anh:
-        t = t[anh.end():].strip()
+    image_prefix = _TG_IMAGE_PREFIX.match(t)
+    if image_prefix:
+        t = t[image_prefix.end():].strip()
         if not t:
             if has_quote or prev_had_tools:
                 return "medium" if reasoning in ("low", "off", "") else None
@@ -31040,11 +31040,11 @@ def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
     if reasoning in ("low", "medium", "off", ""):
         if (t.lower().startswith("/plan")
                 or lenh_he_thong.la_luot_ke_hoach(raw)
-                or _TG_SUY_LUAN_SAU.search(t)
-                or (len(t) > 400 and ("\n" in t or _TG_HANH_DONG.search(t)))):
+                or _TG_DEEP_REASONING.search(t)
+                or (len(t) > 400 and ("\n" in t or _TG_ACTION.search(t)))):
             return "high"
     # Never run live-data queries, quoted follow-ups, post-tool follow-ups, or attached files at low/off.
-    needs_mid = bool(is_live or prev_had_tools or (has_quote and len(t) >= 4) or (has_att and not anh) or is_fwd)
+    needs_mid = bool(is_live or prev_had_tools or (has_quote and len(t) >= 4) or (has_att and not image_prefix) or is_fwd)
     if needs_mid and reasoning in ("low", "off", ""):
         return "medium"
     if needs_mid:
@@ -31052,7 +31052,7 @@ def _tg_effort_adaptive(text, reasoning, *, meta=None, prev_had_tools=False):
     # Downgrade to low only for short plain standalone turns or short photo captions without actions.
     if len(t) > 60 or reasoning not in ("medium", "high", "xhigh", "ultra"):
         return None
-    if "\n" in t or "/" in t or "\\" in t or "http" in t.lower() or _TG_HANH_DONG.search(t):
+    if "\n" in t or "/" in t or "\\" in t or "http" in t.lower() or _TG_ACTION.search(t):
         return None
     return "low"
 
@@ -31166,7 +31166,7 @@ async def _consume_engine_stream(aiter, *, first_timeout_s: float = 45.0, idle_t
         yield ev
 
 
-def _goi_hub_co_mode(fn, *args, mode="full", **kwargs):
+def _call_hub_with_mode(fn, *args, mode="full", **kwargs):
     """Gọi hàm gắn MCP hub kèm `mode`, tự lùi về chữ ký cũ nếu test monkeypatch hàm ít tham số."""
     try:
         return fn(*args, mode=mode, **kwargs)
@@ -31355,7 +31355,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     # vault, giao việc - toàn thứ bot trả lời người ngoài không được làm. Nó dùng prompt của
     # chính Agent nó trỏ tới. Xem chatbot_runtime.build_bot_prompt.
     _bot_full = False   # bot mức Toàn quyền: chạy ĐÚNG đường engine của kênh admin (0.85.3)
-    _codex_anh = []     # ảnh khách đính THẲNG vào lượt Codex (--image), xem nhánh openai-oauth bên dưới
+    _codex_image = []     # ảnh khách đính THẲNG vào lượt Codex (--image), xem nhánh openai-oauth bên dưới
     if bot:
         import chatbot_runtime
         # Prompt của bot KHÔNG kèm block kênh: block đó dạy cách tự gửi file qua Telegram và
@@ -31399,14 +31399,14 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             if _anh and prov == "openai-oauth":
                 # Codex nhận ảnh ngay trong lượt đầu (12/11/2026): trước đó model mất nguyên một vòng chỉ để
                 # mở ảnh bill bằng view_image (~18 s mỗi bill ở lần thử 16:44).
-                _codex_anh = [a for a in _anh if str(a).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+                _codex_image = [a for a in _anh if str(a).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
                               and os.path.isfile(str(a))]
             if _anh:
                 # Ảnh khách gửi: engine của chủ đọc ảnh bằng công cụ mở file (như ảnh chủ gửi qua
                 # Telegram), nên đưa đường dẫn vào câu hỏi thay cho cổng ảnh riêng của bot.
                 text = (str(text or "") + "\n" + "\n".join(
                     (f"[Người nhắn gửi kèm ảnh, ĐÃ ĐÍNH KÈM sẵn trong lượt này (không cần mở lại), lưu tại: {a}]"
-                     if a in _codex_anh else f"[Người nhắn gửi kèm ảnh, đã lưu tại: {a}]") for a in _anh)).strip()
+                     if a in _codex_image else f"[Người nhắn gửi kèm ảnh, đã lưu tại: {a}]") for a in _anh)).strip()
                 if prov not in _MO_ANH_BANG_CONG_CU:
                     # Engine API chỉ nhận chữ từ công cụ đọc file, Antigravity và Grok Build không chắc mở được ảnh:
                     # đưa luôn mô tả ảnh do bộ não khác xem hộ vào câu hỏi (0.94.0).
@@ -31429,15 +31429,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     if prov in ("grok-cli", "antigravity-cli") or (prov == "openai-oauth" and not codex_steer.enabled()):
         # 0.213.0: one-shot engines take nothing mid-turn; what the owner sends meanwhile runs as the next turn.
         steer_inbox.INBOX.set_live(steer_inbox.current_sid(), False)
-    _owner_anh = []
+    _owner_image = []
     if not bot:
         try:
-            _, _owner_anh = vision_input.take_image_markers(text, root=None)
+            _, _owner_image = vision_input.take_image_markers(text, root=None)
         except Exception:
-            _owner_anh = []
-        _owner_anh = [p for p in _owner_anh if os.path.isfile(str(p))]
-        if _owner_anh and prov == "openai-oauth":
-            _codex_anh = list(_owner_anh)
+            _owner_image = []
+        _owner_image = [p for p in _owner_image if os.path.isfile(str(p))]
+        if _owner_image and prov == "openai-oauth":
+            _codex_image = list(_owner_image)
     # ===== Hệ Tiết kiệm cho kênh NGOÀI dashboard =====
     #
     # Tới 0.23.1, cả Tối ưu lẫn Siêu tiết kiệm chỉ được nối vào đúng handler WebSocket của
@@ -31534,7 +31534,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             if prov == "antigravity-cli" and _fp_model:
                 _fp_agy_cat = ((mcfg.get("catalog") or cfgmod.read_settings().get("model", {}).get("catalog") or {})
                                .get("antigravity-cli") or ())
-                _fp_agy = _tg_agy_model_theo_muc(_fp_model, "low", _fp_agy_cat)
+                _fp_agy = _tg_agy_model_by_level(_fp_model, "low", _fp_agy_cat)
                 if _fp_agy != _fp_model:
                     try:
                         _CONTEXT_RUNTIME.record_runtime_event(
@@ -31651,10 +31651,10 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
     elif _p8_turn_ctx:
         _tg_turn_prefix = _p8_turn_ctx
     turn_text = (_tg_turn_prefix + "\n\n" + text) if _tg_turn_prefix else text
-    if _owner_anh and prov in ("grok-cli", "antigravity-cli"):
-        _mo_ta, _who, _ly_do = await _bot_xem_ho(_owner_anh, text, prov, api_model, chat_id)
+    if _owner_image and prov in ("grok-cli", "antigravity-cli"):
+        _mo_ta, _who, _ly_do = await _bot_xem_ho(_owner_image, text, prov, api_model, chat_id)
         if _mo_ta:
-            turn_text = borrowed_eyes.turn_text(turn_text, _mo_ta, len(_owner_anh))
+            turn_text = borrowed_eyes.turn_text(turn_text, _mo_ta, len(_owner_image))
     # 2026-11-27: the skills that fit this turn (skill_finder) open the message every engine of the channel gets, as
     # on the dashboard. The owner's own turns only: a bot answers customers, an agent keeps to its own skills.
     _ch_sk = ""
@@ -31699,7 +31699,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             kcli.model = actual_model
             kcli.instructions = sysprompt
         kcli.mode = turn_mode
-        _goi_hub_co_mode(_apply_grok_hub, kcli, _brain_root(brain), mode=turn_mode)
+        _call_hub_with_mode(_apply_grok_hub, kcli, _brain_root(brain), mode=turn_mode)
         _plan_account_apply(kcli, "grok-cli")   # 0.353.0: the Grok account that should run now
         if not kcli.is_available():
             return ("⚠ Chưa cài Grok Build CLI trên máy chạy Javis. Cài một lần:\n"
@@ -31769,17 +31769,17 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # thoại nối tiếp qua các tin nhắn mà không phải đụng SQLite.
         actual_model = api_model or None
         if actual_model and _ad_fired:
-            _agy_moi = _tg_agy_model_theo_muc(
+            _agy_fresh = _tg_agy_model_by_level(
                 actual_model, reasoning,
                 ((mcfg.get("catalog") or cfgmod.read_settings().get("model", {}).get("catalog") or {})
                  .get("antigravity-cli") or ()))
-            if _agy_moi != actual_model:
+            if _agy_fresh != actual_model:
                 try:
                     _CONTEXT_RUNTIME.record_runtime_event(
-                        runtime_trace, "effort.agy_variant", {"from": actual_model, "to": _agy_moi})
+                        runtime_trace, "effort.agy_variant", {"from": actual_model, "to": _agy_fresh})
                 except Exception:  # noqa: BLE001
                     pass
-                actual_model = _agy_moi
+                actual_model = _agy_fresh
         _tg_mark_timing(meta, engine="antigravity", model=actual_model or "-")
         acli = sess.get("antigravity")
         if acli is None:
@@ -31792,7 +31792,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             acli.model = actual_model
             acli.instructions = sysprompt
         acli.mode = turn_mode
-        _goi_hub_co_mode(_apply_antigravity_hub, acli, _brain_root(brain), mode=turn_mode, bot=bool(bot))
+        _call_hub_with_mode(_apply_antigravity_hub, acli, _brain_root(brain), mode=turn_mode, bot=bool(bot))
         _plan_account_apply(acli, "antigravity-cli", mcfg)
         if not acli.is_available():
             return ("⚠ Chưa cài Antigravity CLI trên máy chạy Javis. Cài một lần:\n"
@@ -31804,8 +31804,8 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             # đầu) thì mồi transcript đã lưu vào ĐÚNG MỘT lượt, y như dashboard vẫn làm. Có mạch
             # rồi thì engine tự nhớ, gửi lại là tốn token vô ích.
             _raw_cu, _tom_cu = _tg_lich_su_kho(store, conv_sid, text)
-            _moi_max_agy = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.AGY_BOOTSTRAP_MAX_CHARS
-            _hoi = compaction.bootstrap_prompt(_raw_cu, _hoi, max_chars=_moi_max_agy, summary=_tom_cu)
+            _fresh_max_agy = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.AGY_BOOTSTRAP_MAX_CHARS
+            _hoi = compaction.bootstrap_prompt(_raw_cu, _hoi, max_chars=_fresh_max_agy, summary=_tom_cu)
         t0 = time.time()
         written = []
         out, _streamed, loi = "", "", []
@@ -31927,7 +31927,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             ccli.cwd = _brain_root(brain)
             ccli.model = actual_model
             ccli.instructions = sysprompt
-        _goi_hub_co_mode(_apply_codex_hub, ccli, _brain_root(brain), mode=turn_mode)
+        _call_hub_with_mode(_apply_codex_hub, ccli, _brain_root(brain), mode=turn_mode)
         _plan_account_apply(ccli, "openai-oauth")   # 0.353.0: the ChatGPT account that should run now
         ccli.steer = True   # 0.213.0: a channel turn takes messages mid-way when its gateway opened an inbox (codex_steer.py)
         # The owner's own Telegram turns keep the app-server warm like a dashboard chat (cold start was 20 to 130 s);
@@ -31935,7 +31935,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         ccli.warm_key = conv_sid if (conv_sid and not bot) else ""
         if ccli.warm_key:
             warm_pool.OWNER_KEYS.add(ccli.warm_key)   # the owner's Telegram slot stays warm longer
-        ccli.images = list(_codex_anh)   # set every turn: a reused session must not carry the last turn's photo
+        ccli.images = list(_codex_image)   # set every turn: a reused session must not carry the last turn's photo
         if not ccli.is_available():
             return "⚠ Chưa cài Codex CLI trong container nên ChatGPT chưa dùng được tool."
         t0 = time.time()
@@ -31959,7 +31959,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                  {"role": "user", "content": prompt}],
                 provider="codex", model=actual_model,
             )
-            _co_tieng = False
+            _got_output = False
             seen_tool_ids = set()
             try:
                 async for ev in _consume_engine_stream(ccli.query(prompt),
@@ -31970,8 +31970,8 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                         if _do["warm"] is None:
                             _do["warm"] = bool(ev.get("warm"))
                         continue
-                    if not _co_tieng:
-                        _co_tieng = True
+                    if not _got_output:
+                        _got_output = True
                         if _do["first_ms"] is None:
                             _do["first_ms"] = int((time.time() - t0) * 1000)
                             try:
@@ -32055,7 +32055,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                 pass
         # Chatbot: mạch trong RAM không qua kho phiên nên tự xoay ở đây khi đã phình (xem
         # compaction.BOT_CODEX_THREAD_MAX_TOKENS), mồi lại bằng vài lượt gần nhất.
-        _moi_max = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.CODEX_BOOTSTRAP_MAX_CHARS
+        _fresh_max = compaction.BOT_BOOTSTRAP_MAX_CHARS if bot else compaction.CODEX_BOOTSTRAP_MAX_CHARS
         if bot and getattr(ccli, "session_id", None) and compaction.nen_mach_bot(
                 getattr(ccli, "_bot_last_in", 0), getattr(ccli, "_bot_turns", 0)):
             _CONTEXT_RUNTIME.record_runtime_event(
@@ -32070,7 +32070,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # Chưa có thread (phiên mới, hoặc vừa bị xoá liên kết vì provider khác chen vào) thì
         # seed transcript đúng một lượt; có thread rồi thì resume native, khỏi gửi lại lịch sử.
         _resume_hong = await _nuot_codex(
-            _hien_tai if thread_cu else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max),
+            _hien_tai if thread_cu else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_fresh_max),
             bo_qua_loi_resume=bool(thread_cu))
         if thread_cu and _resume_hong and not out and not _do["tools"]:
             # Rollout local có thể bị dọn/mất sau nâng cấp máy. Trước đây Telegram bỏ luôn lượt
@@ -32079,14 +32079,14 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             await _p("Phiên Codex cũ không còn trên máy - đang khôi phục ngữ cảnh từ lịch sử đã lưu.")
             ccli.session_id = None
             loi.clear()
-            await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
+            await _nuot_codex(compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_fresh_max))
         if (_do.get("treo") and not out and _do["stalls"] == 1
                 and _do.get("treo_kind") == "first_output" and _do.get("tools", 0) == 0):
             # Treo trước sự kiện đầu tiên: chạy lại ĐÚNG MỘT lần, cùng model, tiến trình mới (không đổi engine).
             await _p(localefmt.chu("↻ Codex không phản hồi, đang thử lại…", "↻ Codex stopped responding, retrying…"))
             loi.clear()
             await _nuot_codex(_hien_tai if getattr(ccli, "session_id", None)
-                              else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_moi_max))
+                              else compaction.codex_bootstrap_prompt(_raw, _hien_tai, max_chars=_fresh_max))
         print(f"[tg timing] {str(conv_sid)[:12]} engine=codex model={actual_model} warm={_do['warm']} "
               f"first_output_ms={_do['first_ms']} total_ms={int((time.time() - t0) * 1000)} "
               f"tools={_do['tools']} stalls={_do['stalls']}", file=sys.stderr)
@@ -32125,14 +32125,14 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
             if _tom:
                 sess["or"].append({"role": "system", "content": compaction.SUMMARY_HEADER + _tom})
             sess["or"] += _cu[-_TG_MOI_LAI_MAX:]
-        _api_anh = list(_owner_anh) if not bot else list((bot or {}).get("_anh") or [])
+        _api_image = list(_owner_image) if not bot else list((bot or {}).get("_anh") or [])
         # The turn's skill suggestions ride this request only: the history keeps the plain message (restored below),
         # or every later turn would carry every earlier turn's suggestions.
         _u_msg = {"role": "user", "content": _text_engine}
         sess["or"].append(_u_msg)
         _or_send = sess["or"]
-        if _api_anh and vision_input.supported(prov):
-            _parts = vision_input.user_parts(_text_engine, _api_anh)
+        if _api_image and vision_input.supported(prov):
+            _parts = vision_input.user_parts(_text_engine, _api_image)
             if _parts:
                 _or_send = sess["or"][:-1] + [{"role": "user", "content": _parts}]
         t0 = time.time()
@@ -32147,7 +32147,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         # bao giờ thuộc về người lạ nhắn tới bot.
         _chu_tg = not bot
         _stalled = False
-        _xem_truoc = ""
+        _preview = ""
         for _lan in range(2):
             _stalled = False
             try:
@@ -32161,15 +32161,15 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                                                        first_timeout_s=_first_s, idle_timeout_s=_idle_s):
                     if ev["type"] == "text":
                         out += ev["content"]
-                        _xem_truoc = ""
+                        _preview = ""
                         await _p(_tg_nhap_preview(out))
                     elif ev["type"] == "delta":
                         # Chữ xem trước của vòng tool đang stream (17/11/2026): trước đây bị bỏ qua nên
                         # Telegram đứng im tới khi model trả xong cả câu. Chỉ dựng nháp, KHÔNG cộng vào
                         # `out`: câu trả lời thật vẫn đến ở sự kiện `text` cuối vòng.
                         if ev.get("content"):
-                            _xem_truoc += ev["content"]
-                            await _p(_tg_nhap_preview(out + _xem_truoc))
+                            _preview += ev["content"]
+                            await _p(_tg_nhap_preview(out + _preview))
                     elif ev["type"] == "meta":
                         actual_model = ev.get("model") or actual_model   # model THẬT (OpenRouter tính tiền theo cái này)
                         _CONTEXT_RUNTIME.set_route(runtime_trace, prov, actual_model)
@@ -32230,7 +32230,7 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
                      or mcfg.get("claude_model") or None)
         cli.mode = turn_mode
         _tg_mark_timing(meta, engine="claude", model=cli.model or "default")
-        _goi_hub_co_mode(_apply_mcp, cli, mode=turn_mode, brain=brain)
+        _call_hub_with_mode(_apply_mcp, cli, mode=turn_mode, brain=brain)
         _plan_account_apply(cli, "anthropic-cli", mcfg)   # 0.353.0: the Claude account that should run now
         t0 = time.time()
         written = []   # file agent ghi bằng tool Write trong lượt này (ứng viên auto-gửi)
@@ -33706,7 +33706,7 @@ async def _tg_callback(data, chat=None):
             _views = await asyncio.to_thread(tasks_feature.all_board_views)
         except Exception as exc:
             return {"alert": f"Lỗi đọc việc toàn cục: {type(exc).__name__}"}
-        return {"text": lenh_he_thong.dinh_dang_viec_all(_views),
+        return {"text": lenh_he_thong.format_tasks_all(_views),
                 "reply_markup": telegram_menu._with_nav(_tg_tasks_kb({}, all_mode=True), "main"),
                 "alert": "Đang xem mọi brain"}
     if data == "tk:cur":
@@ -34258,7 +34258,7 @@ async def _tg_command(cmd, arg, chat=None, meta=None):
                 _views = await asyncio.to_thread(tasks_feature.all_board_views)
             except Exception as _e:
                 return {"reply": f"⚠ Không đọc được bảng việc toàn cục: {type(_e).__name__}."}
-            return {"reply": lenh_he_thong.dinh_dang_viec_all(_views),
+            return {"reply": lenh_he_thong.format_tasks_all(_views),
                     "reply_markup": _tg_tasks_kb({}, all_mode=True)}
         try:
             _view = await asyncio.to_thread(tasks_feature.board_view, brain)
@@ -41614,7 +41614,7 @@ async def plan_limits_get(goi: int = 0):
     from the sign-in Javis holds, Grok from its own auth file. Antigravity keeps no plan name."""
     import plan_limits
     await asyncio.to_thread(plan_limits.quet_codex)
-    plan_limits.lam_moi_agy()   # Antigravity: `agy -p /usage` in the background, this call reads the last result
+    plan_limits.refresh_agy()   # Antigravity: `agy -p /usage` in the background, this call reads the last result
     d = await asyncio.to_thread(plan_limits.doc)
     # On an API key a brain bills per token: no plan, so no ring for it.
     grok_k = await asyncio.to_thread(grok_cli.auth_status)

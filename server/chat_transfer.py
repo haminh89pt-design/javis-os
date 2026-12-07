@@ -210,16 +210,16 @@ def _origin_from_turn_context() -> tuple[bool, str]:
         return False, ""
     if not ctx.get("la_chu"):
         raise ValueError("chat transfer is owner-only and requires Full access")
-    kenh = str(ctx.get("kenh") or "").strip().lower()
-    if kenh == "dashboard":
+    channel_name = str(ctx.get("kenh") or "").strip().lower()
+    if channel_name == "dashboard":
         sid = str(ctx.get("session_id") or ctx.get("chat_id") or "").strip()
         return True, (f"web:{sid}" if sid else "")
-    if kenh in _DELIVERABLE_CHANNELS:
+    if channel_name in _DELIVERABLE_CHANNELS:
         cid = _normalize_source_chat(str(ctx.get("chat_id") or ""))
         if not cid or cid == "default":
             return True, ""
-        if kenh != "telegram" and ":" not in cid:
-            cid = f"{kenh}:{cid}"
+        if channel_name != "telegram" and ":" not in cid:
+            cid = f"{channel_name}:{cid}"
         return True, cid
     return True, ""
 

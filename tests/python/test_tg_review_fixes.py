@@ -298,7 +298,7 @@ class TelegramReviewFixesTests(unittest.IsolatedAsyncioTestCase):
 
         # Verify source downgrades antigravity-cli model in fast path too.
         src = (SERVER / "main.py").read_text(encoding="utf-8")
-        self.assertIn('_fp_agy = _tg_agy_model_theo_muc(_fp_model, "low", _fp_agy_cat)', src)
+        self.assertIn('_fp_agy = _tg_agy_model_by_level(_fp_model, "low", _fp_agy_cat)', src)
 
 
 if __name__ == "__main__":

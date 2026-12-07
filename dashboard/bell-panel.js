@@ -393,7 +393,7 @@
       if (pa) {
         S.pop = null;
         var act = pa.dataset.pa;
-        if (x.src === "khac") { A.xoaKhac(x.it); return; }
+        if (x.src === "khac") { A.removeOther(x.it); return; }
         if (act === "read") { if (x.src === "news") A.markRead(x.it.id); else A.readInboxItem(x.it); }
         else if (act === "hide") A.anTin(x.it.id);
         else if (act === "delete") A.xoaThu(x.it);

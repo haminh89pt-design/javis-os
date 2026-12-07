@@ -122,7 +122,7 @@
     }
     var khacDoc = state.khac.filter(function (k) { return f === "all" || catKhac(k) === f; });
     if (khacDoc.length) {
-      khacDoc.forEach(function (k) { docPhienKhac(k.session_id); });
+      khacDoc.forEach(function (k) { markOtherRead(k.session_id); });
       state.khac = state.khac.filter(function (k) { return khacDoc.indexOf(k) < 0; });
     }
     if ((f === "all" || f === "news") && unreadItems().length) {
@@ -221,34 +221,34 @@
   // "When a tab in another brain has answered, finished or needs to ask back, tell me in the bell; pressing it jumps to
   // that brain". The brain on screen keeps its red dots only. Read state is the chat's own, so opening it on the laptop
   // or the phone clears the card everywhere.
-  function brainHienTai() {
+  function currentBrain() {
     try { return (window.JavisSessions && window.JavisSessions.brain && window.JavisSessions.brain()) || "brain"; }
     catch (e) { return "brain"; }
   }
-  var khacDangTai = false, khacHenGio = null;
-  async function taiKhac() {
-    if (khacDangTai) return;
-    khacDangTai = true;
+  var othersLoading = false, khacHenGio = null;
+  async function loadOthers() {
+    if (othersLoading) return;
+    othersLoading = true;
     var skip = "";
     try { skip = (window.JavisChatSide && window.JavisChatSide.unreadSkipQuery && window.JavisChatSide.unreadSkipQuery()) || ""; }
     catch (e) { skip = ""; }
     try {
-      var r = await fetch("/sessions/unread-elsewhere?brain=" + encodeURIComponent(brainHienTai()) + skip, { cache: "no-store" });
+      var r = await fetch("/sessions/unread-elsewhere?brain=" + encodeURIComponent(currentBrain()) + skip, { cache: "no-store" });
       var d = r.ok ? await r.json() : null;
       state.khac = d && Array.isArray(d.items) ? d.items : [];
       state.khacTai = true;
       render();
     } catch (e) {}
-    khacDangTai = false;
+    othersLoading = false;
   }
-  function taiKhacSau(ms) {
+  function loadOthersLater(ms) {
     clearTimeout(khacHenGio);
-    khacHenGio = setTimeout(taiKhac, ms == null ? 700 : ms);
+    khacHenGio = setTimeout(loadOthers, ms == null ? 700 : ms);
   }
-  function docPhienKhac(sid) {
+  function markOtherRead(sid) {
     try { fetch("/sessions/" + encodeURIComponent(sid) + "/read", { method: "POST" }).catch(function () {}); } catch (e) {}
   }
-  function giaTriBrain(v) {
+  function brainValue(v) {
     function gon(x) { return String(x || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
     var gs = document.getElementById("graphSource");
     if (!gs || !v) return v;
@@ -256,29 +256,29 @@
     var o = Array.prototype.find.call(gs.options || [], function (op) { return gon(op.value) === muon; });
     return o ? o.value : v;
   }
-  function boKhac(sid) {
+  function dropOther(sid) {
     state.khac = state.khac.filter(function (k) { return k.session_id !== sid; });
   }
   function moKhac(k) {
-    boKhac(k.session_id);
+    dropOther(k.session_id);
     render();
     closePanel();
-    var item = { session_id: k.session_id, brain_ui: giaTriBrain(k.brain_ui), channel: k.channel };
+    var item = { session_id: k.session_id, brain_ui: brainValue(k.brain_ui), channel: k.channel };
     if (chuyenBrainNeuCan(item)) { setTimeout(function () { moThuTiep(item); }, 450); return; }
     moThuTiep(item);
   }
   // Where a chat of another brain sits in the bell's filter: asking back needs the owner, an answer is a result.
   function catKhac(k) { return k && k.asks ? "need" : "done"; }
-  function xoaKhac(k) {
-    boKhac(k.session_id);
-    docPhienKhac(k.session_id);
+  function removeOther(k) {
+    dropOther(k.session_id);
+    markOtherRead(k.session_id);
     render();
   }
   // The ring (owner, 22/11/2026: "ring out loud like a phone's message tone"): when the bell gains a notice it did
   // not have, or another tab (even in the same brain) finishes answering while not on screen, never on first load.
   var daBiet = null;
   var vuaKeu = {};
-  function dangXemPhien(sid) {
+  function isViewingSession(sid) {
     if (!sid || document.hidden) return false;
     try {
       var area = document.getElementById("chatArea");
@@ -506,7 +506,7 @@
   var PANEL = { state: state, esc: esc, thoiGian: thoiGian, plainLinks: plainLinks, dongPhu: dongPhu, chuaDoc: chuaDoc,
     catOf: catOf, unreadOf: unreadOf, moThu: moThu, openItem: openItem, readInboxItem: readInboxItem, markRead: markRead, anTin: anTin,
     xoaThu: xoaThu, guiPhanHoi: guiPhanHoi, setFilter: setFilter, setView: setView, openUpdates: openUpdates,
-    catKhac: catKhac, moKhac: moKhac, xoaKhac: xoaKhac,
+    catKhac: catKhac, moKhac: moKhac, removeOther: removeOther,
     render: function () { render(); } };
 
   function render() {
@@ -546,7 +546,7 @@
       if (window.JavisNapCham) window.JavisNapCham.cho("statusline");
       try { window.dispatchEvent(new CustomEvent("javis:inbox", { detail: { items: state.thu } })); } catch (e) {}
     } catch (e) {}
-    taiKhacSau(0);
+    loadOthersLater(0);
   }
 
   async function load(force) {
@@ -657,26 +657,26 @@
       window.addEventListener(ev, function (e) {
         if (ev === "javis:chat-activity") {
           var d = (e && e.detail) || {};
-          if (d.type === "turn_saved" && d.session_id && !dangXemPhien(d.session_id)) {
+          if (d.type === "turn_saved" && d.session_id && !isViewingSession(d.session_id)) {
             rungChuongTin(d.session_id);
           }
-          setTimeout(taiKhac, 2400);
+          setTimeout(loadOthers, 2400);
         }
-        taiKhacSau();
+        loadOthersLater();
       });
     });
-    var chayTruoc = "";
+    var lastSeen = "";
     window.addEventListener("javis:chat-turn", function () {
       var now = "";
       try { now = window.JavisRunning ? Array.from(window.JavisRunning).sort().join(",") : ""; } catch (e) { now = ""; }
-      if (now !== chayTruoc) { chayTruoc = now; taiKhacSau(); }
+      if (now !== lastSeen) { lastSeen = now; loadOthersLater(); }
     });
     document.addEventListener("change", function (e) {
       if (!e.target || e.target.id !== "graphSource") return;
       daBiet = null;   // the brain just left now shows as "elsewhere": learn its chats again quietly, no ring
-      taiKhacSau(900);
+      loadOthersLater(900);
     });
-    setInterval(function () { taiKhac(); }, 20000);
+    setInterval(function () { loadOthers(); }, 20000);
     load(true);
 
     // Deep-link từ thông báo đẩy: /?mo_thu=<id>. Mở panel rồi nhảy thẳng vào mẩu thư đó.

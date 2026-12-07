@@ -12,8 +12,8 @@ const rowsSrc = bp.match(/ {2}function rows\(S, filtered\) \{[\s\S]*?\n {2}\}\n/
 assert.ok(rowsSrc, "rows() is in bell-panel.js");
 const catSrc = no.match(/ {2}function catKhac\(k\) \{[^\n]*\}\n/);
 assert.ok(catSrc, "catKhac() is in notifications.js");
-assert.ok(/catKhac: catKhac/.test(no) && /moKhac: moKhac/.test(no) && /xoaKhac: xoaKhac/.test(no),
-  "notifications.js hands catKhac, moKhac, xoaKhac to the panel");
+assert.ok(/catKhac: catKhac/.test(no) && /moKhac: moKhac/.test(no) && /removeOther: removeOther/.test(no),
+  "notifications.js hands catKhac, moKhac, removeOther to the panel");
 
 const rows = new Function("A", "newsTs", rowsSrc[0] + "; return rows;");
 const catKhac = new Function(catSrc[0] + "; return catKhac;")();

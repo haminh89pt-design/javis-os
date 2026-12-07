@@ -48,10 +48,10 @@ def check(name, cond, detail=""):
 # 1.1: Tách _ingest_attachment / _nghe_tin_thoai khỏi vòng _loop
 _src_tg = (SERVER / "telegram_bot.py").read_text(encoding="utf-8")
 _loop_part = _src_tg.split("async def _loop", 1)[1].split("async def _handle_callback", 1)[0]
-check("GĐ1.1: _loop không còn await _ingest_attachment ở thân chính (chỉ nằm trong closure _nap_media/_nap_anh_rep)",
-      "async def _nap_media" in _loop_part and "async def _nap_anh_rep" in _loop_part)
+check("GĐ1.1: _loop không còn await _ingest_attachment ở thân chính (chỉ nằm trong closure _nap_media/_ingest_reply_media)",
+      "async def _nap_media" in _loop_part and "async def _ingest_reply_media" in _loop_part)
 check("GĐ1.1: _loop đóng gói _ingest_fn vào meta để chạy trong task của lượt",
-      'meta["_ingest_fn"] = _nap_media' in _loop_part and 'meta["_ingest_fn"] = _nap_anh_rep' in _loop_part)
+      'meta["_ingest_fn"] = _nap_media' in _loop_part and 'meta["_ingest_fn"] = _ingest_reply_media' in _loop_part)
 
 
 class _FakeResp:

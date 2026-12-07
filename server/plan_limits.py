@@ -14,7 +14,7 @@ token, so the numbers come from what the two CLIs report on their own:
 The last snapshot of each brain is kept in STATE_DIR/plan_limits.json, so the ring survives a
 restart. A window whose reset time has passed reads as 0%: the plan has started a fresh window.
 
-Antigravity prints its meters on `agy -p "/usage"` (`doc_agy`, refreshed in the background by `lam_moi_agy`). Grok
+Antigravity prints its meters on `agy -p "/usage"` (`doc_agy`, refreshed in the background by `refresh_agy`). Grok
 Build reports none (only token counts). For it, and for the three above, `ghi_het` records the moment the CLI refused a turn for running out of plan quota (the chat
 turn's limit detector calls it), so the ring can at least turn red then. It stays red until the
 reset time the CLI gave, or for an hour when it gave none.
@@ -403,39 +403,39 @@ def quet_codex(now: float = None) -> Optional[dict]:
     return None
 
 
-AGY_LAM_MOI_S = 600     # `agy -p /usage` is run at most this often
+AGY_REFRESH_S = 600     # `agy -p /usage` is run at most this often
 _agy_state = {"at": 0.0, "chay": False}
 _AGY_RE = re.compile(r"^(?P<nhom>.+?)\t(?P<nhan>.+?)\t(?P<pct>\d+(?:\.\d+)?)\s*%\t(?P<reset>\S+)\s*$")
 
 
-def tu_agy(text: str) -> dict:
-    """Output of `agy -p "/usage"` -> {five_hour, seven_day, nhom}.
+def parse_agy(text: str) -> dict:
+    """Output of `agy -p "/usage"` -> {five_hour, seven_day, groups}.
 
     One tab-separated line per meter: group, label, percent REMAINING, reset time (UTC ISO). Antigravity keeps a
     separate allowance per model group (Gemini, Claude and GPT, a single model), so the ring shows the tightest
-    one: the highest used percent, with that window's reset. `nhom` keeps every line for the popover."""
+    one: the highest used percent, with that window's reset. `groups` keeps every line for the popover."""
     from datetime import datetime
-    nhom, ngat = [], {NAM_GIO: None, TUAN: None}
+    groups, ngat = [], {NAM_GIO: None, TUAN: None}
     for line in str(text or "").splitlines():
         m = _AGY_RE.match(re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip("\r"))
         if not m:
             continue
-        nhan = m.group("nhan").lower()
-        k = NAM_GIO if "five hour" in nhan else (TUAN if "weekly" in nhan else "")
+        window_label = m.group("nhan").lower()
+        k = NAM_GIO if "five hour" in window_label else (TUAN if "weekly" in window_label else "")
         if not k:
             continue
         try:
             reset = datetime.fromisoformat(m.group("reset").replace("Z", "+00:00")).timestamp()
         except ValueError:
             reset = 0
-        con_lai = max(0.0, min(100.0, float(m.group("pct"))))
-        cs = _cua_so(100 - con_lai, reset)
-        nhom.append({"nhom": m.group("nhom").strip(), "cua_so": k, "con_lai": round(con_lai), "resets_at": cs["resets_at"]})
+        remaining = max(0.0, min(100.0, float(m.group("pct"))))
+        cs = _cua_so(100 - remaining, reset)
+        groups.append({"nhom": m.group("nhom").strip(), "cua_so": k, "con_lai": round(remaining), "resets_at": cs["resets_at"]})
         if ngat[k] is None or cs["pct"] > ngat[k]["pct"]:
             ngat[k] = cs
     out = {k: v for k, v in ngat.items() if v}
     if out:
-        out["nhom"] = nhom
+        out["nhom"] = groups
     return out
 
 
@@ -463,29 +463,29 @@ def doc_agy(timeout: float = 60.0) -> Optional[dict]:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
-    snap = tu_agy(r.stdout)
+    snap = parse_agy(r.stdout)
     if snap:
         ghi("agy", snap)
     return snap or None
 
 
-def lam_moi_agy(now: float = None) -> bool:
-    """Refresh the Antigravity meters in a background thread when the last try is older than AGY_LAM_MOI_S.
+def refresh_agy(now: float = None) -> bool:
+    """Refresh the Antigravity meters in a background thread when the last try is older than AGY_REFRESH_S.
     Never blocks the caller (the CLI takes a few seconds). True when a refresh was started."""
     now = time.time() if now is None else now
     with _lock:
-        if _agy_state["chay"] or now - _agy_state["at"] < AGY_LAM_MOI_S:
+        if _agy_state["chay"] or now - _agy_state["at"] < AGY_REFRESH_S:
             return False
         _agy_state["chay"], _agy_state["at"] = True, now
 
-    def chay():
+    def fetch_usage():
         try:
             doc_agy()
         except Exception:  # noqa: BLE001 - a meter must never break the page
             pass
         finally:
             _agy_state["chay"] = False
-    threading.Thread(target=chay, name="plan-limits-agy", daemon=True).start()
+    threading.Thread(target=fetch_usage, name="plan-limits-agy", daemon=True).start()
     return True
 
 

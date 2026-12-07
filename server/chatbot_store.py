@@ -608,12 +608,12 @@ def clean_catchup(v: Any) -> dict:
         if g.isdigit() and g not in ids:
             ids.append(g)
 
-    def _so(x: Any, mac_dinh: int, toi_da: int) -> int:
+    def _so(x: Any, default: int, maximum: int) -> int:
         try:
             n = int(float(x))
         except (TypeError, ValueError):
-            return mac_dinh
-        return max(1, min(n, toi_da))
+            return default
+        return max(1, min(n, maximum))
     return {"on": clean_bat(v.get("on")), "group_ids": ids,
             "max_hours": _so(v.get("max_hours"), 24, CATCHUP_MAX_HOURS),
             "max_per_run": _so(v.get("max_per_run"), 30, CATCHUP_MAX_PER_RUN)}

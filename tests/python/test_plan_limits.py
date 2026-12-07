@@ -329,17 +329,17 @@ print("OK")
 
 
 def test_tu_agy_takes_the_tightest_group():
-    out = pl.tu_agy("Gemini Models\tWeekly Limit Remaining\t98%\t2026-11-28T08:48:14Z\n"
+    out = pl.parse_agy("Gemini Models\tWeekly Limit Remaining\t98%\t2026-11-28T08:48:14Z\n"
                     "Gemini Models\tFive Hour Limit Remaining\t94%\t2026-11-21T13:48:14Z\n"
                     "Claude and GPT models\tWeekly Limit Remaining\t42%\t2026-11-28T02:18:36Z\n"
                     "Claude and GPT models\tFive Hour Limit Remaining\t100%\t2026-11-21T14:28:54Z\n"
                     "Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t100%\t2026-11-28T09:28:54Z\n")
     assert out["seven_day"]["pct"] == 58 and out["five_hour"]["pct"] == 6
     assert len(out["nhom"]) == 5
-    assert pl.tu_agy("not a meter") == {}
+    assert pl.parse_agy("not a meter") == {}
 
 
 def test_agy_snapshot_reaches_the_ring():
-    pl.ghi("agy", pl.tu_agy("Gemini Models\tWeekly Limit Remaining\t90%\t2999-01-01T00:00:00Z\n"))
+    pl.ghi("agy", pl.parse_agy("Gemini Models\tWeekly Limit Remaining\t90%\t2999-01-01T00:00:00Z\n"))
     r = pl.doc()["agy"]
     assert r["seven_day"]["pct"] == 10 and r["nhom"][0]["con_lai"] == 90

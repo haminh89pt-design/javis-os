@@ -339,7 +339,7 @@ check("Telegram ChatGPT đi qua CodexCLI thay vì chat-thuần",
       'if prov == "openai-oauth":' in tg_src and "CodexCLI(" in tg_src)
 check("Telegram ChatGPT được gắn MCP hub đúng brain",
       "_apply_codex_hub(ccli, _brain_root(brain))" in tg_src
-      or "_goi_hub_co_mode(_apply_codex_hub, ccli, _brain_root(brain)" in tg_src)
+      or "_call_hub_with_mode(_apply_codex_hub, ccli, _brain_root(brain)" in tg_src)
 check("lệnh /or không còn báo sai là không có MCP",
       "chat thuần, không MCP" not in main_src and "chat + MCP đa-model" in main_src)
 
