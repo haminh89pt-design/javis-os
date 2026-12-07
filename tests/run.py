@@ -173,15 +173,52 @@ def ban_sao_repo(so: int) -> list:
     Chép cả `.git` (test quay về phiên bản cũ đọc commit lịch sử) và cả thay đổi chưa commit, để
     chạy ở máy dev vẫn kiểm đúng code đang sửa. Bỏ `.venv` (nặng, và trình thông dịch vẫn trỏ về
     bản gốc) cùng `__pycache__`.
+
+    Copies also skip everything git ignores (see `git_ignored_paths`). Incident 2026-12-06: a dev machine with
+    2.5 GB of `brains/` plus `server/brain-trash` made each copy ~8 GB, `--jobs 4` filled both disks, copytree
+    died halfway and ~20 GB of copies stayed behind. A failed copy is now removed at once, and the copy root is
+    listed in `_SOT` so the final cleanup still removes it when the run dies later.
     """
-    goc = tempfile.mkdtemp(prefix=f"jt-{os.getpid()}-w")
-    ds = []
-    for k in range(so):
-        dich = Path(goc) / str(k)
-        shutil.copytree(ROOT, dich, symlinks=True,
-                        ignore=shutil.ignore_patterns(".venv", "__pycache__"))
-        ds.append(dich)
-    return ds
+    copy_root = tempfile.mkdtemp(prefix=f"jt-{os.getpid()}-w")
+    _SOT.append(copy_root)
+    ignored = git_ignored_paths(ROOT)
+    root = ROOT.resolve()
+
+    def skip(folder, names):
+        rel = Path(folder).resolve().relative_to(root).as_posix()
+        prefix = "" if rel == "." else rel + "/"
+        return {n for n in names if n in (".venv", "__pycache__") or (prefix + n) in ignored}
+
+    copies = []
+    try:
+        for k in range(so):
+            target = Path(copy_root) / str(k)
+            shutil.copytree(ROOT, target, symlinks=True, ignore=skip)
+            copies.append(target)
+    except BaseException:
+        xoa_cay(copy_root)
+        raise
+    return copies
+
+
+def git_ignored_paths(repo: Path) -> set:
+    """Paths git ignores in `repo`: relative, posix style, no trailing `/`.
+
+    These are the machine's runtime state (brains/, server/brain-trash, *.db, settings.json...). A clean CI
+    checkout has none of them, so a copy without them tests exactly what CI tests, and never carries the
+    owner's real data into a test. Without git this returns an empty set (copy as before, minus .venv and
+    __pycache__).
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), "status", "--ignored", "--untracked-files=normal", "--porcelain", "-z"],
+            capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {entry[3:].rstrip("/") for entry in result.stdout.decode("utf-8", "replace").split("\0")
+            if entry.startswith("!! ")}
 
 
 def uoc_giay(giay: dict):
