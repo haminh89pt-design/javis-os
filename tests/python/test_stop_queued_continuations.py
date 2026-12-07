@@ -267,6 +267,7 @@ async def _waiters_untouched():
         async def _fake_run(s, msg, *_a, **_kw):
             started.append(msg)
         ns = dict(asyncio=_FastAsyncio, uuid=uuid, _CHAT_RUNTIME=R.rt, _DO_SAU_NOI_TIEP={}, run_turn=_fake_run,
+                  _brain_root=lambda b: b,
                   _CONTEXT_RUNTIME=types.SimpleNamespace(start_turn=lambda *_a: None), push_to_chat=_anoop,
                   store=types.SimpleNamespace(append_message=lambda *_a: None))
         exec(compile(ast.Module(body=[_fn("_start_followup_turn")], type_ignores=[]), "main-followup", "exec"), ns)
@@ -390,6 +391,7 @@ async def _who_opened():
         async def _fake_run(s, msg, *_a, **_kw):
             seen[s] = turn_origin.SELF_STARTED_TURN.get()
         ns = dict(asyncio=_FastAsyncio, sys=sys, uuid=uuid, _CHAT_RUNTIME=R.rt, _DO_SAU_NOI_TIEP={}, run_turn=_fake_run,
+                  _brain_root=lambda b: b,
                   _CONTEXT_RUNTIME=types.SimpleNamespace(start_turn=lambda *_a: None), push_to_chat=_anoop,
                   send_raw=_anoop, steer_inbox=steer_inbox,
                   store=types.SimpleNamespace(append_message=lambda *_a: None, pop_last_message=lambda *_a: None))
